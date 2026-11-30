@@ -561,7 +561,7 @@ test('headed controller launcher starts Chrome on-device model service for produ
 });
 
 test('progression reads the score only from a visible results panel with a replay control', async () => {
-  const { readVisibleResult } = await import('../../src/runner/visible-result.ts');
+  const { readStartControl, readVisibleResult } = await import('../../src/runner/visible-result.ts');
   const browser = await chromium.launch({ channel: 'chrome' });
   try {
     const page = await browser.newPage();
@@ -573,6 +573,10 @@ test('progression reads the score only from a visible results panel with a repla
     assert.equal(result?.score, 8525);
     await page.locator('section').evaluate(panel => { panel.style.opacity = '0'; });
     assert.equal(await page.evaluate(readVisibleResult), undefined);
+    await page.setContent('<button disabled>Start</button><button hidden>Play</button><button>Start run</button>');
+    const point = await page.evaluate(readStartControl);
+    assert.ok(point);
+    assert.equal(await page.evaluate(p => document.elementFromPoint(p.x * innerWidth, p.y * innerHeight)?.textContent, point), 'Start run');
     await page.setContent('<main>Victory! Final score: 16 <button>Play again</button></main>');
     assert.equal((await page.evaluate(readVisibleResult))?.kind, 'completed');
   } finally { await browser.close(); }

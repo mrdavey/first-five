@@ -1,4 +1,4 @@
-import { readVisibleResult } from './visible-result.ts';
+import { readStartControl, readVisibleResult } from './visible-result.ts';
 import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -253,7 +253,10 @@ export class ChromeRunner implements BrowserRunner {
       ...(attempt.webglAvailable !== undefined ? { webglAvailable: attempt.webglAvailable } : {}),
     };
     const evidence = { id: createId('evidence'), kind: 'frame', attemptId: attempt.id, mimeType: 'image/png' } as const;
-    const result = attempt.readResultScreen ? await page.evaluate(readVisibleResult).catch(() => undefined) : undefined;
+    const [result, startControl] = attempt.readResultScreen ? await Promise.all([
+      page.evaluate(readVisibleResult).catch(() => undefined),
+      page.evaluate(readStartControl).catch(() => undefined),
+    ]) : [];
     // Closing an attempt deliberately captures one last frame after Stop.
     if (URL.parse(page.url())?.origin !== attempt.origin) throw new Error('The game left its original origin.');
     const observation = { id: createId('observation'), frameId: evidence.id, capturedAt, ...viewport, ...(result ? { result } : {}) };
@@ -265,6 +268,7 @@ export class ChromeRunner implements BrowserRunner {
       evidence,
       observation,
       image: { mimeType: 'image/png', base64: buffer.toString('base64') },
+      ...(startControl ? { startControl } : {}),
       diagnostics,
     };
   }

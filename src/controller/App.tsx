@@ -489,7 +489,7 @@ export function ControllerApp({
                     <span className="ff-select-wrap">
                       <select className="ff-select" id={formIdPrefix + '-concurrency'} value={autoConcurrency ? 'auto' : 'manual'}
                         onChange={e => setAutoConcurrency(e.target.value === 'auto')}>
-                        <option value="auto">Auto</option>
+                        <option value="auto">{progression ? 'Auto · one at a time' : 'Auto'}</option>
                         <option value="manual">Manual limit</option>
                       </select>
                       <span className="ff-select-arrow" aria-hidden="true" />

@@ -30,6 +30,7 @@ function createHarness(
   play: (request: PlayRequest, signal?: AbortSignal) => InferenceReply | Promise<InferenceReply>,
   hooks: {
     prepareDevice?: InferenceAdapter['prepareDevice'];
+    startControl?: { x: number; y: number };
     resultScreen?: () => import('../../src/contracts/index.ts').Observation['result'];
     onOpen?: (input: OpenAttempt) => void | Promise<void>;
     onExecute?: (input: ExecuteAction, defaultExecution: ActionExecution) => ActionExecution | Promise<ActionExecution>;
@@ -62,6 +63,7 @@ function createHarness(
           id: `observation_${suffix}`, frameId: evidence.id, capturedAt: at, width: 640, height: 480,
         },
         evidence,
+        startControl: hooks.startControl,
         image: { mimeType: 'image/png', base64: Buffer.from(boardState).toString('base64') },
       };
     },
@@ -861,4 +863,58 @@ test('progression respects a visible menu click in a pointer-driven game', async
   const run = await campaign.start({ ...game, mode: 'progression', instructions: 'Click the red button.' },
     { signal: new AbortController().signal });
   for (const a of run.attempts) assert.deepEqual(a.events.map(e => e.action), [{ type: 'click', x: 0.3, y: 0.7 }]);
+});
+
+test('automatic progression gives each scored player the immediately preceding result', async () => {
+  let previous = '';
+  const { campaign } = createHarness(({ input }) => {
+    const n = input.progression?.objective.match(/Progression attempt (\d+)/)?.[1];
+    if (n && previous !== n) {
+      if (previous) assert.ok(input.progression?.memory.includes('Ending ' + previous));
+      previous = n;
+    }
+    return reply({ state: 'lost', move: 'wait', then: 'observe', seen: 'Ending ' + (n ?? 'discovery'), advance: false });
+  });
+  const r = await campaign.start({ ...game, mode: 'progression', limits: { scoredAttempts: 5, concurrency: 'auto' } },
+    { signal: new AbortController().signal });
+  assert.deepEqual(r.attempts.slice(-5).map(a => a.outcome?.observedOutcome),
+    ['Ending 1', 'Ending 2', 'Ending 3', 'Ending 4', 'Ending 5']);
+});
+
+test('a progression follow-up reuses the constrained player and confirms its own visible target', async () => {
+  let confirmations = 0;
+  const { campaign } = createHarness(({ input }) => {
+    assert.ok(input.progression);
+    if (input.progression.followUpTarget) {
+      assert.equal(input.progression.followUpTarget, 'Close removes the overlay.');
+      confirmations++;
+      return reply({ state: 'won', move: 'wait', then: 'observe', seen: 'Overlay removed', advance: false });
+    }
+    return reply({ state: 'lost', move: 'wait', then: 'observe', seen: 'Game over', advance: false });
+  });
+  const options = { signal: new AbortController().signal };
+  const run = await campaign.start({ ...game, mode: 'progression' }, options);
+  const reserved: FollowUpRequest = {
+    scenario: { id: 'scenario_probe', kind: 'follow-up', description: 'Check the close button.', observableOutcome: 'Close removes the overlay.' },
+    attemptId: 'attempt_probe', rationale: 'Verify overlay behavior.', inference: { source: 'cloud', route: 'cloud-only', durationMs: 10 },
+  };
+  const result = await campaign.playFollowUp({ ...run, scenarios: [...run.scenarios, reserved.scenario],
+    followUp: { status: 'requested', request: reserved } }, options);
+  assert.equal(confirmations, 2);
+  assert.equal(result.attempts.at(-1)?.outcome?.observedOutcome, 'Overlay removed');
+});
+
+test('stalled progression clicks a visible start button and records the recovery on its event', async t => {
+  const { ProgressWatch } = await import('../../src/campaign/progression.ts');
+  t.mock.method(ProgressWatch.prototype, 'observe', () => 'escape');
+  const startControl = { x: 0.25, y: 0.6 };
+  const { campaign } = createHarness(({ input }) => reply(input.history.length >= 2
+    ? { state: 'won', move: 'wait', then: 'observe', seen: 'Goal reached', advance: false }
+    : { state: 'menu', move: 'Space', then: 'observe', seen: 'Start menu', advance: false }), { startControl });
+  const r = await campaign.start({ ...game, mode: 'progression' }, { signal: new AbortController().signal });
+  for (const a of r.attempts) {
+    assert.equal(a.events[0]?.action.type, 'key');
+    assert.deepEqual(a.events[1]?.action, { type: 'click', ...startControl });
+    assert.equal(a.events[1]?.recovery, 'visible-start-control');
+  }
 });

@@ -24,6 +24,7 @@ export interface StartupDiagnostics {
 }
 
 export interface CapturedObservation {
+  startControl?: { x: number; y: number };
   observation: Observation;
   evidence: Extract<EvidenceFile, { kind: 'frame' }>;
   image: ModelImage;
@@ -124,7 +125,7 @@ export type InferenceRequest =
       input: { instructions?: string; knowledge?: DiscoveryKnowledge; moves?: LearnedMove[]; scenario: ScenarioDraft;
         priorPlays?: Array<{ attemptId: AttemptId; scenario: string; observed: string; action?: GameAction; change?: string }>;
         image: ModelImage; beforeFixedMove?: ModelImage; history: AttemptSummary['events']; correction?: string;
-        progression?: { objective: string; memory: string; best: string; controls: string[] } } }
+        progression?: { objective: string; followUpTarget?: string; memory: string; best: string; controls: string[] } } }
   | { purpose: 'follow-up' | 'report'; route: 'cloud-only'; allowCloudFrames: boolean;
       input: InvestigationInput };
 

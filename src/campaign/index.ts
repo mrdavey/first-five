@@ -260,7 +260,9 @@ export function createCampaign({
           await journal.save({ phase: 'planning', ...(moves.length ? { moves } : {}) });
           const scenarios = await plan(journal.run, options);
           await journal.save({ phase: 'scored', scenarios: [...journal.run.scenarios, ...scenarios] });
-          await playScoredQueue(scenarios, journal.run.limits.concurrency ?? 'auto', options.signal,
+          const requestedWidth = journal.run.limits.concurrency ?? 'auto';
+          const width = journal.run.input.mode === 'progression' && requestedWidth === 'auto' ? 1 : requestedWidth;
+          await playScoredQueue(scenarios, width, options.signal,
             (scenario, signal) => playScenario(journal, scenario, journal.run.limits, { ...options, signal }),
             hasComputeHeadroom);
           options.signal.throwIfAborted();

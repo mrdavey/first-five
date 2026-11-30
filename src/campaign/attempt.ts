@@ -51,7 +51,7 @@ export async function playAttempt(
   let stopReason: AttemptStopReason = 'decision-limit';
   let observedOutcome = 'The decision limit was reached.';
 
-  const progression = run.input.mode === 'progression' && scenario.kind !== 'follow-up';
+  const progression = run.input.mode === 'progression';
   const memory = progression ? lessons(run) : undefined;
   const hints = progression ? [] : priorPlays(run, scenario);
   if (hints.length) attempt.learnedFrom = hints.map(hint => hint.attemptId);
@@ -119,7 +119,8 @@ export async function playAttempt(
           image: frame.image, correction: correction ?? (tryEscape
             ? 'Your recent inputs left you stuck. Use a different direction or a control from the instructions to get around the obstacle.' : undefined),
           ...(memory ? { progression: { controls, memory: memory.memory,
-            best: attempt.checkpoint?.scene ?? memory.best, objective: scenario.description } } : {}),
+            best: attempt.checkpoint?.scene ?? memory.best, objective: scenario.description,
+            ...(scenario.kind === 'follow-up' ? { followUpTarget: scenario.observableOutcome } : {}) } } : {}),
           ...(beforeFixedMove ? { beforeFixedMove } : {}),
           history: summarizeEvents(attempt.events.slice(-RECENT_ACTIONS)),
         },
@@ -128,6 +129,7 @@ export async function playAttempt(
       let decision;
       let fromEvent: ActionEvent['id'] | undefined;
       let menuScreen: string | undefined;
+      let recoveredStart = false;
       let extraActions: GameAction[] = [];
       attempt.decisions++;
       try {
@@ -158,7 +160,12 @@ export async function playAttempt(
           } else {
             terminal = undefined;
             let [first, ...rest] = plan.actions;
-            if (previousRoute) {
+            if (tryEscape && frame.startControl) {
+              first = { type: 'click', ...frame.startControl };
+              rest = [];
+              menuScreen = currentScreen;
+              recoveredStart = true;
+            } else if (previousRoute) {
               first = previousRoute.action;
               fromEvent = previousRoute.eventId;
               rest = [];
@@ -246,6 +253,7 @@ export async function playAttempt(
             id: eventId,
             action, decisionNumber: attempt.decisions, ...(fromEvent ? { learnedFromEvent: fromEvent } : {}),
             beforeObservationId,
+            ...(recoveredStart ? { recovery: 'visible-start-control' as const } : {}),
             expectedChange,
             inference: reply.trace,
           };

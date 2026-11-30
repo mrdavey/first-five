@@ -139,6 +139,7 @@ export interface ActionEvent extends ActionExecution {
   /** Several consecutive inputs can share one model decision. */
   decisionNumber?: number;
   learnedFromEvent?: EventId;
+  recovery?: 'visible-start-control';
   observedChange?: string;
   inference: InferenceTrace;
 }

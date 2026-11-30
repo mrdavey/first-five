@@ -34,3 +34,15 @@ export function readVisibleResult(): Observation['result'] {
       ...(Number.isSafeInteger(score) ? { score } : {}) };
   }
 }
+
+/** A visible start or intro button can recover play after repeated ineffective input. */
+export function readStartControl(): { x: number; y: number } | undefined {
+  for (const el of document.querySelectorAll<HTMLElement>('button, [role="button"]')) {
+    if (!/^(?:start(?: game| run| playing)?|play(?: game| now)?|skip (?:intro|tutorial))$/i.test(el.innerText.trim())) continue;
+    if (el.matches(':disabled, [aria-disabled="true"]') || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+    const rect = el.getBoundingClientRect();
+    const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+    if (x <= 0 || x >= innerWidth || y <= 0 || y >= innerHeight || !el.contains(document.elementFromPoint(x, y))) continue;
+    return { x: x / innerWidth, y: y / innerHeight };
+  }
+}

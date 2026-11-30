@@ -112,8 +112,11 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
     const { progression: p, instructions, image, history, correction } = request.input;
     const recent = history.slice(-5).map(e => e.action.type === 'key' ? e.action.key : e.action.type);
     return [{ text: [
-      'Play the pictured game as far as possible. Read the current screenshot. Reply as JSON.',
-      'Read the HUD. In seen, quote the visible score or a place name. advance = beyond the previous best landmark or score. Only report won/lost when the end screen is visible.',
+      p.followUpTarget ? `Test this follow-up. The target is: ${p.followUpTarget}. Read the screenshot. Reply as JSON.`
+        : 'Play the pictured game as far as possible. Read the current screenshot. Reply as JSON.',
+      'Read the HUD. In seen, quote the visible score or a place name. advance = beyond the previous best landmark or score.',
+      p.followUpTarget ? 'Choose won when the follow-up target is visibly achieved, or lost on a visible loss screen.'
+        : 'Only report won/lost when the end screen is visible.',
       'Choose move and then, the two consecutive inputs to execute. Choose inputs supported by the visible game or player hints. Use then=observe to inspect before more input. Start or skip using the visible control. A click requires normalized x,y within 0..1. At game over choose wait.',
       `Keys: ${p.controls.join(', ')}. move also accepts click or wait.`,
       `Controls supplied by player: ${instructions ?? ''}. Goal: ${p.objective}`,
