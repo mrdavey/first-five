@@ -34,9 +34,11 @@ function createHarness(
     visibleText?: string[] | (() => string[]);
     controls?: import('../../src/contracts/index.ts').VisibleControl[];
     onPlan?: (request: Extract<InferenceRequest, { purpose: 'plan' }>) => unknown;
+    reviewControls?: (request: Extract<InferenceRequest, { purpose: 'review-controls' }>, signal?: AbortSignal) => Promise<InferenceReply> | undefined;
     startControl?: { x: number; y: number };
     resultScreen?: () => import('../../src/contracts/index.ts').Observation['result'];
     onOpen?: (input: OpenAttempt) => void | Promise<void>;
+    onCapture?: () => Promise<void>;
     onExecute?: (input: ExecuteAction, defaultExecution: ActionExecution) => ActionExecution | Promise<ActionExecution>;
     onClose?: (attemptId: AttemptId, video: Video) => Video | null | Promise<Video | null>;
   } = {},
@@ -60,6 +62,7 @@ function createHarness(
     async capture(attemptId) {
       assert.equal(active, attemptId);
       const suffix = ++frameSequence;
+      await hooks.onCapture?.();
       const evidence = { id: `evidence_${suffix}`, attemptId, kind: 'frame', mimeType: 'image/png' } as const;
       return {
         observation: {
@@ -109,6 +112,8 @@ function createHarness(
         return reply(context?.goalOptions?.map(choices => choices[0]) ?? [scenario]);
       }
       if (request.purpose === 'review-controls') {
+        const review = hooks.reviewControls?.(request, signal);
+        if (review) return review;
         return reply({ bindings: request.input.observations.map((effect, observation) => ({ observation, supported: true, effect })), objectives: [], questions: [] });
       }
       if (request.purpose === 'discovery') {
@@ -1074,4 +1079,134 @@ test('schedules advertised keys in active gameplay even if discovery pressed the
     assert.ok(event?.beforeObservationId && event.afterObservationId);
     if (key === 'Shift') assert.ok(event?.action.type === 'key' && event.action.holdMs! >= 500);
   }
+});
+
+test('stopping during final result capture skips score settling and flushes the recording', async () => {
+  const stop = new AbortController();
+  let frames = 0;
+  const { campaign, closes } = createHarness(() => reply({
+    state: 'playing', move: 'Space', then: 'observe', seen: 'A parcel', advance: false,
+  }), { resultScreen: () => ++frames === 3 ? { kind: 'loss', summary: 'Game over · Final score 42', score: 42 } : undefined });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1, maxDecisionsPerAttempt: 1 } }, {
+    signal: stop.signal,
+    onProgress(update) { if (update.latestFrame?.observation.result) stop.abort(); },
+  });
+  assert.equal(run.phase, 'stopped');
+  assert.equal(run.attempts[0]?.outcome?.stopReason, 'cancelled');
+  assert.equal(frames, 3);
+  assert.equal(run.attempts[0]?.events.length, 1);
+  assert.equal(run.attempts[0]?.checkpoint?.score, undefined);
+  assert.ok(run.attempts[0]?.evidence.some(e => e.kind === 'video'));
+  assert.equal(closes.length, 1);
+});
+
+test('unavailable final frames preserve the original budget outcome and prior paired evidence', async () => {
+  let frames = 0;
+  const { campaign } = createHarness(() => reply({
+    state: 'playing', move: 'Space', then: 'observe', seen: 'A parcel', advance: false,
+  }), {
+    onOpen() { frames = 0; },
+    resultScreen() { if (++frames === 3) throw Error('Final screenshot unavailable'); return undefined; },
+  });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1, maxDecisionsPerAttempt: 1 } },
+    { signal: new AbortController().signal });
+  const attempt = scoredAttempt(run);
+  assert.equal(attempt.outcome?.stopReason, 'decision-limit');
+  assert.equal(attempt.observations.length, 2);
+  assert.equal(attempt.events[0]?.afterObservationId, attempt.observations[1]?.id);
+  assert.ok(attempt.evidence.some(e => e.kind === 'video'));
+});
+
+test('a slow decision is cancelled and retried once on a fresh frame, ignoring late input', async t => {
+  const original = AbortSignal.timeout.bind(AbortSignal);
+  let active = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    if (ms !== 20_000) return original(ms);
+    active = new AbortController();
+    return active.signal;
+  });
+  for (const alwaysSlow of [false, true]) {
+    const late = Promise.withResolvers<InferenceReply>();
+    const frames: string[] = [];
+    let frame = 0;
+    const { campaign, actions } = createHarness(({ input }, signal) => {
+      frames.push(input.visibleText![0]!);
+      if (frames.length === 1 || alwaysSlow) {
+        assert.equal(input.afterDecisionTimeout, frames.length === 1 ? undefined : true);
+        queueMicrotask(() => active.abort(new DOMException('Decision timeout', 'TimeoutError')));
+        assert.equal(signal?.aborted, false);
+        return late.promise;
+      }
+      assert.equal(input.afterDecisionTimeout, true);
+      return reply({ type: 'finish', outcome: 'completed', detail: 'Fresh board visible.' });
+    }, { visibleText: () => ['Frame ' + (++frame)] });
+    const run = await campaign.start(game, { signal: new AbortController().signal });
+    const attempt = scoredAttempt(run);
+    assert.equal(attempt.decisions, 2);
+    assert.equal(attempt.outcome?.stopReason, alwaysSlow ? 'model-error' : 'completed');
+    assert.equal(new Set(frames).size, 2);
+    late.resolve(reply({ type: 'act', action: { type: 'key', key: 'Enter' }, expectedChange: 'Open.' }));
+    await delay(0);
+    assert.equal(actions.length, 0);
+  }
+});
+
+test('a model error keeps its cause and captures the ending visible after the failed decision', async () => {
+  let ended = false;
+  const { campaign } = createHarness(() => {
+    ended = true;
+    throw Error('Device decision timed out.');
+  }, {
+    onOpen() { ended = false; },
+    resultScreen: () => ended ? { kind: 'completed', summary: 'Victory. Final score 64.', score: 64 } : undefined,
+  });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1 } },
+    { signal: new AbortController().signal });
+  const attempt = scoredAttempt(run);
+  assert.equal(attempt.outcome?.stopReason, 'model-error');
+  assert.match(attempt.outcome.observedOutcome, /Device decision timed out.*Final screen: Victory/);
+  assert.equal(attempt.events.length, 0);
+  assert.equal(attempt.checkpoint?.score, 64);
+});
+
+test('a deadline during capture keeps the paired frame before the final observation', async () => {
+  let frames = 0;
+  const { campaign } = createHarness(() => reply({
+    state: 'playing', move: 'Space', then: 'observe', seen: 'A parcel', advance: false,
+  }), {
+    onOpen() { frames = 0; },
+    async onCapture() { if (++frames === 2) await delay(120); },
+  });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1, maxAttemptMs: 60 } },
+    { signal: new AbortController().signal });
+  const attempt = scoredAttempt(run);
+  assert.equal(attempt.outcome?.stopReason, 'time-limit');
+  assert.equal(attempt.observations.length, 3);
+  assert.deepEqual(attempt.observations.map(o => +o.id.split('_').at(-1)!), [...attempt.observations.map(o => +o.id.split('_').at(-1)!)].sort((a,b) => a-b));
+  assert.equal(attempt.events[0]?.afterObservationId, attempt.observations[1]?.id);
+});
+
+test('a stalled optional review releases the worker and preserves the finished play', async t => {
+  const original = AbortSignal.timeout.bind(AbortSignal);
+  let cutoff: AbortController | undefined;
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    if (ms !== 12_000) return original(ms);
+    cutoff = new AbortController();
+    return cutoff.signal;
+  });
+  let interrupted: AbortSignal | undefined;
+  const { campaign } = createHarness(({ input }) => input.history.length
+    ? reply({ type: 'finish', outcome: 'completed', detail: 'Help is open.', previousObservedChange: 'The Help panel is visible.' })
+    : reply({ type: 'act', action: { type: 'click', x: .5, y: .5 }, expectedChange: 'Open Help.' }), {
+    reviewControls(_request, signal) {
+      if (!cutoff) return;
+      interrupted = signal;
+      cutoff.abort(new DOMException('Review timeout', 'TimeoutError'));
+      return new Promise(() => {});
+    },
+  });
+  const run = await campaign.start(game, { signal: new AbortController().signal });
+  assert.equal(interrupted?.aborted, true);
+  assert.equal(scoredAttempt(run).outcome?.stopReason, 'completed');
+  assert.equal(run.phase, 'investigating');
 });

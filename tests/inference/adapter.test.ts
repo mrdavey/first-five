@@ -828,3 +828,19 @@ test('adaptive goal selection can only return one of the supplied screen-grounde
   assert.deepEqual(response.output, [choice]);
   assert.doesNotMatch(local.calls[0]!.parts[0]!.text!, /Invented/);
 });
+
+test('latency recovery sends the fresh frame to the compact local player without recording a context overflow', async () => {
+  const log = newLog();
+  const recovery = fakeModel({ source: 'on_device', reply: { state: 'playing', choice: 'key j' } });
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ selector: recovery, prefer: fakeModel() }, log) });
+  await adapter.prepareDevice(() => {});
+  const request = playRequest(false);
+  request.input.afterDecisionTimeout = true;
+  request.input.progression = { controls: ['j'], objective: 'Collect', memory: '', best: '' };
+  const result = await adapter.generate(request);
+  assert.equal(result.trace.source, 'device');
+  assert.equal(result.trace.contextRecovery, undefined);
+  assert.equal(recovery.calls.length, 1);
+  assert.equal(recovery.calls[0]!.parts.at(-1)?.inlineData?.data, request.input.image.base64);
+  assert.equal((result.output as { move: string }).move, 'j');
+});

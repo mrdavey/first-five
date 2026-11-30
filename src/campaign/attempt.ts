@@ -53,6 +53,7 @@ export async function playAttempt(
   let failure: AttemptStopReason = 'browser-error';
   let stopReason: AttemptStopReason = 'decision-limit';
   let observedOutcome = 'The decision limit was reached.';
+  let finalScreenConfirmed = false;
 
   const progression = run.input.mode === 'progression';
   const discovery = scenario.kind === 'discovery';
@@ -72,8 +73,19 @@ export async function playAttempt(
   const localGameplayKeys = new Set<string>();
   let activeDecisions = 0;
   const attemptedProbes = new Map<string, number>();
-  function capture(event?: ActionEvent, before?: CapturedObservation): Promise<CapturedObservation> {
-    return untilAborted(signal, async () => {
+  // A deadline releases the controller's wait while issued runner work may still
+  // finish. Serialize the final frame behind that input/capture and its evidence.
+  let previousBrowserCall = Promise.resolve();
+  function browserCall<T>(callSignal: AbortSignal, work: () => Promise<T>) {
+    return untilAborted(callSignal, () => {
+      const pending = previousBrowserCall.then(() => { callSignal.throwIfAborted(); return work(); });
+      previousBrowserCall = pending.then(() => {}, () => {});
+      return pending;
+    });
+  }
+
+  function capture(event?: ActionEvent, before?: CapturedObservation, captureSignal = signal): Promise<CapturedObservation> {
+    return browserCall(captureSignal, async () => {
       const frame = await runner.capture(attempt.id);
       if (!acceptEvidence) return frame;
       attempt.observations.push(frame.observation);
@@ -85,9 +97,14 @@ export async function playAttempt(
           ? 'The captured image matched the previous frame.'
           : 'The captured image differed from the previous frame.';
       }
-      if (!signal.aborted) options.onProgress?.({ latestFrame: frame });
+      if (!captureSignal.aborted) options.onProgress?.({ latestFrame: frame });
       return frame;
     });
+  }
+
+  function recordEnding(frame: CapturedObservation, result: NonNullable<CapturedObservation['observation']['result']>) {
+    attempt.checkpoint = { scene: result.summary.slice(0, 200), observationId: frame.observation.id,
+      score: result.score, route: compactRoute(attempt.events) };
   }
 
   try {
@@ -99,6 +116,7 @@ export async function playAttempt(
     let beforeFixedMove: CapturedObservation['image'] | undefined;
     startup.observeInitial(frame.diagnostics);
     let invalidDecisions = 0;
+    let afterDecisionTimeout = false;
     let sample = progression ? await frameSample(frame.image) : undefined;
     while (true) {
       const visibleFailure = frame.observation.visibleFailure;
@@ -128,8 +146,7 @@ export async function playAttempt(
           if (last?.afterObservationId === resultObservationId && result.summary) last.observedChange = result.summary;
           stopReason = outcome.kind;
           observedOutcome = outcome.summary;
-          attempt.checkpoint = { scene: outcome.summary.slice(0, 200), observationId: frame.observation.id,
-            score: 'score' in outcome ? outcome.score : undefined, route: compactRoute(attempt.events) };
+          recordEnding(frame, outcome);
           break;
         }
         sample = await frameSample(frame.image);
@@ -147,7 +164,7 @@ export async function playAttempt(
         allowCloudFrames: run.input.allowCloudFrames,
         input: {
           instructions: playerInstructions(run.input.instructions, run.knowledge),
-          knowledge: run.knowledge, discovery,
+          knowledge: run.knowledge, discovery, ...(afterDecisionTimeout ? { afterDecisionTimeout } : {}),
           visibleControls: frame.visibleControls, controlsChanged: frame.controlsChanged,
           visibleText: [...new Set([...(frame.visibleText ?? []), ...(attempt.taughtControls ?? [])])],
           ...(!progression && run.moves?.length ? { moves: run.moves } : {}),
@@ -172,8 +189,11 @@ export async function playAttempt(
       let recoveredStart = false;
       let extraActions: GameAction[] = [];
       attempt.decisions++;
+      const decisionDeadline = AbortSignal.timeout(20_000);
+      const decisionSignal = AbortSignal.any([signal, decisionDeadline]);
       try {
-        reply = await untilAborted(signal, () => inference.generate(request, signal));
+        reply = await untilAborted(decisionSignal, () => inference.generate(request, decisionSignal));
+        afterDecisionTimeout = false;
         checkInferenceTrace(request, reply);
         attempt.lastInference = reply.trace;
         options.onProgress?.({ inference: reply.trace });
@@ -256,6 +276,18 @@ export async function playAttempt(
           catch { throw new Error('Invalid play decision. The player returned an invalid decision.'); }
         }
       } catch (error) {
+        if (decisionDeadline.aborted && !signal.aborted) {
+          if (afterDecisionTimeout || attempt.decisions >= limits.maxDecisionsPerAttempt) {
+            throw new Error('The player model did not respond within the decision budget.');
+          }
+          afterDecisionTimeout = true;
+          terminal = undefined;
+          beforeFixedMove = undefined;
+          failure = 'browser-error';
+          frame = await capture();
+          sample = progression ? await frameSample(frame.image) : undefined;
+          continue;
+        }
         if (signal.aborted || !(isModelDecodeError(error) || errorMessage(error).startsWith('Invalid play decision.'))) throw error;
         attempt.invalidReplies = (attempt.invalidReplies ?? 0) + 1;
         invalidDecisions++;
@@ -316,7 +348,7 @@ export async function playAttempt(
         const eventId = createId('event');
         const beforeFrame = frame;
         const beforeObservationId = beforeFrame.observation.id;
-        const event = await untilAborted(signal, async () => {
+        const event = await browserCall(signal, async () => {
           const execution = await runner.execute({
             attemptId: attempt.id, actionId, beforeObservationId, action,
           });
@@ -409,6 +441,26 @@ export async function playAttempt(
       observedOutcome = errorMessage(error);
     }
   } finally {
+    // A real-time game can finish while the model is thinking. The play budget
+    // still ends here. Read the screen before closing without issuing another input.
+    if (progression && attempt.observations.length && !options.signal.aborted &&
+        (stopReason === 'time-limit' || stopReason === 'decision-limit' || stopReason === 'model-error')) {
+      const evidenceSignal = AbortSignal.any([options.signal, AbortSignal.timeout(2_500)]);
+      const finalFrame = () => capture(undefined, undefined, evidenceSignal);
+      try {
+        const frame = await finalFrame();
+        if (frame.observation.result) {
+          const settled = await confirmResult(frame, finalFrame, evidenceSignal, 3);
+          if (settled.result) {
+            recordEnding(settled.frame, settled.result);
+            observedOutcome += ' Final screen: ' + settled.result.summary;
+            finalScreenConfirmed = true;
+          }
+        }
+      } catch {
+        // An interrupted or unavailable final capture leaves prior evidence and the stop reason intact.
+      }
+    }
     if (openingStarted) {
       try {
         const video = await runner.closeAttempt(attempt.id);
@@ -427,7 +479,7 @@ export async function playAttempt(
   }
 
   const lastChange = attempt.events.at(-1)?.observedChange;
-  if (lastChange && (stopReason === 'decision-limit' || stopReason === 'time-limit' || stopReason === 'cancelled')) {
+  if (!finalScreenConfirmed && lastChange && (stopReason === 'decision-limit' || stopReason === 'time-limit' || stopReason === 'cancelled')) {
     observedOutcome = `${observedOutcome} Last observation: ${lastChange}`;
   }
   return { ...attempt, outcome: { stopReason, observedOutcome, endedAt: new Date().toISOString() } };

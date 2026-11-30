@@ -234,14 +234,20 @@ test('overlapping Firebase prompts keep independent Chrome model sessions', { ti
     await page.goto(controllerBaseUrl);
     const results = await page.evaluate(async (bindingUrl) => {
       const bothStarted = Promise.withResolvers<void>();
+      const cancelledStarted = Promise.withResolvers<void>();
       let active = 0;
       Object.defineProperty(window, 'LanguageModel', { configurable: true, value: {
         availability: async () => 'available',
-        async create() {
+        async create(creation: { signal: AbortSignal }) {
           let destroyed = false;
           return {
             destroy() { destroyed = true; },
-            async prompt() {
+            async prompt(contents: unknown, options: { signal?: AbortSignal }) {
+              if (JSON.stringify(contents).includes('Hold until cancelled')) {
+                if (creation.signal !== options.signal) throw Error('Native signal mismatch');
+                cancelledStarted.resolve();
+                await new Promise((_, reject) => creation.signal.addEventListener('abort', () => reject(creation.signal.reason), { once: true }));
+              }
               if (++active === 2) bothStarted.resolve();
               await bothStarted.promise;
               if (destroyed) throw new Error('Sibling destroyed my session');
@@ -256,12 +262,19 @@ test('overlapping Firebase prompts keep independent Chrome model sessions', { ti
       }, 'parallel-sdk-test');
       const ai = binding.createAI(app);
       const model = binding.createModel(ai, { mode: binding.modes.ONLY_ON_DEVICE });
-      return Promise.all([1, 2].map(async () => {
+      const overlapping = await Promise.all([1, 2].map(async () => {
         const { response } = await model.generateContent([{ text: 'Ready?' }]);
         return [response.text(), response.inferenceSource];
       }));
+      const stop = new AbortController();
+      const cancelled = model.generateContent([{ text: 'Hold until cancelled' }], { signal: stop.signal })
+        .then(() => 'unexpected success', (error: Error) => error.name);
+      await cancelledStarted.promise;
+      stop.abort();
+      const following = await model.generateContent([{ text: 'Ready again?' }]);
+      return { overlapping, cancelled: await cancelled, following: following.response.inferenceSource };
     }, '/src/inference/binding.ts');
-    assert.deepEqual(results, [['ready', 'on_device'], ['ready', 'on_device']]);
+    assert.deepEqual(results, { overlapping: [['ready', 'on_device'], ['ready', 'on_device']], cancelled: 'AbortError', following: 'on_device' });
   } finally {
     await page.close();
   }

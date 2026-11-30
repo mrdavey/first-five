@@ -61,3 +61,21 @@ test('run metrics count adapter requests once, use reported sources, isolate err
   assert.deepEqual(retried.metrics?.contextRecoveries, { visual: 1, text: 0 });
   assert.equal(retried.metrics?.partial, false);
 });
+
+test('abandoned inference is counted immediately and a late reply cannot overwrite it', async () => {
+  const bridge = { ...createMemoryRunStore(), readHostCounters: async () => host } as ControllerBridge;
+  const late = Promise.withResolvers<Awaited<ReturnType<InferenceAdapter['generate']>>>();
+  const model: InferenceAdapter = { async prepareDevice() { return { state: 'ready' }; }, generate: () => late.promise };
+  const stop = new AbortController();
+  const result = await withRunMetrics(bridge, model, { signal: new AbortController().signal }, async (ports, inference) => {
+    const pending = inference.generate({ purpose: 'plan', route: 'device-preferred', allowCloudFrames: false,
+      input: { knowledge: RUN_EXAMPLES.completed.knowledge!, count: 1, existing: [] } }, stop.signal);
+    stop.abort();
+    await assert.rejects(pending, { name: 'AbortError' });
+    late.resolve({ output: [], trace: { source: 'device', route: 'device-preferred', durationMs: 600 } });
+    await Promise.resolve();
+    await ports.saveRun(RUN_EXAMPLES.setup, null);
+    return RUN_EXAMPLES.setup;
+  }, false);
+  assert.deepEqual(result.metrics?.requests.plan, { device: 0, cloud: 0, failed: 0, cancelled: 1, durationMs: 0 });
+});

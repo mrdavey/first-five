@@ -1,3 +1,4 @@
+import { untilAborted } from '../campaign/model.ts';
 import type { ControllerBridge, HostCounters, InferenceAdapter, RunMetrics, RunOptions, RunRecord } from '../contracts/index.ts';
 
 export function emptyMetrics(partial = false): RunMetrics {
@@ -49,7 +50,8 @@ export async function withRunMetrics(
     async generate(request, signal) {
       const counts = metrics.requests[request.purpose] ??= { device: 0, cloud: 0, failed: 0, cancelled: 0, durationMs: 0 };
       try {
-        const reply = await inference.generate(request, signal);
+        const execute = () => inference.generate(request, signal);
+        const reply = signal ? await untilAborted(signal, execute) : await execute();
         counts[reply.trace.source]++;
         counts.durationMs += reply.trace.durationMs;
         if (reply.trace.contextRecovery) {

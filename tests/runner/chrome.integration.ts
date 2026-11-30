@@ -824,3 +824,56 @@ test('the read-only audit reads legacy JPEG and PNG evidence and flags missing m
   assert.match(audit.limitations.join(' '), /media items could not be checked/);
   assert.deepEqual(await readFile(db), original);
 });
+
+test('a result appearing during model inference is saved when the play budget expires', { timeout: 15_000 }, async t => {
+  const reveal = Promise.withResolvers<void>();
+  const gameUrl = await serve(t, (req, res) => {
+    if (req.url === '/ending') {
+      void reveal.promise.then(() => res.writeHead(200).end('finished'));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html' }).end(`<main>Moving parcels</main><script>
+      fetch('/ending').then(() => document.querySelector('main').innerHTML =
+        '<p>Game over</p><p>Final score: 42</p><button>Play again</button>');
+      </script>`);
+  });
+  const { ChromeRunner } = await import('../../src/runner/browser.ts');
+  const { playAttempt } = await import('../../src/campaign/attempt.ts');
+  const { describePlayCoverage } = await import('../../src/investigator/play-coverage.ts');
+  const root = await mkdtemp(join(tmpdir(), 'first-five-final-frame-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const runner = new ChromeRunner(browser, root);
+  t.after(() => runner.shutdown());
+  const run = structuredClone(RUN_EXAMPLES.completed);
+  run.input = { gameUrl, mode: 'progression', allowCloudFrames: false };
+  const scenario = run.scenarios.find(s => s.kind === 'scored')!;
+  run.attempts = [];
+  const attempt = await playAttempt(runner, {
+    async prepareDevice() { return { state: 'ready' }; },
+    async generate(_request, signal) {
+      reveal.resolve();
+      return new Promise((_resolve, reject) => signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }));
+    },
+  }, run, scenario, { id: createId('attempt'), scenarioId: scenario.id, startedAt: new Date().toISOString(),
+    decisions: 0, observations: [], events: [], evidence: [] }, { ...run.limits, maxAttemptMs: 2500 },
+  { signal: new AbortController().signal });
+  run.attempts = [attempt];
+  assert.equal(attempt.events.length, 0);
+  assert.equal(attempt.outcome?.stopReason, 'time-limit');
+  assert.match(attempt.outcome.observedOutcome, /Final screen:.*Game over/i);
+  const last = attempt.observations.at(-1)!;
+  assert.equal(last.result?.kind, 'loss');
+  assert.equal(attempt.checkpoint?.score, 42);
+  assert.equal(attempt.checkpoint.observationId, last.id);
+  const frame = attempt.evidence.find(e => e.id === last.frameId)!;
+  const video = attempt.evidence.find(e => e.kind === 'video')!;
+  for (const [id, ext] of [[frame.id, 'png'], [video.id, 'webm']]) {
+    assert.ok((await readFile(join(root, run.id, 'media', id + '.' + ext))).length);
+  }
+  const coverage = describePlayCoverage(run);
+  assert.equal(coverage.visibleEndings, 1);
+  assert.equal(coverage.limitStops, 1);
+  assert.equal(coverage.observedOutcomes, 0);
+});

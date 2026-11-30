@@ -69,11 +69,11 @@ export function actionLabel(a: GameAction): string {
 
 /** Let animated totals settle before attaching a result and score to a frame. */
 export async function confirmResult(
-  first: CapturedObservation, capture: () => Promise<CapturedObservation>, signal: AbortSignal,
+  first: CapturedObservation, capture: () => Promise<CapturedObservation>, signal: AbortSignal, maxSamples = 8,
 ) {
   let previous = first.observation.result!;
   let frame = first;
-  for (let sample = 0; sample < 8; sample++) {
+  for (let sample = 0; sample < maxSamples; sample++) {
     await untilAborted(signal, () => new Promise<void>(resolve => setTimeout(resolve, 450)));
     frame = await capture();
     const result = frame.observation.result;

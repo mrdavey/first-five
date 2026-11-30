@@ -453,6 +453,9 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
       throw new Error('On-device model is unavailable. The screenshot was not sent to the cloud.');
     }
     const started = this.now();
+    if (request.purpose === 'play' && request.input.afterDecisionTimeout && this.status.state === 'ready') {
+      return this.compactDecision(request, started, true, signal);
+    }
     const moves = request.purpose === 'play' && !request.input.progression ? request.input.moves : undefined;
     if (request.purpose === 'play' && request.input.visibleControls?.length &&
         (!request.input.history.length || request.input.controlsChanged) &&
@@ -520,10 +523,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     } catch (error) {
       if (signal?.aborted) throw abortError();
       if (request.purpose === 'play' && this.status.state === 'ready' && isContextLimit(error)) {
-        const { output, contextRecovery } = await recoverPlayDecision(request, gameplayTargets(request.input), imagePart(request.input.image),
-          schema => this.binding.createModel(this.ensureAI(), { mode: this.binding.modes.ONLY_ON_DEVICE,
-            onDeviceParams: { promptOptions: { responseConstraint: schema } } }), signal);
-        return { output, trace: { source: 'device', route: request.route, durationMs: this.now() - started, contextRecovery } };
+        return this.compactDecision(request, started, false, signal);
       }
       throw error;
     }
@@ -565,6 +565,14 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
         ...(source === 'cloud' ? { model: this.cloudModelName } : {}),
       },
     };
+  }
+
+  private async compactDecision(request: Extract<InferenceRequest, { purpose: 'play' }>, started: number, afterTimeout: boolean, signal?: AbortSignal): Promise<InferenceReply> {
+    const { output, contextRecovery } = await recoverPlayDecision(request, gameplayTargets(request.input), imagePart(request.input.image),
+      schema => this.binding.createModel(this.ensureAI(), { mode: this.binding.modes.ONLY_ON_DEVICE,
+        onDeviceParams: { promptOptions: { responseConstraint: schema } } }), signal);
+    return { output, trace: { source: 'device', route: request.route, durationMs: this.now() - started,
+      ...(!afterTimeout || contextRecovery === 'text' ? { contextRecovery } : {}) } };
   }
 
   private async reviewMove(parts: ModelPart[], signal?: AbortSignal) {

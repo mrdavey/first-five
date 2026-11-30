@@ -131,8 +131,9 @@ export function createCampaign({
       if (stopReason === 'blocked' || stopReason === 'no-progress') delta.limitations.push(observedOutcome);
       if (observations.length) {
         try {
-          const reviewed = await untilAborted(options.signal, () => reviewControls(inference, journal.run.input,
-            observations, [], journal.run.knowledge, options.signal));
+          const reviewSignal = AbortSignal.any([options.signal, AbortSignal.timeout(12_000)]);
+          const reviewed = await untilAborted(reviewSignal, () => reviewControls(inference, journal.run.input,
+            observations, [], journal.run.knowledge, reviewSignal));
           delta.controls.push(...reviewed.controls);
           if (journal.run.input.mode !== 'progression') delta.objectives.push(...reviewed.objectives);
           delta.limitations.push(...reviewed.limitations);

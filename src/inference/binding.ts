@@ -48,7 +48,7 @@ export interface GenerativeModelLike {
 
 export interface HybridParamsLike {
   mode: string;
-  onDeviceParams?: unknown;
+  onDeviceParams?: { createOptions?: Record<string, unknown>; promptOptions?: Record<string, unknown> };
   inCloudParams?: { model: string; systemInstruction?: string };
 }
 
@@ -92,22 +92,27 @@ export const firebaseAIBinding: FirebaseAIBinding = {
     return getAI(app, { backend: new GoogleAIBackend() });
   },
   createModel(ai, params) {
-    const create = () => getGenerativeModel(ai as AI, params as unknown as HybridParams) as unknown as GenerativeModelLike;
-    const primary = create();
+    const create = (options: HybridParamsLike) => getGenerativeModel(ai as AI, options as unknown as HybridParams) as unknown as GenerativeModelLike;
+    const primary = create(params);
     if (params.mode === InferenceMode.ONLY_IN_CLOUD) return primary;
-    // The pinned SDK destroys a handle's preceding Nano session on each prompt.
-    // Lease a separate handle until its prompt settles, including after Stop.
-    const idle = [new WeakRef(primary)];
     return {
       initializeDeviceModel: onProgress => primary.initializeDeviceModel(onProgress),
       async generateContent(parts, options) {
-        let model: GenerativeModelLike | undefined;
-        while (!model && idle.length) model = idle.pop()?.deref();
-        model ??= create();
+        options?.signal?.throwIfAborted();
+        // The pinned SDK forwards per-request options to cloud only. Each local handle
+        // needs its own native options so cancelling one prompt cannot destroy a sibling.
+        const lease = new AbortController();
+        const signal = options?.signal ? AbortSignal.any([lease.signal, options.signal]) : lease.signal;
+        const model = create({ ...params, onDeviceParams: {
+          createOptions: { ...params.onDeviceParams?.createOptions, signal },
+          promptOptions: { ...params.onDeviceParams?.promptOptions, signal },
+        } });
         try {
-          return await model.generateContent(parts, options);
+          const reply = await model.generateContent(parts, options);
+          signal.throwIfAborted();
+          return reply;
         } finally {
-          idle.push(new WeakRef(model));
+          lease.abort();
         }
       },
     };

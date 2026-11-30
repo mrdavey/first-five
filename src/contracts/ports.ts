@@ -144,6 +144,8 @@ export type InferenceRequest =
   | { purpose: 'play'; route: 'device-preferred'; allowCloudFrames: boolean;
       input: { instructions?: string; knowledge?: DiscoveryKnowledge; moves?: LearnedMove[]; scenario: ScenarioDraft;
         priorPlays?: Array<{ attemptId: AttemptId; scenario: string; observed: string; action?: GameAction; change?: string }>;
+        /** The previous decision timed out. This is a freshly captured frame. */
+        afterDecisionTimeout?: boolean;
         image: ModelImage; discovery?: boolean; visibleText?: string[]; visibleControls?: VisibleControl[]; controlsChanged?: boolean; beforeFixedMove?: ModelImage; history: AttemptSummary['events']; correction?: string;
         progression?: { objective: string; discovery?: boolean; followUpTarget?: string; memory: string; best: string; controls: string[] } } }
   | { purpose: 'follow-up' | 'report'; route: 'cloud-only'; allowCloudFrames: boolean;
