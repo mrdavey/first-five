@@ -6,13 +6,17 @@ Use it on a local build before you hand it to players. Can a newcomer get from t
 
 [Set up First Five](docs/setup.md) · [Try a sample game](docs/setup.md#try-a-sample-game) · [Set up with a coding agent](docs/agent-setup.md)
 
-## What a finding looks like
+## Where the player got stuck in *Excuse Me*
 
-In the included **Star Hunt** sample, the Help panel covers the board. The player clicks **×** to reach the tiles, but the panel stays open. A follow-up repeats the click in a fresh game session. In the report, **View evidence** jumps to that click in the recording and shows the two frames below.
+Watch the backpack and the café table as the game clock advances. In this playtest, the player tried **D**, **A**, and **Right Arrow**. At 0:11, 1:36, and 4:39, the character is still in the same corner between the table and the wall.
 
-![Before and after the close click in Star Hunt. The Help panel still covers the tiles in the second frame.](docs/star-hunt-evidence.png)
+<p>
+  <a href="docs/excuse-me-corner-0011.png"><img src="docs/excuse-me-corner-0011.png" width="270" alt="At 0:11, the character with the orange backpack stands between a café table and the red wall."></a>
+  <a href="docs/excuse-me-corner-0136.png"><img src="docs/excuse-me-corner-0136.png" width="270" alt="At 1:36, the backpack is still beside the seated café patron."></a>
+  <a href="docs/excuse-me-corner-0439.png"><img src="docs/excuse-me-corner-0439.png" width="270" alt="At 4:39, the character remains against the same wall beside the table."></a>
+</p>
 
-These frames come from the browser integration test for a deliberately broken version of Star Hunt. The test uses scripted model replies and records the game in Chrome. Try `/tap-b` for the stuck panel or `/tap-a` for the working version. [Sample games](docs/setup.md#try-a-sample-game)
+First Five recorded **65 movement inputs in 4 minutes 28 seconds** during this attempt and flagged the episode as **“Possible movement obstruction”**. The report cites similar delays in five sessions. Choose **View evidence** to replay the inputs and judge what blocked the route. [Play *Excuse Me*](https://excuse-me-4c134.web.app/)
 
 ## How a playtest works
 
