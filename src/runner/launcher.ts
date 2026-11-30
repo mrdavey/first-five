@@ -46,6 +46,7 @@ export async function launchController({ controllerUrl, root, headless = false }
   const store = new LocalRunStore(runs);
   let controller: BrowserContext | undefined;
   let games: Browser | undefined;
+  let quietGames: Promise<Browser> | undefined;
   let runner: ChromeRunner | undefined;
   const demo = createDemoRunner();
   let closing: Promise<void> | undefined;
@@ -55,7 +56,7 @@ export async function launchController({ controllerUrl, root, headless = false }
         await Promise.all([runner?.shutdown(), demo.shutdown()]);
       } finally {
         try {
-          await Promise.all([games?.close(), controller?.close()]);
+          await Promise.all([games?.close(), quietGames?.then(browser => browser.close(), () => {}), controller?.close()]);
         } finally {
           store.close();
         }
@@ -68,8 +69,10 @@ export async function launchController({ controllerUrl, root, headless = false }
       join(root, 'profile'),
       controllerLaunchOptions(headless),
     );
-    games = await chromium.launch(gameBrowserLaunchOptions(headless));
-    runner = new ChromeRunner(games, runs);
+    games = await chromium.launch({ ...gameBrowserLaunchOptions(headless), ignoreDefaultArgs: ['--mute-audio'] });
+    runner = new ChromeRunner(games, runs, () => quietGames ??= chromium.launch({
+      ...gameBrowserLaunchOptions(headless), args: ['--mute-audio'],
+    }).catch(error => { quietGames = undefined; throw error; }));
     const page = controller.pages()[0] ?? await controller.newPage();
     await installEvidenceRoute(page, store, url.href);
     page.on('framenavigated', frame => { if (frame === page.mainFrame()) void demo.shutdown().catch(() => {}); });

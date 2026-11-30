@@ -72,3 +72,19 @@ test('later plays get distinct observations from finished attempts with relevant
   assert.equal(hints[0]?.observed, source.outcome?.observedOutcome);
   assert.deepEqual(priorPlays({ ...example, attempts: [] }, target), []);
 });
+
+test('Auto admits two plays before the first result only when the initial resource probe permits', async () => {
+  for (const headroom of [true, false]) {
+    const first = Promise.withResolvers<void>();
+    const starts: string[] = [];
+    const work = playScoredQueue(example.scenarios.slice(0, 2), 'auto', new AbortController().signal, async scenario => {
+      starts.push(scenario.id);
+      await first.promise;
+      return source;
+    }, async () => headroom);
+    await setImmediate();
+    assert.equal(starts.length, headroom ? 2 : 1);
+    first.resolve();
+    await work;
+  }
+});

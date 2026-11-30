@@ -667,3 +667,19 @@ test('discovery proposes the visible entry first and permits keyboard play or a 
   assert.ok(prompt?.text?.includes('Click 1 Play now') && !prompt.text.includes('Click 1 Options'));
   assert.equal(reviewer.calls.length, 1);
 });
+
+test('control review keeps credible unusual bindings and asks about incidental movement', async () => {
+  const { reviewControls } = await import('../../src/campaign/review-controls.ts');
+  const reviewer = fakeModel({ reply: {
+    bindings: [{ observation: 0, supported: true, effect: 'Moves left.' }, { observation: 1, supported: true, effect: 'Moves the clouds.' }],
+    objectives: [], questions: ['What happens when you press X?'],
+  }, source: 'on_device' });
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer: reviewer }, newLog()) });
+  const reviewed = await reviewControls(adapter, { gameUrl: 'https://game.test' }, [
+    { input: 'Key J', effect: 'The character moved left on each press.' },
+    { input: 'Key X', effect: 'Clouds continued drifting as before the press.' },
+  ], []);
+  assert.deepEqual(reviewed.controls, ['Key J — Moves left.']);
+  assert.deepEqual(reviewed.questions, ['What happens when you press X?']);
+  assert.deepEqual(reviewed.limitations, ['Key X — gameplay effect unconfirmed.']);
+});

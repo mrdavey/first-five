@@ -1,3 +1,4 @@
+import { playerInstructions } from '../contracts/index.ts';
 import { createId, parseModelOutput } from '../contracts/index.ts';
 import type {
   ActionEvent, AttemptRecord, AttemptStopReason, AttemptSummary, BrowserRunner,
@@ -83,7 +84,7 @@ export async function playAttempt(
   try {
     await untilAborted(signal, () => {
       openingStarted = true;
-      return runner.openAttempt({ runId: run.id, attemptId: attempt.id, gameUrl: run.input.gameUrl, ...(progression ? { readResultScreen: true } : {}) });
+      return runner.openAttempt({ runId: run.id, attemptId: attempt.id, gameUrl: run.input.gameUrl, ...(run.input.sound !== undefined ? { sound: run.input.sound } : {}), ...(progression ? { readResultScreen: true } : {}) });
     });
     let frame = await capture();
     let beforeFixedMove: CapturedObservation['image'] | undefined;
@@ -112,7 +113,7 @@ export async function playAttempt(
         route: 'device-preferred',
         allowCloudFrames: run.input.allowCloudFrames,
         input: {
-          instructions: run.input.instructions,
+          instructions: playerInstructions(run.input.instructions, run.knowledge),
           knowledge: run.knowledge, discovery,
           visibleControls: frame.visibleControls, controlsChanged: frame.controlsChanged,
           ...(!progression && run.moves?.length ? { moves: run.moves } : {}),

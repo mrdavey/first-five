@@ -81,7 +81,7 @@ function hasOwnedReplayEvidence(
  * and distinct paired frames plus playable video owned by the same attempt.
  */
 export function collectEligibleReportEvents(run: RunRecord): Map<EventId, EligibleReportEvent> {
-  const allowedKinds = new Set<AttemptKind>(['scored', 'follow-up']);
+  const allowedKinds = new Set<AttemptKind>(run.endedEarly ? ['discovery', 'scored', 'follow-up'] : ['scored', 'follow-up']);
   const scenariosById = new Map(run.scenarios.map((scenario) => [scenario.id, scenario]));
   const seenAttemptIds = new Set<AttemptId>();
   const eligible = new Map<EventId, EligibleReportEvent>();
@@ -92,7 +92,6 @@ export function collectEligibleReportEvents(run: RunRecord): Map<EventId, Eligib
 
     const scenario = scenariosById.get(attempt.scenarioId);
     if (!isEligibleAttemptForKind(run, attempt, scenario, allowedKinds)) continue;
-    if (scenario.kind !== 'scored' && scenario.kind !== 'follow-up') continue;
 
     for (const event of attempt.events) {
       if (
@@ -412,7 +411,7 @@ export async function buildSynthesisInput(options: {
     throw new Error('Discovery knowledge is required before cloud investigation.');
   }
 
-  const kinds: readonly AttemptKind[] = ['scored', 'follow-up'];
+  const kinds: readonly AttemptKind[] = run.endedEarly ? ['discovery', 'scored', 'follow-up'] : ['scored', 'follow-up'];
   const allEligibleEvents = collectEligibleReportEvents(run);
   const coverage = getReportCoverage(run);
   const attempts = summarizeAttempts(run, kinds, maxSummaryTextLength, {
@@ -444,7 +443,8 @@ export async function buildSynthesisInput(options: {
 
   return {
     input: {
-      knowledge: run.knowledge,
+      knowledge: run.endedEarly ? { ...run.knowledge, limitations: [...run.knowledge.limitations,
+        `The player ended this run early. The planned budget was ${run.limits.scoredAttempts} scored attempts. Report only recorded gameplay.`] } : run.knowledge,
       coverage,
       attempts,
       frames,

@@ -5,11 +5,11 @@ import type { DemoCapture, DemoInput, DemoRunner, GameAction, ModelImage } from 
 import { gameViewport as viewport, restrictGamePage } from './game-page.ts';
 const jpeg = (base64: string): ModelImage => ({ mimeType: 'image/jpeg', base64 });
 
-async function openGame(gameUrl: string) {
+async function openGame(gameUrl: string, sound = true) {
   const browser = await chromium.launch({
     channel: 'chrome', headless: true, chromiumSandbox: true,
     // The player hears the game directly through the local Chrome audio output.
-    ignoreDefaultArgs: ['--mute-audio'],
+    ...(sound ? { ignoreDefaultArgs: ['--mute-audio'] } : { args: ['--mute-audio'] }),
   });
   try {
     const page = await browser.newPage({ viewport, acceptDownloads: false });
@@ -122,9 +122,9 @@ export function createDemoRunner(): DemoRunner & { shutdown(): Promise<void> } {
     await game?.browser.close();
   }
   return {
-    async openDemo(id, url) {
+    async openDemo(id, url, sound) {
       if (sessions.size) throw new Error('A demonstration is already open.');
-      const opening = openGame(url);
+      const opening = openGame(url, sound);
       sessions.set(id, opening);
       try { await opening; } catch (error) { sessions.delete(id); throw error; }
     },

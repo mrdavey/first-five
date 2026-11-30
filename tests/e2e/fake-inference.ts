@@ -157,6 +157,11 @@ export function createFakeInference(config: FakeInferenceConfig): {
         if (!request.allowCloudFrames && !deviceReady && request.input.frames) throw new Error('Private demo frame leak.');
         return reply(request, { observed: Boolean(request.input.frames), effect: 'The game changed color.' });
       }
+      if (request.purpose === 'review-controls') {
+        return reply(request, { bindings: request.input.observations.map((row, observation) => ({
+          observation, supported: true, effect: row.includes(' — ') ? row.split(' — ').slice(1).join(' — ') : row,
+        })), objectives: [], questions: ['What does this control do during gameplay?'] });
+      }
       if (request.purpose === 'discovery') {
         return reply(request, {
           controls: [

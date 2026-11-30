@@ -103,7 +103,7 @@ async function runPlaytest(page: Page, options: {
   }
   await page.getByTestId('playtest-button').click();
   await page.getByAltText('Playable game').press('ArrowRight');
-  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  await page.getByRole('button', { name: 'Finished demonstrating', exact: true }).click();
   await page.getByRole('heading', { name: 'What First Five learned' }).waitFor();
   await page.getByRole('button', { name: 'Start playtest' }).click();
 }
@@ -298,7 +298,7 @@ test('reopened run retries only the report and cites the saved follow-up evidenc
     const opened = contextOpenings(session.root, failed.id);
     assert.equal(opened, 4, '1 discovery + 2 scored + 1 saved follow-up');
 
-    await session.page.getByLabel('Saved runs').selectOption(failed.id);
+    await session.page.getByLabel('Recent runs').selectOption(failed.id);
     await session.page.getByTestId('retry-report-button').click();
     await waitForPhase(session.page, 'Completed');
     const retried = await latestRun(session.page);
@@ -533,12 +533,12 @@ test('teach in the controller, replay a fresh game and hand cumulative lessons t
         };
       });
       await page.getByRole('button', { name: 'Demonstrate play' }).click();
-      const done = page.getByRole('button', { name: 'Done', exact: true });
+      const done = page.getByRole('button', { name: 'Finished demonstrating', exact: true });
       await done.click();
       await page.getByRole('alert').filter({ hasText: /at least one control/ }).waitFor();
       const start = page.getByRole('button', { name: 'Start playtest' });
       assert.equal(await start.count(), 0);
-      const more = page.getByRole('button', { name: 'Show more' });
+      const more = page.getByRole('button', { name: 'Keep demonstrating' });
       await more.click();
       const game = page.getByAltText('Playable game');
       const waitForColor = async (rgb: number[]) => {
@@ -552,6 +552,11 @@ test('teach in the controller, replay a fresh game and hand cumulative lessons t
         }, rgb);
       };
       await waitForColor([0, 0, 0]);
+      await page.getByRole('heading', { name: 'Show First Five how to play' }).waitFor();
+      await page.getByRole('button', { name: 'Back to setup' }).click();
+      const discard = page.getByRole('dialog', { name: 'Discard this demonstration?' });
+      await discard.waitFor();
+      await discard.press('Escape');
       await game.press('k');
       await waitForColor([255, 255, 255]);
       await game.press('Tab');
@@ -562,6 +567,7 @@ test('teach in the controller, replay a fresh game and hand cumulative lessons t
       await page.getByText('Key k — The game changed color.', { exact: true }).waitFor();
       assert.equal(await notes.inputValue(), initial);
       const clarification = initial + ' Hold Shift to sprint.';
+      await page.getByLabel('What does this control do during gameplay?').fill('Press Q to rotate the square.');
       await notes.fill(clarification);
       await notes.press('Tab');
       assert.equal(await start.evaluate(el => el === document.activeElement), true);
@@ -587,7 +593,10 @@ test('teach in the controller, replay a fresh game and hand cumulative lessons t
       await page.waitForFunction(() => Boolean(Reflect.get(window, '__playerKnowledge')));
       const run = await latestRun(page);
       assert.equal(run.input.instructions, finalNotes);
-      assert.equal(await page.evaluate(() => Reflect.get(window, '__playerNotes')), finalNotes);
+      const received = await page.evaluate(() => Reflect.get(window, '__playerNotes'));
+      assert.ok(received.includes(finalNotes) && received.includes('Press Q to rotate the square.'));
+      assert.ok(run.knowledge?.clarifications?.some(answer => answer.includes('rotate the square')));
+      assert.ok(run.knowledge?.keys?.includes('q'));
       assert.ok((await page.evaluate(() => Reflect.get(window, '__playerKnowledge').keys)).includes('Shift'));
       assert.equal(run.demonstration?.rounds, 2);
       assert.deepEqual(run.demonstration.knowledge.keys, ['k', 'j']);
@@ -596,6 +605,64 @@ test('teach in the controller, replay a fresh game and hand cumulative lessons t
       assert.deepEqual(await page.evaluate(() => Reflect.get(window, '__playerKnowledge').controls), run.demonstration.knowledge.controls);
       await page.getByTestId('stop-button').click();
       await waitForPhase(page, 'Stopped');
+      await page.getByRole('button', { name: 'New playtest' }).click();
+      await page.getByRole('button', { name: 'Demonstrate play' }).click();
+      await waitForColor([0, 0, 0]);
+      await game.press('j');
+      await waitForColor([255, 255, 255]);
+      await page.evaluate(() => {
+        const inference = window.__firstFiveController!.inference!;
+        const generate = inference.generate.bind(inference);
+        inference.generate = async (request, signal) => {
+          if (request.purpose === 'review-controls') {
+            await new Promise<void>(resolve => Reflect.set(window, '__finishReview', resolve));
+          }
+          return generate(request, signal);
+        };
+      });
+      await done.click();
+      await page.getByRole('progressbar', { name: 'Learning from your demonstration' }).waitFor();
+      await page.waitForFunction(() => typeof Reflect.get(window, '__finishReview') === 'function');
+      await page.evaluate(() => Reflect.get(window, '__finishReview')());
+      await page.getByRole('heading', { name: 'What First Five learned' }).waitFor();
+      await page.getByText('Key k — The game changed color.', { exact: true }).waitFor();
+      await page.getByText(/Press Q to rotate the square/).first().waitFor();
+      await page.getByRole('button', { name: 'Back to setup' }).click();
+      await page.getByRole('button', { name: 'Discard and return' }).click();
+      await page.getByLabel('Game URL').waitFor();
+      assert.equal((await readRuns(page)).length, 1);
     } finally { await session.close(); }
   });
+});
+
+test('an early report drains parallel play, retries from saved evidence and reopens in Recent runs', { timeout: 90_000 }, async () => {
+  const session = await openSession('actionDelayMs=600&failReportOnce=1');
+  const { page } = session;
+  try {
+    await runPlaytest(page, { gameUrl: fixtureUrl + '/tap-b?seed=2', scored: 12, concurrency: 2 });
+    await page.waitForFunction(() => document.querySelectorAll('.ff-session img').length === 2);
+    const finish = page.getByRole('button', { name: 'Finish and report', exact: true });
+    await finish.click();
+    const dialog = page.getByRole('dialog', { name: 'Finish this playtest early?' });
+    await dialog.getByRole('button', { name: 'Keep playing' }).click();
+    assert.equal((await latestRun(page)).endedEarly, undefined);
+    await finish.click();
+    await dialog.getByRole('button', { name: 'Finish and report' }).click();
+    await page.getByRole('button', { name: 'Retry report' }).waitFor();
+    const partial = await latestRun(page);
+    assert.equal(partial.endedEarly, true);
+    assert.ok(partial.attempts.every(a => a.outcome));
+    assert.equal(partial.followUp.status, 'skipped');
+    const opened = contextOpenings(session.root, partial.id);
+    await page.getByRole('button', { name: 'Retry report' }).click();
+    await waitForPhase(page, 'Completed');
+    const completed = await latestRun(page);
+    assert.ok(completed.report?.limitations.some(line => line.includes('early')));
+    assert.ok(completed.report!.coverage.scoredAttempts < completed.limits.scoredAttempts);
+    assert.equal(contextOpenings(session.root, partial.id), opened);
+    assert.equal((await readFakeState(page)).cloudFrameRequests, 0);
+    await page.reload();
+    await page.getByLabel('Recent runs').selectOption(completed.id);
+    await page.getByTestId('consolidated-report-section').waitFor();
+  } finally { await session.close(); }
 });

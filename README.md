@@ -1,6 +1,6 @@
 # First Five
 
-First Five playtests browser games using Gemini Nano 4 in desktop Chrome and Cloud Gemini through Firebase AI Logic. Paste a playable game URL, choose **Demonstrate play**, and play in the First Five window. Select **Done** to see what the model learned. Choose **Show more** for another fresh round or **Start playtest** to hand over. First Five checks the demonstrated controls, plays 20 scenarios by default, and records what happens. Choose **View evidence** beneath a finding to replay the cited action and compare its before and after screenshots.
+First Five playtests browser games using Gemini Nano 4 in desktop Chrome and Cloud Gemini through Firebase AI Logic. Paste a playable game URL, choose **Demonstrate play**, and play in the First Five window. Select **Finished demonstrating** to see what the model learned. Choose **Keep demonstrating** for another fresh round or **Start playtest** to hand over. First Five checks the demonstrated controls, plays 20 scenarios by default, and records what happens. Choose **View evidence** beneath a finding to replay the cited action and compare its before and after screenshots.
 
 Open **Test settings** and select **Play for progression across attempts** to keep playing beyond individual scenario goals. Each fresh attempt receives earlier checkpoint and route notes. Nano can choose a short sequence of inputs per decision. The attempt history shows how it ended, the game’s visible final score when available, the player's checkpoint, and any invalid replies it recovered from.
 
@@ -8,7 +8,7 @@ Built for the **Firebase Hybrid AI Hackathon (#BuildHybridAI 2026)** ([official 
 
 ## Local setup
 
-The default playtest needs Gemini Nano downloaded in the Chrome profile that First Five opens. On first use, choose **Done** after demonstrating a control to start the download. [Gemini Nano setup and troubleshooting](docs/setup.md#download-and-check-gemini-nano)
+The default playtest needs Gemini Nano downloaded in the Chrome profile that First Five opens. On first use, choose **Finished demonstrating** after demonstrating a control to start the download. [Gemini Nano setup and troubleshooting](docs/setup.md#download-and-check-gemini-nano)
 
 Configure Firebase once and reuse it across games. First Five and the game can both run on your computer.
 
@@ -27,6 +27,8 @@ After discovery, Nano builds a move set for the game. During play it can choose 
 
 Run `npm start` and paste a playable URL into the Chrome window it opens. Open **Test settings** and set **Scenarios** to **1** for a short first run. Show a move and review the learned controls before starting.
 
-**Concurrent plays** starts on **Auto**. After discovery, First Five increases parallel play while the machine has capacity and play stays responsive. Choose **Manual limit** to set a maximum (initially 5). Each session tests the same game in a fresh context. Select its tile to follow it, or press Escape to return to the overview. Later sessions receive relevant observations from finished plays.
+**Play game sound** in Test settings controls local playback during the demonstration and automated play. Answer any questions after demonstrating. First Five saves game lessons by URL and reloads them for the next playtest. **Finish and report** ends active play and asks Cloud Gemini to review the evidence collected so far. Open **Recent runs** to revisit a saved report.
+
+**Concurrent plays** starts on **Auto**. After discovery and planning, First Five starts two plays if resources allow and increases parallel play while the machine has capacity and play stays responsive. Choose **Manual limit** to set a maximum (initially 5). Each session tests the same game in a fresh context. Select its tile to follow it, or press Escape to return to the overview. Later sessions receive relevant observations from finished plays.
 
 [Sample games](docs/setup.md#try-a-sample-game) · [Verification and troubleshooting](docs/setup.md#verify-your-setup) · [Architecture](docs/architecture.md) · [Submission description](docs/submission/devpost-description.md) · [Third-party notices](docs/submission/third-party-notices.md)

@@ -19,7 +19,7 @@ class AutoConcurrency {
     if (generation !== this.generation) return;
     const delays = attempt.events.map(event => event.observationToInputMs).sort((a, b) => a - b);
     const latency = delays[Math.floor(delays.length / 2)] ?? attempt.lastInference?.durationMs;
-    if (this.limit === 1 && latency !== undefined) this.soloLatency = latency;
+    if ((this.limit === 1 || this.soloLatency === undefined) && latency !== undefined) this.soloLatency = latency;
     const slow = latency !== undefined && this.soloLatency !== undefined &&
       latency > this.soloLatency + Math.max(250, this.soloLatency * 0.5);
     const failed = ['time-limit', 'model-error', 'browser-error'].includes(attempt.outcome?.stopReason ?? '');
@@ -57,6 +57,9 @@ export async function playScoredQueue(
   hasComputeHeadroom: () => Promise<boolean>,
 ) {
   const auto = new AutoConcurrency();
+  if (concurrency === 'auto' && scenarios.length > 1 && !signal.aborted && await hasComputeHeadroom().catch(() => false)) {
+    auto.limit = 2;
+  }
   const stop = new AbortController();
   const workerSignal = AbortSignal.any([signal, stop.signal]);
   const active = new Map<number, Promise<Sample & { index: number }>>();

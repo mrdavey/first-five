@@ -39,6 +39,7 @@ export const gameUrlSchema = z.string().trim().max(4_096).transform((value, ctx)
 
 const runInputSchema: z.ZodType<RunInput> = z.strictObject({
   gameUrl: gameUrlSchema,
+  sound: z.boolean().optional(),
   mode: z.enum(['progression', 'scenarios']).optional(),
   instructions: z.string().trim().max(MAX_INSTRUCTION_LENGTH).optional(),
   allowCloudFrames: z.boolean().optional(),
@@ -51,7 +52,7 @@ const runInputSchema: z.ZodType<RunInput> = z.strictObject({
 });
 
 export function normalizeRunInput(value: unknown): Pick<RunRecord, 'input' | 'limits'> {
-  const { gameUrl, mode, instructions, allowCloudFrames, limits } = runInputSchema.parse(value);
+  const { gameUrl, sound, mode, instructions, allowCloudFrames, limits } = runInputSchema.parse(value);
   const resolved: RunLimits = {
     concurrency: limits?.concurrency ?? DEFAULT_RUN_LIMITS.concurrency,
     scoredAttempts: limits?.scoredAttempts ?? DEFAULT_RUN_LIMITS.scoredAttempts,
@@ -59,7 +60,7 @@ export function normalizeRunInput(value: unknown): Pick<RunRecord, 'input' | 'li
     maxAttemptMs: limits?.maxAttemptMs ?? (mode === 'progression' ? 300_000 : DEFAULT_RUN_LIMITS.maxAttemptMs),
   };
   return {
-    input: { gameUrl, ...(mode ? { mode } : {}), allowCloudFrames: allowCloudFrames ?? false, ...(instructions ? { instructions } : {}) },
+    input: { gameUrl, ...(sound !== undefined ? { sound } : {}), ...(mode ? { mode } : {}), allowCloudFrames: allowCloudFrames ?? false, ...(instructions ? { instructions } : {}) },
     limits: resolved,
   };
 }
@@ -88,8 +89,13 @@ export function parseReportCorrection(value: unknown): ReportCorrectionFeedback 
 }
 
 export const modelOutputSchemas: { [Purpose in keyof InferenceOutputs]: z.ZodType<InferenceOutputs[Purpose]> } = {
+  'review-controls': z.strictObject({
+    bindings: z.array(z.strictObject({ observation: z.number().int().nonnegative(), supported: z.boolean(), effect: text })).max(32),
+    objectives: z.array(text).max(5), questions: z.array(text).max(3),
+  }),
   demonstration: z.strictObject({ observed: z.boolean(), effect: text }),
   discovery: z.strictObject({
+    clarifications: z.array(text).optional(),
     controls: z.array(text),
     keys: z.array(text).optional(),
     objectives: z.array(text),
@@ -217,6 +223,14 @@ export function getReportNextStep(run: RunRecord): ReportNextStep | null {
       (!run.failure?.retryable || !['investigation', 'report'].includes(run.failure.stage))) return null;
   if (!['investigating', 'follow-up', 'reporting', 'failed'].includes(run.phase)) return null;
 
+  if (run.endedEarly) {
+    if (!run.knowledge || !['reporting', 'failed'].includes(run.phase) || !run.attempts.every(a => a.outcome)) return null;
+    const followUp = run.followUp;
+    if (followUp.status === 'skipped') return 'synthesize';
+    if (followUp.status !== 'pending' && run.attempts.some(a =>
+      a.id === followUp.request.attemptId && a.scenarioId === followUp.request.scenario.id)) return 'synthesize';
+    return null;
+  }
   const coverage = getReportCoverage(run);
   if (!run.knowledge || coverage.discoveryAttempts !== (run.demonstration ? 1 : DISCOVERY_ATTEMPT_COUNT) ||
       coverage.scoredAttempts !== run.limits.scoredAttempts) return null;

@@ -101,3 +101,27 @@ test('the controller can request a recording by byte range and reopen it for see
   current = new URL('/away', controller).href;
   assert.equal((await request('bytes=0-2')).status, 403);
 });
+
+test('game lessons survive a restart, isolate game URLs and update together with the report checkpoint', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'first-five-lessons-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const run = structuredClone(RUN_EXAMPLES.completed);
+  run.revision = 0;
+  run.knowledge = { controls: ['Key K — move'], objectives: [], triedPaths: [], limitations: [], clarifications: ['K moves left.'] };
+  const store = new LocalRunStore(root);
+  try {
+    await store.saveRun(run, null);
+    await assert.rejects(store.saveRun({ ...run, knowledge: { ...run.knowledge, controls: ['invented'] } }, null), /conflict/);
+  } finally { store.close(); }
+  const reopened = new LocalRunStore(root);
+  try {
+    assert.deepEqual((await reopened.loadGameLessons(run.input.gameUrl))?.controls, ['Key K — move']);
+    assert.deepEqual((await reopened.loadRun(run.id))?.report, run.report);
+    assert.equal(await reopened.loadGameLessons('https://another-game.test/'), null);
+    const newer = { ...run, id: 'run_next' as const, knowledge: { ...run.knowledge, controls: ['Key K — jump'] } };
+    await reopened.saveRun(newer, null);
+    const learned = await reopened.loadGameLessons(run.input.gameUrl);
+    assert.deepEqual(learned?.controls, ['Key K — jump']);
+    assert.deepEqual(learned?.clarifications, ['K moves left.']);
+  } finally { reopened.close(); }
+});

@@ -100,6 +100,9 @@ function createHarness(
         assert.equal(request.input.count, 1);
         return reply([scenario]);
       }
+      if (request.purpose === 'review-controls') {
+        return reply({ bindings: request.input.observations.map((effect, observation) => ({ observation, supported: true, effect })), objectives: [], questions: [] });
+      }
       if (request.purpose === 'discovery') {
         return reply({ controls: ['Click Help or Close.'], objectives: [], triedPaths: [], limitations: [] });
       }
@@ -125,7 +128,7 @@ function createHarness(
     },
   };
 
-  return { campaign: createCampaign({ runner, inference, store }), opens, actions, closes, snapshots, store };
+  return { campaign: createCampaign({ runner, inference, store, hasComputeHeadroom: async () => false }), opens, actions, closes, snapshots, store };
 }
 
 function scoredAttempt(run: RunRecord) {
@@ -558,6 +561,9 @@ test('delayed startup waits within the attempt budget before loss, operates visi
       return ready;
     },
     async generate(request) {
+      if (request.purpose === 'review-controls') {
+        return reply({ bindings: request.input.observations.map((effect, observation) => ({ observation, supported: true, effect })), objectives: [], questions: [] });
+      }
       if (request.purpose === 'discovery') {
         return reply({
           controls: ['Click Start button, then press ArrowRight to steer.'],
@@ -697,6 +703,9 @@ test('persistent failed startup records blocked stopReason and surfaces tester l
       return ready;
     },
     async generate(request) {
+      if (request.purpose === 'review-controls') {
+        return reply({ bindings: request.input.observations.map((effect, observation) => ({ observation, supported: true, effect })), objectives: [], questions: [] });
+      }
       if (request.purpose === 'discovery') {
         return reply({ controls: [], objectives: [], triedPaths: [], limitations: [] });
       }
@@ -865,7 +874,7 @@ test('progression respects a visible menu click in a pointer-driven game', async
   for (const a of run.attempts) assert.deepEqual(a.events.map(e => e.action), [{ type: 'click', x: 0.3, y: 0.7 }]);
 });
 
-test('automatic progression gives each scored player the immediately preceding result', async () => {
+test('resource-limited progression gives each scored player the immediately preceding result', async () => {
   let previous = '';
   const { campaign } = createHarness(({ input }) => {
     const n = input.progression?.objective.match(/Progression attempt (\d+)/)?.[1];

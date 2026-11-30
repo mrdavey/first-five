@@ -37,7 +37,7 @@ async function demonstrateAndStart(page: Page) {
   }, { lesson: DEMONSTRATION_EXAMPLE, jpeg: liveFrameBase64 });
   await page.getByTestId('playtest-button').press('Enter');
   await page.getByAltText('Playable game').press('ArrowRight');
-  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  await page.getByRole('button', { name: 'Finished demonstrating', exact: true }).click();
   await page.getByRole('button', { name: 'Start playtest' }).press('Enter');
 }
 
@@ -454,6 +454,11 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       const hints = page.getByLabel('Control hints (optional)');
       await hints.fill('Arrow keys move tile.');
       await hints.press('Tab');
+      const sound = page.getByLabel('Play game sound');
+      assert.equal(await sound.evaluate(el => el === document.activeElement), true);
+      await sound.press('Space');
+      assert.equal(await sound.isChecked(), false);
+      await sound.press('Tab');
       const progression = page.getByLabel('Play for progression across attempts');
       assert.equal(await progression.evaluate(el => el === document.activeElement), true);
       await progression.press('Space');
@@ -800,7 +805,7 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
       assert.match(await page.getByTestId('empty-findings').innerText(), /No reproducible defects found/);
 
       // 4. Reopen saved failed run (`run_example`) and click Retry Report!
-      const savedSelect = page.getByLabel('Saved runs');
+      const savedSelect = page.getByLabel('Recent runs');
       await savedSelect.selectOption('run_example');
       await page.getByTestId('failure-retry-banner').waitFor({ state: 'visible' });
       assert.match(
@@ -907,7 +912,7 @@ test('desktop controls keep labels and disclosure icons clear of their edges', a
 
     for (const fontSize of [16, 24]) {
       await page.evaluate(size => { document.documentElement.style.fontSize = size + 'px'; }, fontSize);
-      const select = page.getByRole('combobox', { name: 'Saved runs' });
+      const select = page.getByRole('combobox', { name: 'Recent runs' });
       const insets = await select.evaluate(el => {
         const box = el.getBoundingClientRect();
         const arrow = el.parentElement!.querySelector('.ff-select-arrow')!.getBoundingClientRect();

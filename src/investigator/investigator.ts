@@ -174,6 +174,8 @@ function buildReportCorrectionFeedback(options: {
 
 function finalizeReportDraft(run: RunRecord, draft: ReportDraft): ReportDraft {
   const report = ensureReportStartupLimitation(draft, run.attempts);
+  if (run.endedEarly) return { ...report, limitations: [...new Set([...report.limitations,
+    'The player ended the playtest early. Coverage includes only the recorded attempts.'])] };
   if (run.followUp.status !== 'completed') return report;
 
   const { attemptId, scenario } = run.followUp.request;

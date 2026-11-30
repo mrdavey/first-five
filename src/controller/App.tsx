@@ -30,6 +30,7 @@ import {
 } from './view-model.ts';
 import type { ControllerPlaytestService } from './service.ts';
 import { DemonstrationPanel } from './Demonstration.tsx';
+import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { LiveSessions } from './LiveSessions.tsx';
 import { Findings, RecordedAttempts } from './RunEvidence.tsx';
 
@@ -66,6 +67,10 @@ export function ControllerApp({
   const [allowCloudFrames, setAllowCloudFrames] = useState<boolean>(
     () => initialRun?.input.allowCloudFrames ?? false,
   );
+  const [sound, setSound] = useState(initialRun?.input.sound ?? true);
+  const [confirmFinish, setConfirmFinish] = useState(false);
+  const [finishing, setFinishing] = useState(false);
+  const finishRef = useRef<AbortController | null>(null);
   const [progression, setProgression] = useState(initialRun?.input.mode === 'progression');
   const [scoredAttemptsInput, setScoredAttemptsInput] = useState<string>(
     () => String(initialRun?.limits.scoredAttempts ?? DEFAULT_RUN_LIMITS.scoredAttempts),
@@ -143,6 +148,7 @@ export function ControllerApp({
   function applyLoadedRun(loaded: RunRecord): void {
     setRun(loaded);
     setGameUrl(loaded.input.gameUrl);
+    setSound(loaded.input.sound ?? true);
     setProgression(loaded.input.mode === 'progression');
     setInstructions(loaded.input.instructions ?? '');
     setAllowCloudFrames(loaded.input.allowCloudFrames);
@@ -229,7 +235,7 @@ export function ControllerApp({
       normalized = normalizeRunInput({
         gameUrl,
         ...(instructions.trim() ? { instructions } : {}),
-        allowCloudFrames,
+        allowCloudFrames, sound,
         ...(progression ? { mode: 'progression' } : {}),
         limits: { scoredAttempts: parsedBudget, concurrency },
       });
@@ -261,6 +267,9 @@ export function ControllerApp({
     setSessionFrames(new Map());
     const controller = new AbortController();
     abortRef.current = controller;
+    const finish = new AbortController();
+    finishRef.current = finish;
+    setFinishing(false);
     setIsRunning(true);
     setIsStopping(false);
     setDeviceStatus({ state: 'checking' });
@@ -276,7 +285,7 @@ export function ControllerApp({
       teachingInput,
       {
         demonstration,
-        signal: controller.signal,
+        signal: controller.signal, finishEarly: finish.signal,
         onCheckpoint: recordCheckpoint,
         onProgress: (update) => {
           if (update.device) setDeviceStatus(update.device);
@@ -308,6 +317,7 @@ export function ControllerApp({
         if (abortRef.current === controller) {
           abortRef.current = null;
         }
+        setConfirmFinish(false);
         setIsRunning(false);
         setIsStopping(false);
       });
@@ -334,12 +344,15 @@ export function ControllerApp({
     setSessionFrames(new Map());
     const controller = new AbortController();
     abortRef.current = controller;
+    const finish = new AbortController();
+    finishRef.current = finish;
+    setFinishing(false);
     setIsRunning(true);
     setIsStopping(false);
 
     void service
       .retryReport(run.id, {
-        signal: controller.signal,
+        signal: controller.signal, finishEarly: finish.signal,
         onCheckpoint: recordCheckpoint,
         onProgress: (update) => {
           if (update.device) setDeviceStatus(update.device);
@@ -360,6 +373,7 @@ export function ControllerApp({
         if (abortRef.current === controller) {
           abortRef.current = null;
         }
+        setConfirmFinish(false);
         setIsRunning(false);
         setIsStopping(false);
       });
@@ -451,13 +465,13 @@ export function ControllerApp({
         <span className="ff-brand"><span className="ff-mark" aria-hidden="true">/////</span>First Five</span>
         {screen !== 'live' && !teachingInput && <div className="ff-actions">
           {savedRuns.length > 0 && (
-            <label className="ff-history">Saved runs
+            <label className="ff-history">Recent runs
               <span className="ff-select-wrap">
-                <select className="ff-select" aria-label="Saved runs" value={run?.id ?? ''}
+                <select className="ff-select" aria-label="Recent runs" value={run?.id ?? ''}
                   onChange={e => void handleSelectSavedRun(e.target.value)}>
                   <option value="">Choose a run</option>
                   {savedRuns.map(saved => <option key={saved.id} value={saved.id}>
-                    {saved.input.gameUrl} · {saved.phase} · {new Date(saved.updatedAt).toLocaleString()}
+                    {saved.input.gameUrl} · {saved.report ? (saved.endedEarly ? 'Early report' : 'Report ready') : saved.phase} · {new Date(saved.updatedAt).toLocaleString()}
                   </option>)}
                 </select>
                 <span className="ff-select-arrow" aria-hidden="true" />
@@ -475,12 +489,20 @@ export function ControllerApp({
         </div>}
         {!teachingInput && <div className="ff-title-row">
           <h1 ref={headingRef} tabIndex={-1} data-testid={isRunning && scenario?.isLive && !scoredQueue ? 'current-scenario-description' : undefined}>{title}</h1>
-          {isRunning && <button type="button" className="ff-stop" disabled={isStopping}
-            onClick={handleStop} data-testid="stop-button">{isStopping ? 'Stopping…' : 'Stop'}</button>}
+          {isRunning && <div className="ff-actions">
+            {run && (playing || run.phase === 'planning') && <button type="button" disabled={finishing || isStopping}
+              onClick={() => setConfirmFinish(true)}>{finishing ? 'Finishing…' : 'Finish and report'}</button>}
+            <button type="button" className="ff-stop" disabled={isStopping}
+            onClick={handleStop} data-testid="stop-button">{isStopping ? 'Stopping…' : 'Stop'}</button></div>}
         </div>}
+        {confirmFinish && isRunning && <ConfirmDialog title="Finish this playtest early?" confirm="Finish and report" cancel="Keep playing"
+          onCancel={() => setConfirmFinish(false)} onConfirm={() => {
+            setConfirmFinish(false); setFinishing(true); finishRef.current?.abort();
+          }}>{'Active sessions will stop. Cloud Gemini will report on the gameplay recorded so far. ' +
+            (allowCloudFrames ? 'Selected frames may be shared.' : 'Only text summaries will be shared.')}</ConfirmDialog>}
         {teachingInput && service?.teaching && <DemonstrationPanel service={service.teaching} input={teachingInput}
           onEditInstructions={value => setTeachingInput({ ...teachingInput, instructions: value })}
-          onCancel={() => { setInstructions(teachingInput.instructions ?? ''); setTeachingInput(null); requestAnimationFrame(() => urlRef.current?.focus()); }}
+          onCancel={() => { setTeachingInput(null); requestAnimationFrame(() => urlRef.current?.focus()); }}
           onStart={startAfterDemo} />}
 
         {screen === 'setup' && !teachingInput && (
@@ -505,7 +527,7 @@ export function ControllerApp({
                     <span className="ff-select-wrap">
                       <select className="ff-select" id={formIdPrefix + '-concurrency'} value={autoConcurrency ? 'auto' : 'manual'}
                         onChange={e => setAutoConcurrency(e.target.value === 'auto')}>
-                        <option value="auto">{progression ? 'Auto · one at a time' : 'Auto'}</option>
+                        <option value="auto">Auto</option>
                         <option value="manual">Manual limit</option>
                       </select>
                       <span className="ff-select-arrow" aria-hidden="true" />
@@ -518,6 +540,8 @@ export function ControllerApp({
                   <label className="ff-field">Control hints (optional)
                     <textarea name="instructions" rows={2} maxLength={MAX_INSTRUCTION_LENGTH} value={instructions} onChange={e => setInstructions(e.target.value)} />
                   </label>
+                  <label className="ff-checkbox"><input type="checkbox" checked={sound}
+                    onChange={e => setSound(e.target.checked)} />Play game sound</label>
                   <label className="ff-checkbox"><input type="checkbox" checked={progression}
                     onChange={e => setProgression(e.target.checked)} />Play for progression across attempts</label>
                 </div>
@@ -604,7 +628,7 @@ export function ControllerApp({
             </div>}
             {knowledge && <div>
               {([
-                ['Learned controls', knowledge.controls], ['Objectives', knowledge.objectives],
+                ['Your clarifications', knowledge.clarifications ?? []], ['Learned controls', knowledge.controls], ['Objectives', knowledge.objectives],
                 ['Tried paths', knowledge.triedPaths], ['Discovery limitations', knowledge.limitations],
               ] as const).map(([label, items]) => items.length > 0 && <div key={label}>
                 <h3>{label}</h3><ul data-testid={label === 'Learned controls' ? 'learned-controls-list' : undefined}>

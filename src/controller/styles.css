@@ -155,3 +155,12 @@ progress { width: 100%; height: 7px; }
 }
 .ff-teach ul { padding-inline-start: 1.4rem; }
 .ff-teach h2 { font-size: 1.1rem; }
+
+.ff-confirm {
+  width: min(28rem, calc(100% - 2rem)); max-height: 85dvh; padding: 24px;
+  background: var(--bg-panel); color: var(--text); border: 1px solid var(--border); border-radius: 12px;
+}
+.ff-confirm::backdrop { background: rgb(0 0 0 / 55%); }
+@media (max-width: 640px) { .ff-title-row { flex-wrap: wrap; } }
+.ff-confirm p { margin-top: 12px; color: var(--secondary); }
+.ff-confirm .ff-actions { margin-top: 20px; }

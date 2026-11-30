@@ -624,6 +624,12 @@ test('a human demonstration plays local game audio after a forwarded gesture', {
   await toneEnded.promise;
   await demo.finishDemo('sound');
   assert.equal(browser.isConnected(), false);
+  await demo.openDemo('quiet', gameUrl, false);
+  const muted = await launches.mock.calls[1]!.result!;
+  const flagsPage = await muted.newPage();
+  await flagsPage.goto('chrome://version');
+  assert.match(await flagsPage.locator('#command_line').innerText(), /--mute-audio/);
+  await demo.closeDemo('quiet');
 });
 
 test('game controls use visible labels and reachable points in the current viewport', async () => {

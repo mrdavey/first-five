@@ -48,6 +48,7 @@ export interface RunLimits {
 
 export interface RunInput {
   gameUrl: string;
+  sound?: boolean;
   mode?: 'progression' | 'scenarios';
   instructions?: string;
   /** The user authorized cloud fallback and sharing selected frames for analysis. */
@@ -68,6 +69,7 @@ export interface Scenario extends ScenarioDraft {
 }
 
 export interface DiscoveryKnowledge {
+  clarifications?: string[];
   controls: string[];
   /** Individual keyboard bindings identified in discovery. Older records can omit these. */
   keys?: string[];
@@ -244,6 +246,7 @@ export interface RunRecord {
   scenarios: Scenario[];
   attempts: AttemptRecord[];
   followUp: FollowUpCheckpoint;
+  endedEarly?: boolean;
   report?: RunReport;
   failure?: RunFailure;
 }

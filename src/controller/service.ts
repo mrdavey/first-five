@@ -1,10 +1,13 @@
+import { moveCandidates } from '../campaign/moves.ts';
+import { reviewControls } from '../campaign/review-controls.ts';
+import { mergeKnowledge } from '../contracts/index.ts';
 import { createCampaign } from '../campaign/index.ts';
 import { createCloudInvestigator } from '../investigator/index.ts';
 import {
   appCheckFromEnv, FirebaseInferenceAdapter, firebaseConfigFromEnv,
 } from '../inference/index.ts';
 import { measureDemoMotion } from '../inference/frame-change.ts';
-import { formatGameAction } from './view-model.ts';
+import { formatGameAction } from '../game-controls.ts';
 import { checkInferenceTrace } from '../campaign/model.ts';
 import { getReportNextStep, gameUrlSchema, parseModelOutput } from '../contracts/index.ts';
 import type {
@@ -70,14 +73,14 @@ export function createPlaytestService(
       const gameUrl = gameUrlSchema.parse(input.gameUrl);
       if (previous && previous.gameUrl !== gameUrl) throw new Error('The previous demonstration belongs to another game.');
       const preparation = inference.prepareDevice(device => options?.onProgress?.({ device }), options?.signal);
-      const [capture, device] = await Promise.all([capturing, preparation]);
-      if (!capture.actions.length) throw new Error('Play at least one control in the game, then choose Done.');
+      const [capture, device, prior] = await Promise.all([capturing, preparation, previous?.knowledge ?? bridge.loadGameLessons(gameUrl)]);
+      if (!capture.actions.length) throw new Error('Play at least one control in the game, then choose Finished demonstrating.');
       options?.signal.throwIfAborted();
       const examples = device.state === 'ready' || input.allowCloudFrames ? capture.examples : [];
       const actions = [...new Map([...(previous?.actions ?? []), ...capture.actions].map(a => [JSON.stringify(a), a])).values()];
-      const knowledge = structuredClone(previous?.knowledge ?? { controls: [], objectives: [], limitations: [], triedPaths: [] });
-      knowledge.keys = [...new Set(actions.flatMap(a => a.type === 'key' ? [a.key] : []))];
-      let trace;
+      const knowledge = structuredClone(prior ?? { controls: [], objectives: [], limitations: [], triedPaths: [] });
+      const observations: Array<{ input: string; effect: string }> = [];
+      const uncertainties: string[] = [];
       // Analyze one action at a time so a visual observation is bound to the actual input.
       for (const example of examples.length ? examples : [{ action: capture.actions[0]! }]) {
         const frames = 'before' in example ? { before: example.before, after: example.after } : undefined;
@@ -88,40 +91,67 @@ export function createPlaytestService(
         };
         const reply = await inference.generate(request, options?.signal);
         checkInferenceTrace(request, reply);
-        trace = reply.trace;
         const result = parseModelOutput('demonstration', reply.output);
         const label = formatGameAction(example.action) + ' — ';
         if (frames && frames.before.base64 !== frames.after.base64 && (result.observed || measuredMotion)) {
-          knowledge.controls = knowledge.controls.filter(line => !line.startsWith(label));
-          knowledge.controls.push(label + (result.observed ? result.effect : measuredMotion));
-          knowledge.limitations = knowledge.limitations.filter(line => !line.startsWith(label));
+          observations.push({ input: formatGameAction(example.action), effect: result.observed ? result.effect : measuredMotion! });
         } else if (!knowledge.controls.some(line => line.startsWith(label))) {
           const uncertain = label + 'screen effect unconfirmed.';
-          if (!knowledge.limitations.includes(uncertain)) knowledge.limitations.push(uncertain);
+          uncertainties.push(uncertain);
         }
       }
-      if (!trace) throw new Error('No demonstration analysis was returned.');
+      const reviewed = await reviewControls(inference, input, observations, uncertainties, prior ?? undefined, options?.signal);
+      const confirmedKeys = capture.actions.flatMap(action => action.type === 'key' &&
+        reviewed.controls.some(line => line.startsWith(formatGameAction(action) + ' — ')) ? [action.key] : []);
+      const previousKeys = knowledge.keys ?? moveCandidates(knowledge, []).flatMap(({ action }) => action.type === 'key' ? [action.key] : []);
+      knowledge.keys = [...new Set([...previousKeys, ...confirmedKeys])];
+      for (const row of observations) {
+        const prefix = row.input + ' — ';
+        if (reviewed.controls.some(line => line.startsWith(prefix))) {
+          knowledge.controls = knowledge.controls.filter(line => !line.startsWith(prefix));
+          knowledge.limitations = knowledge.limitations.filter(line => !line.startsWith(prefix));
+        }
+      }
       if (!examples.length && !knowledge.limitations.includes('Screen effects were unavailable for this demonstration.')) {
         knowledge.limitations.push('Screen effects were unavailable for this demonstration.');
       }
       if (!examples.length) {
         knowledge.triedPaths = [...new Set([...knowledge.triedPaths, ...capture.actions.map(formatGameAction)])];
       }
-      return { gameUrl, rounds: (previous?.rounds ?? 0) + 1, knowledge, actions, inference: trace };
+      return { gameUrl, rounds: (previous?.rounds ?? 0) + 1, knowledge: mergeKnowledge(knowledge, { ...reviewed, triedPaths: [] }),
+        questions: [...new Set(reviewed.questions)].filter(q => !knowledge.clarifications?.some(answer => answer.startsWith(q + ' '))), actions, inference: reviewed.trace };
     },
   };
+  async function finishReport(played: RunRecord, options: RunOptions) {
+    if (!options.finishEarly?.aborted || options.signal.aborted || played.report || !played.knowledge) return played;
+    const reserved = played.followUp.status === 'requested' ? played.followUp.request : undefined;
+    const recorded = reserved && played.attempts.some(attempt => attempt.id === reserved.attemptId && attempt.outcome);
+    const early: RunRecord = { ...played, revision: played.revision + 1, updatedAt: new Date().toISOString(),
+      phase: 'reporting', endedEarly: true, failure: undefined,
+      followUp: played.followUp.status === 'completed' || recorded
+        ? played.followUp : { status: 'skipped', reason: 'Player requested an early report.' } };
+    await bridge.saveRun(early, played.revision);
+    options.onCheckpoint?.(early);
+    return createInvestigator().investigate(early, options);
+  }
+
+  function playOptions(options: RunOptions) {
+    return options.finishEarly ? { ...options, signal: AbortSignal.any([options.signal, options.finishEarly]) } : options;
+  }
   return {
     teaching,
     async start(input, options) {
       if (!options.demonstration?.actions.length || options.demonstration.gameUrl !== gameUrlSchema.parse(input.gameUrl)) {
         throw new Error('Demonstrate this game before starting the playtest.');
       }
-      const played = await campaign.start(input, options);
+      const active = playOptions(options);
+      const played = await campaign.start(input, active);
+      if (options.finishEarly?.aborted) return finishReport(played, options);
       if (options.signal.aborted || played.phase === 'stopped' || played.phase === 'failed' ||
           played.phase === 'completed') {
         return played;
       }
-      return createInvestigator().investigate(played, options);
+      return finishReport(await createInvestigator().investigate(played, active), options);
     },
     retryReport(runId, options, checkpoint) {
       let preparation: Promise<DeviceStatus> | undefined;
@@ -131,7 +161,7 @@ export function createPlaytestService(
         if (step === 'run-follow-up' || step === 'request-follow-up') prepare();
       }
       // The investigator reloads the run and waits for Nano only if it needs the player.
-      return createInvestigator(prepare).retryReport(runId, options);
+      return createInvestigator(prepare).retryReport(runId, playOptions(options)).then(result => finishReport(result, options));
     },
   };
 }

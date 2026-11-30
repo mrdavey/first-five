@@ -1,3 +1,4 @@
+import { playerInstructions } from '../contracts/index.ts';
 import {
   createId, parseModelOutput, requiresDeviceOnly,
 } from '../contracts/index.ts';
@@ -88,7 +89,7 @@ export function createBrowserFollowUpPlayer(config: BrowserFollowUpPlayerOptions
         await runner.openAttempt({
           runId: run.id,
           attemptId,
-          gameUrl: run.input.gameUrl,
+          gameUrl: run.input.gameUrl, ...(run.input.sound !== undefined ? { sound: run.input.sound } : {}),
         });
 
         if (options.signal.aborted) {
@@ -136,7 +137,7 @@ export function createBrowserFollowUpPlayer(config: BrowserFollowUpPlayerOptions
               route: 'device-preferred',
               allowCloudFrames: run.input.allowCloudFrames,
               input: {
-                ...(run.input.instructions ? { instructions: run.input.instructions } : {}),
+                instructions: playerInstructions(run.input.instructions, run.knowledge),
                 ...(invalidDecisions ? { correction: 'Use the requested play decision format on this fresh screenshot.' } : {}),
                 ...(run.knowledge ? { knowledge: run.knowledge } : {}),
                 ...(lessons.length ? { priorPlays: lessons } : {}),

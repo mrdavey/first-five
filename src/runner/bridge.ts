@@ -10,7 +10,7 @@ const recordId = <K extends Parameters<typeof isRecordId>[0]>(kind: K) =>
   z.custom<`${K}_${string}`>(id => isRecordId(kind, id), `Invalid ${kind} ID.`);
 const attemptId = recordId('attempt');
 const runId = recordId('run');
-const open = z.strictObject({ runId, attemptId, gameUrl: gameUrlSchema, readResultScreen: z.boolean().optional() });
+const open = z.strictObject({ runId, attemptId, gameUrl: gameUrlSchema, sound: z.boolean().optional(), readResultScreen: z.boolean().optional() });
 const execute = z.strictObject({
   attemptId, actionId: recordId('action'), beforeObservationId: recordId('observation'), action: gameActionSchema,
 });
@@ -49,7 +49,10 @@ export function dispatchCommand(raw: unknown, runner: BrowserRunner, store: RunS
   const id = z.uuid();
   if (demo) {
     switch (method) {
-      case 'openDemo': return demo.openDemo(...z.tuple([id, gameUrlSchema]).parse(args));
+      case 'openDemo': {
+        const [session, url, sound] = z.tuple([id, gameUrlSchema, z.boolean().optional()]).parse(args);
+        return demo.openDemo(session, url, sound);
+      }
       case 'demoFrame': return demo.demoFrame(...z.tuple([id, z.number().int().nonnegative()]).parse(args));
       case 'demoInput': return demo.demoInput(...z.tuple([id, demoInputSchema]).parse(args));
       case 'finishDemo': return demo.finishDemo(...z.tuple([id]).parse(args));
@@ -64,6 +67,7 @@ export function dispatchCommand(raw: unknown, runner: BrowserRunner, store: RunS
     case 'capture': return runner.capture(...z.tuple([attemptId]).parse(args));
     case 'execute': return runner.execute(...z.tuple([execute]).parse(args));
     case 'closeAttempt': return runner.closeAttempt(...z.tuple([attemptId]).parse(args));
+    case 'loadGameLessons': return store.loadGameLessons?.(...z.tuple([gameUrlSchema]).parse(args)) ?? null;
     case 'listRuns':
       z.tuple([]).parse(args);
       return store.listRuns();

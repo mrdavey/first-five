@@ -40,6 +40,7 @@ export interface CapturedObservation {
 }
 
 export interface OpenAttempt {
+  sound?: boolean;
   readResultScreen?: boolean;
   runId: RunId;
   attemptId: AttemptId;
@@ -124,6 +125,8 @@ export interface MoveDefinition {
 export type InferenceRequest =
   | { purpose: 'demonstration'; route: 'device-preferred'; allowCloudFrames: boolean;
       input: { action: GameAction; instructions?: string; measuredMotion?: string; frames?: { before: ModelImage; after: ModelImage } } }
+  | { purpose: 'review-controls'; route: 'device-preferred'; allowCloudFrames: boolean;
+      input: { observations: string[]; uncertainties: string[]; instructions?: string; prior?: DiscoveryKnowledge } }
   | { purpose: 'discovery'; route: 'device-preferred'; allowCloudFrames: boolean;
       input: { instructions?: string; attempts: AttemptSummary[] } }
   | { purpose: 'learn-moves'; route: 'device-preferred'; allowCloudFrames: boolean;
@@ -139,6 +142,7 @@ export type InferenceRequest =
       input: InvestigationInput };
 
 export interface InferenceOutputs {
+  'review-controls': { bindings: Array<{ observation: number; supported: boolean; effect: string }>; objectives: string[]; questions: string[] };
   demonstration: { observed: boolean; effect: string };
   discovery: DiscoveryKnowledge;
   'learn-moves': MoveDefinition[];
@@ -162,6 +166,7 @@ export interface InferenceAdapter {
 
 /** Save whole snapshots atomically. New runs start at revision zero with previousRevision null. */
 export interface RunStore {
+  loadGameLessons?(gameUrl: string): Promise<DiscoveryKnowledge | null>;
   listRuns(): Promise<RunRecord[]>;
   loadRun(runId: RunId): Promise<RunRecord | null>;
   saveRun(run: RunRecord, previousRevision: number | null): Promise<void>;
@@ -176,6 +181,7 @@ export const CONTROLLER_BRIDGE_VERSION = 1;
 export const CONTROLLER_BRIDGE_BINDING = '__firstFiveBridge';
 
 export interface ControllerBridge extends BrowserRunner, RunStore, EvidenceReader, DemoRunner {
+  loadGameLessons(gameUrl: string): Promise<DiscoveryKnowledge | null>;
   hasComputeHeadroom(): Promise<boolean>;
   version: typeof CONTROLLER_BRIDGE_VERSION;
 }
@@ -210,6 +216,7 @@ export interface PlaytestService {
 }
 
 export interface RunOptions {
+  finishEarly?: AbortSignal;
   demonstration?: Demonstration;
   signal: AbortSignal;
   /** Called after the checkpoint is durable. */

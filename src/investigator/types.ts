@@ -34,7 +34,7 @@ export interface EligibleReportEvent {
   eventId: EventId;
   attemptId: AttemptId;
   scenarioId: ScenarioId;
-  kind: Extract<AttemptKind, 'scored' | 'follow-up'>;
+  kind: AttemptKind;
   replay: ReplayEvidence;
 }
 

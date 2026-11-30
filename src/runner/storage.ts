@@ -3,8 +3,8 @@ import { open, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Page, Route } from 'playwright';
-import { isRecordId, RUN_SCHEMA_VERSION } from '../contracts/index.ts';
-import type { EvidenceId, EvidenceReader, RunId, RunRecord, RunStore } from '../contracts/index.ts';
+import { gameUrlSchema, isRecordId, RUN_SCHEMA_VERSION } from '../contracts/index.ts';
+import type { DiscoveryKnowledge, EvidenceId, EvidenceReader, RunId, RunRecord, RunStore } from '../contracts/index.ts';
 
 const mediaPrefix = '/__first_five_evidence/';
 const formats = [
@@ -24,8 +24,10 @@ export class LocalRunStore implements RunStore, EvidenceReader {
     this.root = root;
     mkdirSync(root, { recursive: true, mode: 0o700 });
     this.database = new DatabaseSync(join(root, 'checkpoints.sqlite'));
+    this.database.prepare('ATTACH DATABASE ? AS lessons').run(join(root, 'game-lessons.sqlite'));
     this.database.exec(`
       PRAGMA busy_timeout=5000;
+      CREATE TABLE IF NOT EXISTS lessons.games (url TEXT PRIMARY KEY, knowledge TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY,
         revision INTEGER NOT NULL,
@@ -44,15 +46,61 @@ export class LocalRunStore implements RunStore, EvidenceReader {
       throw new Error('Invalid run ID, schema version, or checkpoint revision.');
     }
     const snapshot = JSON.stringify(run);
-    const result = previousRevision === null
-      ? this.database.prepare(`
-          INSERT INTO runs(id, revision, updated_at, snapshot) VALUES (?, ?, ?, ?)
-          ON CONFLICT(id) DO NOTHING
-        `).run(run.id, run.revision, run.updatedAt, snapshot)
-      : this.database.prepare(`
-          UPDATE runs SET revision=?, updated_at=?, snapshot=? WHERE id=? AND revision=?
-        `).run(run.revision, run.updatedAt, snapshot, run.id, previousRevision);
-    if (result.changes !== 1) throw new Error('Run checkpoint revision conflict.');
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      const previous = previousRevision === null || !run.knowledge ? undefined :
+        this.database.prepare("SELECT json_extract(snapshot,'$.knowledge') AS knowledge FROM runs WHERE id=?").get(run.id);
+      const changed = run.knowledge && previous?.knowledge !== JSON.stringify(run.knowledge);
+      const priorLessons = changed ? this.readLessons(gameUrlSchema.parse(run.input.gameUrl)) : undefined;
+      const result = previousRevision === null
+        ? this.database.prepare(`
+            INSERT INTO runs(id, revision, updated_at, snapshot) VALUES (?, ?, ?, ?)
+            ON CONFLICT(id) DO NOTHING
+          `).run(run.id, run.revision, run.updatedAt, snapshot)
+        : this.database.prepare(`
+            UPDATE runs SET revision=?, updated_at=?, snapshot=? WHERE id=? AND revision=?
+          `).run(run.revision, run.updatedAt, snapshot, run.id, previousRevision);
+      if (result.changes !== 1) throw new Error('Run checkpoint revision conflict.');
+      if (changed && run.knowledge) {
+        const before: DiscoveryKnowledge | undefined = previous?.knowledge ? JSON.parse(String(previous.knowledge)) : undefined;
+        const url = gameUrlSchema.parse(run.input.gameUrl);
+        const saved = priorLessons ?? { controls: [], objectives: [], triedPaths: [], limitations: [] };
+        for (const field of ['controls', 'keys', 'clarifications', 'objectives', 'triedPaths', 'limitations'] as const) {
+          if (!run.knowledge[field] && !before?.[field] && !saved[field]) continue;
+          const next = run.knowledge[field] ?? [];
+          const removed = new Set((before?.[field] ?? []).filter(item => !next.includes(item)));
+          const added = next.filter(item => !before?.[field]?.includes(item));
+          const replacedBindings = field === 'controls' ? new Set(added.filter(line => line.includes(' — ')).map(line => line.split(' — ')[0])) : new Set();
+          if (field === 'limitations') {
+            const confirmed = new Set(run.knowledge.controls.filter(line => line.includes(' — ')).map(line => line.split(' — ')[0]));
+            for (const item of saved.limitations) {
+              if (item.includes(' — ') && !next.includes(item) && confirmed.has(item.split(' — ')[0])) removed.add(item);
+            }
+          }
+          const retained = (saved[field] ?? []).filter(item => !removed.has(item) && !replacedBindings.has(item.split(' — ')[0]));
+          saved[field] = [...new Set([...retained, ...added])].slice(-100);
+        }
+        this.database.prepare('INSERT OR REPLACE INTO lessons.games(url,knowledge) VALUES (?,?)').run(url, JSON.stringify(saved));
+      }
+      this.database.exec('COMMIT');
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private readLessons(url: string): DiscoveryKnowledge | null {
+    const row = this.database.prepare('SELECT knowledge FROM lessons.games WHERE url=?').get(url);
+    if (row) return JSON.parse(String(row.knowledge));
+    const old = this.database.prepare(`
+      SELECT json_extract(snapshot,'$.knowledge') AS knowledge FROM runs
+      WHERE json_extract(snapshot,'$.input.gameUrl')=? AND json_extract(snapshot,'$.knowledge') IS NOT NULL
+      ORDER BY updated_at DESC LIMIT 1`).get(url);
+    return old ? JSON.parse(String(old.knowledge)) : null;
+  }
+
+  async loadGameLessons(url: string) {
+    return this.readLessons(gameUrlSchema.parse(url));
   }
 
   async loadRun(runId: RunId): Promise<RunRecord | null> {

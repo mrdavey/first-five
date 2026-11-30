@@ -183,7 +183,8 @@ test('resolves citations, attempt rows, retry steps, and renders ControllerApp m
 
   const defaultHtml = renderToStaticMarkup(createElement(ControllerApp));
   assert.match(defaultHtml, /Game frames and videos stay on this device/);
-  assert.doesNotMatch(defaultHtml, /checked=""/);
+  assert.match(defaultHtml, /type="checkbox"\/>Share selected game frames/);
+  assert.match(defaultHtml, /checked=""\/>Play game sound/);
 
   // Reopened reports lead with findings and defer attempts and media until requested.
   const completedHtml = renderToStaticMarkup(
@@ -223,7 +224,7 @@ function reportOnlyBridge(run: RunRecord): ControllerBridge {
     version: CONTROLLER_BRIDGE_VERSION,
     openAttempt: unexpected, capture: unexpected, execute: unexpected,
     openDemo: unexpected, demoFrame: unexpected, demoInput: unexpected, finishDemo: unexpected, closeDemo: unexpected,
-    hasComputeHeadroom: unexpected, closeAttempt: unexpected, evidenceUrl: unexpected,
+    loadGameLessons: unexpected, hasComputeHeadroom: unexpected, closeAttempt: unexpected, evidenceUrl: unexpected,
   };
 }
 
@@ -351,6 +352,9 @@ test('private report retry plays one reserved follow-up and reuses its result af
             : { type: 'finish', outcome: 'completed', detail: 'Tile moved right.', previousObservedChange: 'Tile moved right.' };
           return { output, trace: { route: request.route, source: 'device', durationMs: 1 } };
         }
+        if (request.purpose === 'review-controls') {
+          return { output: { bindings: [], objectives: [], questions: [] }, trace: { route: request.route, source: 'device', durationMs: 1 } };
+        }
         assert.equal(request.route, 'cloud-only');
         assert.deepEqual(request.input.frames, []);
         const trace = { route: request.route, source: 'cloud', durationMs: 1 } as const;
@@ -378,7 +382,7 @@ test('private report retry plays one reserved follow-up and reuses its result af
     assert.equal(completed.phase, 'completed', completed.failure?.message);
     assert.deepEqual(completed.attempts.map(({ id }) => id), [...saved.attempts.map(({ id }) => id), reserved]);
     const investigationCalls = original.followUp.status === 'pending' ? ['follow-up'] : [];
-    assert.deepEqual(calls, ['prepare', ...investigationCalls, `open:${reserved}`, 'play', 'play', `close:${reserved}`, 'report', 'report']);
+    assert.deepEqual(calls, ['prepare', ...investigationCalls, `open:${reserved}`, 'play', 'play', `close:${reserved}`, 'review-controls', 'report', 'report']);
   }
 });
 

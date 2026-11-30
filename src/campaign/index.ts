@@ -1,3 +1,5 @@
+import { formatGameAction } from '../game-controls.ts';
+import { playerInstructions } from '../contracts/index.ts';
 import {
   createId, mergeKnowledge, DISCOVERY_ATTEMPT_COUNT, getReportNextStep, normalizeRunInput, parseModelOutput,
   RUN_SCHEMA_VERSION, validateScenarioBatch,
@@ -7,6 +9,7 @@ import type {
   InferenceRequest, RunInput, RunLimits, RunOptions, RunRecord, RunStore, Scenario, ScenarioDraft,
 } from '../contracts/index.ts';
 import { includeInstructedKeys, moveCandidates, resolveMoveDefinitions } from './moves.ts';
+import { reviewControls } from './review-controls.ts';
 import { actionLabel } from './progression.ts';
 import { playScoredQueue } from './queue.ts';
 import { playAttempt, summarizeAttempt } from './attempt.ts';
@@ -115,6 +118,30 @@ export function createCampaign({
     await journal.save(run => ({ attempts: [...run.attempts, started] }));
     const result = await playAttempt(runner, inference, journal.run, scenario, started, limits, options);
     await journal.save(run => ({ attempts: run.attempts.map(item => item.id === id ? result : item) }));
+    if (scenario.kind !== 'discovery' && result.outcome && !options.signal.aborted && journal.run.knowledge) {
+      const { stopReason, observedOutcome } = result.outcome;
+      const observations = result.events.flatMap(event => event.result === 'applied' && event.afterObservationId &&
+        event.observedChange && !event.observedChange.startsWith('The captured image ') && event.action.type !== 'wait'
+        ? [{ input: formatGameAction(event.action), effect: event.observedChange }] : []).slice(-8);
+      const delta: DiscoveryKnowledge = { controls: [], objectives: [], triedPaths: [], limitations: [] };
+      if (result.checkpoint) delta.triedPaths.push(result.checkpoint.scene);
+      else if (stopReason === 'completed' || stopReason === 'loss') delta.triedPaths.push(observedOutcome);
+      if (stopReason === 'blocked' || stopReason === 'no-progress') delta.limitations.push(observedOutcome);
+      if (observations.length) {
+        try {
+          const reviewed = await untilAborted(options.signal, () => reviewControls(inference, journal.run.input,
+            observations, [], journal.run.knowledge, options.signal));
+          delta.controls = reviewed.controls;
+          delta.objectives = reviewed.objectives;
+          delta.limitations.push(...reviewed.limitations);
+        } catch {
+          // The recorded outcome remains usable when the optional interpretation fails.
+        }
+      }
+      if (Object.values(delta).some(items => items.length)) {
+        await journal.save(run => ({ knowledge: mergeKnowledge(run.knowledge, delta) }));
+      }
+    }
     return result;
   }
 
@@ -130,7 +157,7 @@ export function createCampaign({
     try {
       const output = await generate({
         purpose: 'learn-moves', route: 'device-preferred', allowCloudFrames: false,
-        input: { instructions: run.input.instructions, controls, candidates },
+        input: { instructions: playerInstructions(run.input.instructions, run.knowledge), controls, candidates },
       }, options);
       return resolveMoveDefinitions(parseModelOutput('learn-moves', output), candidates);
     } catch {
@@ -163,7 +190,7 @@ export function createCampaign({
             purpose: 'plan',
             route: 'device-preferred',
             allowCloudFrames: input.allowCloudFrames,
-            input: { instructions: input.instructions, knowledge, count, existing },
+            input: { instructions: playerInstructions(input.instructions, knowledge), knowledge, count, existing },
           }, options);
           const group = validateScenarioBatch(reply, count);
           validateScenarioBatch([...drafts, ...group], drafts.length + count);
@@ -188,7 +215,7 @@ export function createCampaign({
     async start(input, options) {
       if (active) throw new Error('A campaign is already active.');
       const normalized = normalizeRunInput(input);
-      const taught = includeInstructedKeys(options.demonstration?.knowledge, normalized.input.instructions);
+      const taught = includeInstructedKeys(options.demonstration?.knowledge, playerInstructions(normalized.input.instructions, options.demonstration?.knowledge));
       const time = new Date().toISOString();
       const journal = createJournal({
         ...normalized,
@@ -244,7 +271,7 @@ export function createCampaign({
                   purpose: 'discovery',
                   route: 'device-preferred',
                   allowCloudFrames: journal.run.input.allowCloudFrames,
-                  input: { instructions: journal.run.input.instructions, attempts: [...summaries] },
+                  input: { instructions: playerInstructions(journal.run.input.instructions, journal.run.knowledge), attempts: [...summaries] },
                 }, options);
                 parsedKnowledge = parseModelOutput('discovery', reply);
                 break;
@@ -255,8 +282,27 @@ export function createCampaign({
                 }
               }
             }
+            const proposed = parsedKnowledge!;
+            if (proposed.controls.length) {
+              try {
+                const reviewed = await untilAborted(options.signal, () => reviewControls(inference, journal.run.input,
+                  proposed.controls.map(effect => ({ input: '', effect })), proposed.limitations, taught, options.signal));
+                proposed.controls = reviewed.controls;
+                proposed.objectives = [...new Set([...proposed.objectives, ...reviewed.objectives])];
+                proposed.limitations = reviewed.limitations;
+              } catch {
+                options.signal.throwIfAborted();
+                proposed.limitations.push('The proposed control effects could not be verified.');
+                proposed.controls = [];
+              }
+              if (proposed.keys) {
+                const usedKeys = new Set(discoveryResults.flatMap(a => a.events.flatMap(e =>
+                  e.result === 'applied' && e.action.type === 'key' ? [e.action.key] : [])));
+                proposed.keys = proposed.keys.filter(key => usedKeys.has(key) || taught?.keys?.includes(key));
+              }
+            }
             await journal.save({
-              knowledge: ensureDiscoveryStartupLimitation(mergeKnowledge(taught, parsedKnowledge!), discoveryResults),
+              knowledge: ensureDiscoveryStartupLimitation(mergeKnowledge(taught, proposed), discoveryResults),
             });
           }
           const moves = journal.run.input.mode !== 'progression' && device.state === 'ready' ? await learnMoves(journal.run, discoveryResults, options) : [];
@@ -264,8 +310,7 @@ export function createCampaign({
           const scenarios = await plan(journal.run, options);
           await journal.save({ phase: 'scored', scenarios: [...journal.run.scenarios, ...scenarios] });
           const requestedWidth = journal.run.limits.concurrency ?? 'auto';
-          const width = journal.run.input.mode === 'progression' && requestedWidth === 'auto' ? 1 : requestedWidth;
-          await playScoredQueue(scenarios, width, options.signal,
+          await playScoredQueue(scenarios, requestedWidth, options.signal,
             (scenario, signal) => playScenario(journal, scenario, journal.run.limits, { ...options, signal }),
             hasComputeHeadroom);
           options.signal.throwIfAborted();

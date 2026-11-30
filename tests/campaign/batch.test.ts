@@ -110,6 +110,10 @@ function fixture(
     async generate(request) {
       assert.equal(request.route, 'device-preferred');
       const trace = { route: request.route, source: 'device', durationMs: 7 } as const;
+      if (request.purpose === 'review-controls') {
+        return { trace, output: { bindings: request.input.observations.map((effect, observation) => ({ observation, supported: true, effect })),
+          objectives: [], questions: [] } };
+      }
       if (request.purpose === 'discovery') {
         calls.discovery.push(request);
         return { trace, output: knowledgeAfter(request.input.attempts.length) };
@@ -177,7 +181,8 @@ test('discovers the game twice, saves learned controls, then plays and checkpoin
   const secondDiscoveryPlay = calls.play.find(({ input }) => input.knowledge?.triedPaths.length === 1);
   assert.deepEqual(secondDiscoveryPlay?.input.knowledge, knowledgeAfter(1));
   assert.equal(secondDiscoveryPlay?.input.instructions, 'Try the arrow keys.');
-  assert.deepEqual(run.knowledge, knowledgeAfter(2));
+  assert.ok(knowledgeAfter(2).controls.every(line => run.knowledge?.controls.includes(line)));
+  assert.ok(run.knowledge?.triedPaths.includes('Tile 1 is highlighted.'));
   assert.equal(calls.learn.length, 1);
   assert.deepEqual(calls.learn[0]?.input.controls, knowledgeAfter(2).controls);
   assert.deepEqual(run.moves?.map(move => move.label), ['Advance', 'Select tile']);
@@ -199,11 +204,12 @@ test('discovers the game twice, saves learned controls, then plays and checkpoin
   assert.deepEqual(new Set(calls.open.map(({ attemptId }) => attemptId)), new Set(calls.close));
   assert.ok(calls.peak >= 2, 'Auto opens overlapping scenarios');
   assert.ok(calls.checkpointsOnOpen.slice(2).every(item => item.planned === 20 && item.terminal >= 2));
-  const later = calls.play.filter(request => request.input.scenario.description === tileScenario(2).description);
+  const later = calls.play.filter(request => request.input.scenario.description === tileScenario(3).description);
   assert.ok(later.length);
   assert.ok(later.every(request => request.input.priorPlays?.some(lesson => lesson.observed === 'Tile 1 is highlighted.')));
-  const [first, second] = run.attempts.slice(2);
-  assert.ok(second?.learnedFrom?.includes(first!.id));
+  const [first, second, third] = run.attempts.slice(2);
+  assert.ok(!second?.learnedFrom?.includes(first!.id));
+  assert.ok(third?.learnedFrom?.includes(first!.id));
   assert.ok(durable.every((record, index) => record.revision === index));
   assert.deepEqual(durable.at(-1), await store.loadRun(run.id));
   for (const [index, attempt] of run.attempts.slice(2).entries()) {
@@ -260,7 +266,7 @@ test('rejects duplicates across planning groups and stops after a bounded invali
   assert.equal(calls.plan.length, 7);
   assert.ok(!calls.plan[5]?.input.existing.some(({ description }) => description === tileScenario(1).description));
   assert.equal(calls.open.length, 2);
-  assert.deepEqual(run.knowledge, knowledgeAfter(2));
+  assert.deepEqual(run.knowledge?.controls, knowledgeAfter(2).controls);
   assert.equal(getReportCoverage(run).scoredAttempts, 0);
   assert.deepEqual(await store.loadRun(run.id), run);
 });

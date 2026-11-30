@@ -28,6 +28,7 @@ export interface FirebaseAdapterOptions {
 }
 
 const SHAPES: Record<InferenceRequest['purpose'], string> = {
+  'review-controls': '{"bindings":[{"observation":0,"supported":true,"effect":"..."}],"objectives":["..."],"questions":["..."]}',
   demonstration: '{"observed":true,"effect":"..."}',
   discovery: '{"controls":["..."],"keys":["..."],"objectives":["..."],"triedPaths":["..."],"limitations":["..."]}',
   'learn-moves': 'an array of move definitions',
@@ -142,6 +143,17 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
   }
   const rules = `You are a careful game playtester. Reply with ONLY valid JSON matching ${SHAPES[request.purpose]}. `
     + 'No prose, no markdown fences. Keep every string short and grounded in what you can observe.';
+  if (request.purpose === 'review-controls') {
+    const { observations, uncertainties, prior, instructions } = request.input;
+    return [{ text: [
+      rules,
+      'Review the proposed bindings for this particular web game. For each numbered observation, decide whether the input plausibly caused a game action. Animation, incidental color changes and pointer highlights alone do not establish a binding.',
+      'For each observation return its zero-based index, whether it supports a binding, and its effect. Set supported to false for an unchanged scene, ongoing animation, or coincidental changes. A repeated input followed by a repeatable player action supports a binding. For a proposed binding without a separated input label, include the binding in the effect. Preserve unusual mechanics supported by evidence or the player. Never substitute a conventional control based on genre alone.',
+      'Return objectives only for a visible goal or a goal explained by the player. Performing a move is not itself a game objective. Ask up to three specific questions the player can answer about unresolved controls or goals. Ask only about missing information. Do not ask what a key does if its effect is already supported. Return an empty questions array when clear.',
+      'Earlier lessons: ' + compact(prior ?? {}, 2000), 'Player notes: ' + (instructions ?? ''),
+      'Uncertainties: ' + compact(uncertainties), 'Numbered observations: ' + compact(observations.map((text, i) => [i, text])),
+    ].join('\n') }];
+  }
   if (request.purpose === 'demonstration') {
     const { action, frames } = request.input;
     parts.push({ text: `A player used ${compact(action)}. Describe the visible change in one short sentence. Compare the same objects before and after. Include the direction if something moved. Only describe what these pictures show. If there is no clear change, set observed to false. Reply as JSON ${SHAPES.demonstration}.` });
@@ -439,10 +451,10 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
           mode: this.binding.modes.ONLY_ON_DEVICE,
           onDeviceParams: { promptOptions: { responseConstraint: moveDefinitionSchema(request.input.candidates) } },
         })
-      : request.purpose === 'demonstration'
+      : request.purpose === 'demonstration' || request.purpose === 'review-controls'
         ? this.binding.createModel(this.ensureAI(), {
           mode: deviceOnly ? this.binding.modes.ONLY_ON_DEVICE : this.binding.modes.PREFER_ON_DEVICE,
-          onDeviceParams: { promptOptions: { responseConstraint: modelOutputSchemas.demonstration.toJSONSchema() } },
+          onDeviceParams: { promptOptions: { responseConstraint: modelOutputSchemas[request.purpose].toJSONSchema() } },
           ...(!deviceOnly ? { inCloudParams: { model: this.cloudModelName } } : {}),
         })
       : request.purpose === 'play' && request.input.progression

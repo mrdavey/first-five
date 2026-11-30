@@ -121,7 +121,10 @@ export class ChromeRunner implements BrowserRunner {
   private readonly screenText = new ScreenTextReader();
   private readonly finished = new Map<AttemptId, VideoEvidence | null>();
 
-  constructor(browser: Browser, root: string) {
+  private readonly quietBrowser?: () => Promise<Browser>;
+
+  constructor(browser: Browser, root: string, quietBrowser?: () => Promise<Browser>) {
+    this.quietBrowser = quietBrowser;
     this.browser = browser;
     this.root = root;
   }
@@ -135,7 +138,7 @@ export class ChromeRunner implements BrowserRunner {
     if (this.active.has(input.attemptId) || this.finished.has(input.attemptId)) throw new Error('Attempt ID already used.');
     const attempt = new Attempt({ ...input, gameUrl: url }, this.root);
     this.active.set(attempt.id, attempt);
-    attempt.opening = this.open(attempt, url);
+    attempt.opening = this.open(attempt, url, input.sound);
     try {
       await attempt.opening;
     } catch (error) {
@@ -144,7 +147,7 @@ export class ChromeRunner implements BrowserRunner {
     }
   }
 
-  private async open(attempt: Attempt, url: string) {
+  private async open(attempt: Attempt, url: string, sound?: boolean) {
     const signal = attempt.stop.signal;
     await mkdir(attempt.media, { recursive: true, mode: 0o700 });
     await writeFile(attempt.journal, JSON.stringify({
@@ -152,7 +155,8 @@ export class ChromeRunner implements BrowserRunner {
     }) + '\n', { flag: 'wx', mode: 0o600 });
     attempt.journalCreated = true;
     signal.throwIfAborted();
-    const context = await this.browser.newContext({ viewport, deviceScaleFactor: 1, acceptDownloads: false });
+    const browser = sound === false && this.quietBrowser ? await this.quietBrowser() : this.browser;
+    const context = await browser.newContext({ viewport, deviceScaleFactor: 1, acceptDownloads: false });
     attempt.context = context;
     signal.throwIfAborted();
     const page = await context.newPage();

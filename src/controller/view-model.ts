@@ -14,7 +14,6 @@ import type {
   EvidenceFile,
   EvidenceId,
   EventId,
-  GameAction,
   InferenceSource,
   InferenceTrace,
   Observation,
@@ -146,27 +145,7 @@ export function isActiveRunPhase(phase: RunPhase): boolean {
   return ACTIVE_PHASES.has(phase);
 }
 
-export function formatGameAction(action: GameAction): string {
-  switch (action.type) {
-    case 'key':
-      return action.holdMs
-        ? `Key ${action.key} (hold ${action.holdMs} ms)`
-        : `Key ${action.key}`;
-    case 'click': {
-      const pctX = Math.round(action.x * 100);
-      const pctY = Math.round(action.y * 100);
-      const button = action.button && action.button !== 'left' ? ` (${action.button})` : '';
-      return `Click${button} at (${pctX}%, ${pctY}%)`;
-    }
-    case 'scroll': {
-      const pctX = Math.round(action.x * 100);
-      const pctY = Math.round(action.y * 100);
-      return `Scroll (${action.deltaX}, ${action.deltaY} px) at (${pctX}%, ${pctY}%)`;
-    }
-    case 'wait':
-      return `Wait ${action.durationMs} ms`;
-  }
-}
+export { formatGameAction } from '../game-controls.ts';
 
 export function formatDurationMs(durationMs: number): string {
   if (!Number.isFinite(durationMs) || durationMs < 0) return '0 ms';

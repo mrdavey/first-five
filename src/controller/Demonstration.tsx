@@ -1,3 +1,4 @@
+import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 import { gameActionSchema, MAX_INSTRUCTION_LENGTH } from '../contracts/index.ts';
@@ -12,6 +13,8 @@ export function DemonstrationPanel({ service, input, onEditInstructions, onCance
   const [frame, setFrame] = useState('');
   const [error, setError] = useState('');
   const [lesson, setLesson] = useState<Demonstration>();
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const [answers, setAnswers] = useState<Record<string, string>>({});
   const [device, setDevice] = useState<DeviceStatus>();
   const analysis = useRef<AbortController | null>(null);
   const id = useRef('');
@@ -53,7 +56,7 @@ export function DemonstrationPanel({ service, input, onEditInstructions, onCance
     }
     const open = setTimeout(() => {
       playing.current = true;
-      void service.openDemo(current, input.gameUrl).then(poll, fail);
+      void service.openDemo(current, input.gameUrl, input.sound ?? true).then(poll, fail);
     }, 0);
     return () => {
       mounted.current = false;
@@ -64,7 +67,7 @@ export function DemonstrationPanel({ service, input, onEditInstructions, onCance
       clearTimeout(timer);
       void service.closeDemo(current).catch(() => {});
     };
-  }, [round, service, input.gameUrl]);
+  }, [round, service, input.gameUrl, input.sound]);
 
   useEffect(() => {
     if (phase === 'playing') viewport.current?.focus();
@@ -148,7 +151,16 @@ export function DemonstrationPanel({ service, input, onEditInstructions, onCance
       }
     } finally { analysis.current = null; }
   }
+  function withAnswers(current: Demonstration): Demonstration {
+    const clarified = (current.questions ?? []).flatMap(q => answers[q]?.trim() ? [q + ' ' + answers[q]!.trim()] : []);
+    if (!clarified.length) return current;
+    return { ...current, knowledge: { ...current.knowledge,
+      clarifications: [...(current.knowledge.clarifications ?? []).filter(line =>
+        !(current.questions ?? []).some(q => answers[q]?.trim() && line.startsWith(q + ' '))), ...clarified] } };
+  }
   function showMore() {
+    if (lesson) setLesson(withAnswers(lesson));
+    setAnswers({});
     capturing.current = null;
     setFrame('');
     setError('');
@@ -158,7 +170,7 @@ export function DemonstrationPanel({ service, input, onEditInstructions, onCance
   const reviewing = phase === 'review' || phase === 'error';
   return <section className="ff-stack ff-teach" aria-labelledby="demo-title">
     <h1 ref={heading} tabIndex={-1} id="demo-title">{phase === 'review' ? 'What First Five learned'
-        : phase === 'learning' ? 'Learning from your play' : 'Show how to play'}</h1>
+        : phase === 'learning' ? 'Learning from your play' : 'Show First Five how to play'}</h1>
     <p className="ff-muted">Demonstration {round} · {new URL(input.gameUrl).host}</p>
     {phase === 'opening' && <p role="status">Opening game…</p>}
     {phase === 'playing' && <img className="ff-demo-game" ref={viewport} tabIndex={0} draggable={false}
@@ -166,31 +178,42 @@ export function DemonstrationPanel({ service, input, onEditInstructions, onCance
       onKeyDown={e => key(e, true)} onKeyUp={e => key(e, false)} onBlur={() => { pressed.current.clear(); send({ type: 'release' }); }}
       onContextMenu={e => e.preventDefault()} onPointerCancel={() => send({ type: 'release' })}
       onPointerDown={e => pointer(e, 'down')} onPointerUp={e => pointer(e, 'up')} onPointerMove={e => pointer(e, 'move')} />}
-    {phase === 'learning' && <p role="status">{device?.state === 'downloading'
-      ? 'Downloading Gemini Nano · ' + Math.round(device.progress * 100) + '%' : 'Reviewing your inputs and their effects…'}</p>}
+    {phase === 'learning' && <div className="ff-stack"><p role="status">{device?.state === 'downloading'
+      ? 'Downloading Gemini Nano · ' + Math.round(device.progress * 100) + '%' : 'Reviewing your inputs and their effects…'}</p>
+      <progress aria-label="Learning from your demonstration" max={1}
+        value={device?.state === 'downloading' ? device.progress : undefined} /></div>}
     {error && <p role="alert" className="ff-error">{error}</p>}
     {reviewing && lesson && <div className="ff-stack">
       {([
         ['Controls', lesson.knowledge.controls], ['Objectives', lesson.knowledge.objectives],
-        ['Paths tried', lesson.knowledge.triedPaths], ['Still uncertain', lesson.knowledge.limitations],
+        ['Your clarifications', lesson.knowledge.clarifications ?? []], ['Paths tried', lesson.knowledge.triedPaths], ['Still uncertain', lesson.knowledge.limitations],
       ] as const).map(([label, items]) => items.length > 0 && <div key={label}>
         <h2>{label}</h2><ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul>
       </div>)}
       {!lesson.knowledge.controls.length && <p>No control effects confirmed yet.</p>}
     </div>}
+    {phase === 'review' && !!lesson?.questions?.length && <section className="ff-stack">
+      <h2>Questions about your play</h2>
+      {lesson.questions.map(question => <label className="ff-field" key={question}>{question}
+        <input value={answers[question] ?? ''} maxLength={500}
+          onChange={e => setAnswers({ ...answers, [question]: e.target.value })} />
+      </label>)}
+    </section>}
     {phase === 'review' && <label className="ff-field">Control notes (optional)
       <textarea rows={3} maxLength={MAX_INSTRUCTION_LENGTH} value={input.instructions ?? ''}
         placeholder="Clarify a control or explain an uncertain result."
         onChange={event => onEditInstructions(event.target.value)} />
     </label>}
     <div className="ff-actions">
-      {phase === 'playing' && <button className="ff-primary" type="button" onClick={() => void done()}>Done</button>}
+      {phase === 'playing' && <button className="ff-primary" type="button" onClick={() => void done()}>Finished demonstrating</button>}
       {reviewing && <>
         {phase === 'error' && capturing.current && <button type="button" onClick={() => void done()}>Retry analysis</button>}
-        {phase === 'review' && lesson && <button className="ff-primary" type="button" onClick={() => onStart(lesson)}>Start playtest</button>}
-        <button type="button" onClick={showMore}>Show more</button>
+        {phase === 'review' && lesson && <button className="ff-primary" type="button" onClick={() => onStart(withAnswers(lesson))}>Start playtest</button>}
+        <button type="button" onClick={showMore}>Keep demonstrating</button>
       </>}
-      <button type="button" onClick={onCancel}>Back to setup</button>
+      <button type="button" onClick={() => setConfirmLeave(true)}>Back to setup</button>
     </div>
+    {confirmLeave && <ConfirmDialog title="Discard this demonstration?" confirm="Discard and return" cancel="Stay here"
+      onCancel={() => setConfirmLeave(false)} onConfirm={onCancel}>Your work in this demonstration will be lost.</ConfirmDialog>}
   </section>;
 }
