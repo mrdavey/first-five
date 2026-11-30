@@ -110,6 +110,7 @@ const setup: RunRecord = {
 const discovered: RunRecord = {
   ...setup, revision: 4, phase: 'planning', updatedAt: at(7),
   scenarios: discovery, attempts: discoveryAttempts, knowledge,
+  moves: [{ label: 'Move right', action: { type: 'key', key: 'ArrowRight' }, expectedChange: 'The tile moves right.' }],
 };
 const investigated: RunRecord = {
   ...discovered, revision: 8, phase: 'investigating', updatedAt: at(16),

@@ -90,6 +90,12 @@ export const modelOutputSchemas: { [Purpose in keyof InferenceOutputs]: z.ZodTyp
     triedPaths: z.array(text),
     limitations: z.array(text),
   }),
+  'learn-moves': z.array(z.strictObject({
+    label: z.string().trim().min(1).max(48).regex(/^[a-zA-Z0-9][a-zA-Z0-9 _-]*$/)
+      .refine(label => label.toLowerCase() !== 'review'),
+    input: z.string().min(1).max(48),
+    expectedChange: z.string().trim().min(1).max(160),
+  })).max(24).refine(moves => new Set(moves.map(move => move.label.toLowerCase())).size === moves.length),
   plan: z.array(scenario).min(1).max(MAX_RUN_LIMITS.scoredAttempts),
   play: z.discriminatedUnion('type', [
     z.strictObject({
@@ -126,7 +132,7 @@ export function validateScenarioBatch(value: unknown, count: number) {
 
 /** The adapter must prevent automatic cloud fallback when it would upload a restricted frame. */
 export function requiresDeviceOnly(request: InferenceRequest): boolean {
-  return request.purpose === 'play' && !request.allowCloudFrames;
+  return request.purpose === 'learn-moves' || (request.purpose === 'play' && !request.allowCloudFrames);
 }
 
 export function assertCloudFramePolicy(request: InferenceRequest): void {

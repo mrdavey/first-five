@@ -166,6 +166,12 @@ export function createFakeInference(config: FakeInferenceConfig): {
         });
       }
 
+      if (request.purpose === 'learn-moves') {
+        return reply(request, [{
+          label: 'Close Help', input: request.input.candidates.find(candidate => candidate.action.type === 'click')?.id, expectedChange: 'The Help dialog closes.',
+        }]);
+      }
+
       if (request.purpose === 'plan') {
         const drafts = Array.from({ length: request.input.count }, () => ({
           description: `Scenario ${++planCounter}: read the opening state and use one visible control.`,

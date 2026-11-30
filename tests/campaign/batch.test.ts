@@ -25,7 +25,10 @@ function tileScenario(number: number): ScenarioDraft {
   };
 }
 
-function fixture(revisePlan?: (request: PlanRequest, drafts: ScenarioDraft[], call: number) => unknown) {
+function fixture(
+  revisePlan?: (request: PlanRequest, drafts: ScenarioDraft[], call: number) => unknown,
+  learnOverride?: () => unknown,
+) {
   let saved: RunRecord | undefined;
   let active: {
     id: AttemptId;
@@ -35,6 +38,7 @@ function fixture(revisePlan?: (request: PlanRequest, drafts: ScenarioDraft[], ca
   let draftsGenerated = 0;
   const calls = {
     prepare: 0,
+    learn: [] as Array<Extract<InferenceRequest, { purpose: 'learn-moves' }>>,
     open: [] as OpenAttempt[],
     close: [] as AttemptId[],
     discovery: [] as Array<Extract<InferenceRequest, { purpose: 'discovery' }>>,
@@ -108,6 +112,15 @@ function fixture(revisePlan?: (request: PlanRequest, drafts: ScenarioDraft[], ca
         calls.discovery.push(request);
         return { trace, output: knowledgeAfter(request.input.attempts.length) };
       }
+      if (request.purpose === 'learn-moves') {
+        calls.learn.push(request);
+        if (learnOverride) return { trace, output: learnOverride() };
+        return { trace, output: [
+          { label: 'Advance', input: 'ArrowRight', expectedChange: 'The board advances.' },
+          { label: 'Select tile', input: 'click 2', expectedChange: 'Tile selected.' },
+          { label: 'Other tile', input: 'click 99', expectedChange: 'Tile selected.' },
+        ] };
+      }
       if (request.purpose === 'plan') {
         calls.plan.push(request);
         calls.knowledgeOnPlan.push(saved?.knowledge);
@@ -163,6 +176,13 @@ test('discovers the game twice, saves learned controls, then plays and checkpoin
   assert.deepEqual(secondDiscoveryPlay?.input.knowledge, knowledgeAfter(1));
   assert.equal(secondDiscoveryPlay?.input.instructions, 'Try the arrow keys.');
   assert.deepEqual(run.knowledge, knowledgeAfter(2));
+  assert.equal(calls.learn.length, 1);
+  assert.deepEqual(calls.learn[0]?.input.controls, knowledgeAfter(2).controls);
+  assert.deepEqual(run.moves?.map(move => move.label), ['Advance', 'Select tile']);
+  assert.deepEqual(durable.find(record => record.phase === 'planning')?.moves, run.moves);
+  for (const { input } of calls.play) {
+    assert.deepEqual(input.moves, input.scenario.description.startsWith('Select tile') ? run.moves : undefined);
+  }
   assert.ok(calls.knowledgeOnPlan.length > 0);
   for (const knowledge of calls.knowledgeOnPlan) assert.deepEqual(knowledge, knowledgeAfter(2));
   assert.equal(calls.plan.reduce((sum, { input }) => sum + input.count, 0), 20);
@@ -235,4 +255,17 @@ test('rejects duplicates across planning groups and stops after a bounded invali
   assert.deepEqual(run.knowledge, knowledgeAfter(2));
   assert.equal(getReportCoverage(run).scoredAttempts, 0);
   assert.deepEqual(await store.loadRun(run.id), run);
+});
+
+test('an unavailable or malformed move set leaves scoring on the full player', async () => {
+  for (const learn of [() => [], () => [{ label: 'review' }], () => { throw new Error('Unavailable'); }]) {
+    const { campaign, calls } = fixture(undefined, learn);
+    const run = await campaign.start({ gameUrl: 'http://localhost/', limits: { scoredAttempts: 1 } }, {
+      signal: new AbortController().signal,
+    });
+    assert.equal(run.phase, 'investigating');
+    assert.equal(run.moves, undefined);
+    assert.equal(calls.learn.length, 1);
+    assert.ok(calls.play.every(request => request.input.moves === undefined));
+  }
 });

@@ -7,6 +7,7 @@
 - Follow [the agent setup guide](docs/agent-setup.md) when asked to configure or start First Five. Reuse the existing local `.env`. [The manual setup guide](docs/setup.md) covers Firebase registration and the first playtest.
 - Use React and Vite for the controller, Playwright with installed Chrome for game input and recording, and Firebase AI Logic (`firebase@12.19.0`) in the controller for device-preferred, device-only, and cloud-only inference. Keep Node-only code out of the client bundle.
 - Import shared records, ports and runtime validators from `src/contracts/index.ts`. Update the matching examples and contract tests when persisted records or interfaces change. See `docs/architecture.md` for the runtime boundaries, privacy policy, and run lifecycle.
+- Build fixed moves on-device after discovery. Bind them to learned keys or observed inputs, persist them with the run, and use the full player for review.
 - Keep the controller focused on the current task: setup, live play, or review. Keep the frame-sharing consequence visible before Start and place cited evidence with its finding.
 - Give each attempt a fresh browser context. Keep models on visible game frames and ordinary input. Persist partial evidence after Stop and retry cloud reporting from saved checkpoints.
 - Keep local profiles (`.first-five/`), run media (`runs/`), demo video renders, and live configuration (`.env`) out of Git. Use the SDK-reported `response.inferenceSource` for inference provenance and verified event references for report citations.

@@ -1,7 +1,7 @@
 import type {
   ActionEvent, ActionExecution, ActionId, AttemptId, AttemptKind, AttemptStopReason,
   DiscoveryKnowledge, EvidenceFile, EvidenceId, EventId, GameAction, ImageMimeType,
-  InferenceTrace, Observation, ObservationId, PlayerDecision, ReportCoverage, ReportDraft,
+  InferenceTrace, LearnedMove, Observation, ObservationId, PlayerDecision, ReportCoverage, ReportDraft,
   RunId, RunInput, RunRecord, ScenarioDraft, ScenarioId,
 } from './records.ts';
 
@@ -99,20 +99,35 @@ export interface FollowUpDraft extends ScenarioDraft {
   rationale: string;
 }
 
+export interface MoveCandidate {
+  id: string;
+  action: GameAction;
+  hint?: string;
+}
+
+export interface MoveDefinition {
+  input: string;
+  label: string;
+  expectedChange: string;
+}
+
 /** Each call is single-turn. Images are inline and full recordings stay local. */
 export type InferenceRequest =
   | { purpose: 'discovery'; route: 'device-preferred'; allowCloudFrames: boolean;
       input: { instructions?: string; attempts: AttemptSummary[] } }
+  | { purpose: 'learn-moves'; route: 'device-preferred'; allowCloudFrames: boolean;
+      input: { instructions?: string; controls: string[]; candidates: MoveCandidate[] } }
   | { purpose: 'plan'; route: 'device-preferred'; allowCloudFrames: boolean;
       input: { instructions?: string; knowledge: DiscoveryKnowledge; count: number; existing: ScenarioDraft[] } }
   | { purpose: 'play'; route: 'device-preferred'; allowCloudFrames: boolean;
-      input: { instructions?: string; knowledge?: DiscoveryKnowledge; scenario: ScenarioDraft;
-        image: ModelImage; history: AttemptSummary['events'] } }
+      input: { instructions?: string; knowledge?: DiscoveryKnowledge; moves?: LearnedMove[]; scenario: ScenarioDraft;
+        image: ModelImage; beforeFixedMove?: ModelImage; history: AttemptSummary['events'] } }
   | { purpose: 'follow-up' | 'report'; route: 'cloud-only'; allowCloudFrames: boolean;
       input: InvestigationInput };
 
 export interface InferenceOutputs {
   discovery: DiscoveryKnowledge;
+  'learn-moves': MoveDefinition[];
   plan: ScenarioDraft[];
   play: PlayerDecision;
   'follow-up': FollowUpDraft | null;

@@ -71,6 +71,7 @@ export async function playAttempt(
       return runner.openAttempt({ runId: run.id, attemptId: attempt.id, gameUrl: run.input.gameUrl });
     });
     let frame = await capture();
+    let beforeFixedMove: CapturedObservation['image'] | undefined;
     startup.observeInitial(frame.diagnostics);
     let invalidDecisions = 0;
     while (attempt.decisions < limits.maxDecisionsPerAttempt) {
@@ -82,8 +83,10 @@ export async function playAttempt(
         input: {
           instructions: run.input.instructions,
           knowledge: run.knowledge,
+          ...(run.moves?.length ? { moves: run.moves } : {}),
           scenario: { description: scenario.description, observableOutcome: scenario.observableOutcome },
           image: frame.image,
+          ...(beforeFixedMove ? { beforeFixedMove } : {}),
           history: summarizeEvents(attempt.events.slice(-RECENT_ACTIONS)),
         },
       };
@@ -176,6 +179,7 @@ export async function playAttempt(
         if (acceptEvidence) attempt.events.push(event);
         return event;
       });
+      beforeFixedMove = reply.trace.playMode === 'fixed-move' ? beforeFrame.image : undefined;
       frame = await capture(event, beforeFrame);
       const afterWait = startup.recordAfterWait({
         beforeBase64: beforeFrame.image.base64,

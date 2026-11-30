@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { describeChangedPixels } from '../../src/inference/frame-change.ts';
+import { moveCandidates, resolveMoveDefinitions } from '../../src/campaign/moves.ts';
+import { parseModelOutput } from '../../src/contracts/index.ts';
 import type { FirebaseApp } from 'firebase/app';
 import {
   FirebaseInferenceAdapter, appCheckFromEnv, buildInferencePrompt, decodeModelOutput,
@@ -63,7 +66,7 @@ function fakeModel(options: {
 type Fake = ReturnType<typeof fakeModel>;
 
 function fakeBinding(
-  models: { prefer?: Fake; onDevice?: Fake; cloud?: Fake },
+  models: { prefer?: Fake; onDevice?: Fake; selector?: Fake; reviewer?: Fake; cloud?: Fake },
   log: { apps: unknown[]; appChecks: string[]; modelParams: HybridParamsLike[]; aiCalls: number },
 ): FirebaseAIBinding {
   return {
@@ -80,8 +83,11 @@ function fakeBinding(
     },
     createModel(_ai, params) {
       log.modelParams.push(params);
+      const schema = (params.onDeviceParams as { promptOptions?: { responseConstraint?: { oneOf?: unknown } } } | undefined)
+        ?.promptOptions?.responseConstraint;
+      const local = schema?.oneOf ? models.reviewer : params.onDeviceParams ? models.selector : models.onDevice;
       const model = params.mode === 'prefer_on_device' ? models.prefer
-        : params.mode === 'only_on_device' ? models.onDevice
+        : params.mode === 'only_on_device' ? local
           : params.mode === 'only_in_cloud' ? models.cloud : undefined;
       if (!model) throw new Error(`Unexpected mode: ${params.mode}`);
       return model as unknown as GenerativeModelLike;
@@ -98,7 +104,7 @@ function newLog() {
   return { apps: [] as unknown[], appChecks: [] as string[], modelParams: [] as HybridParamsLike[], aiCalls: 0 };
 }
 
-function playRequest(allowCloudFrames: boolean): InferenceRequest {
+function playRequest(allowCloudFrames: boolean): Extract<InferenceRequest, { purpose: 'play' }> {
   return {
     purpose: 'play',
     route: 'device-preferred',
@@ -364,4 +370,152 @@ test('v4 directional shorthand resolves only to learned arrow controls', async (
     const result = await adapter.generate(request);
     assert.deepEqual(result.output, { ...reply, action: expected });
   }
+});
+
+const learnedRight = {
+  label: 'Move right', action: { type: 'key', key: 'ArrowRight' }, expectedChange: 'The tile moves right.',
+} as const;
+
+test('Nano selects only from the learned labels on-device and reuses the enum model', async () => {
+  const log = newLog();
+  const selector = fakeModel({ reply: 'Move right', source: 'on_device' });
+  const adapter = new FirebaseInferenceAdapter({
+    config, binding: fakeBinding({ prefer: fakeModel(), onDevice: fakeModel(), selector }, log),
+  });
+  await adapter.prepareDevice(() => {});
+  for (const allowCloudFrames of [true, false]) {
+    const request = playRequest(allowCloudFrames);
+    request.input.moves = [learnedRight];
+    const reply = await adapter.generate(request);
+    assert.equal(reply.trace.source, 'device');
+    assert.equal(reply.trace.playMode, 'fixed-move');
+    assert.deepEqual(reply.output, { type: 'act', action: learnedRight.action, expectedChange: learnedRight.expectedChange });
+  }
+  const selectors = log.modelParams.filter(params => params.onDeviceParams);
+  assert.deepEqual(selectors, [{
+    mode: 'only_on_device',
+    onDeviceParams: { promptOptions: { responseConstraint: { type: 'string', enum: ['Move right', 'review'] } } },
+  }]);
+  assert.equal(selector.calls[0]?.parts.filter(part => part.inlineData).length, 1);
+});
+
+test('review, invalid labels and unsupported enum inference run full play on the same private frame', async () => {
+  for (const response of [{ text: 'review' }, { text: 'invented' }, { fail: new Error('unsupported') }]) {
+    const selector = fakeModel({ ...response, source: 'on_device' });
+    const finish = { type: 'finish', outcome: 'completed', detail: 'The goal is visible.' };
+    const onDevice = fakeModel({ reply: finish, source: 'on_device' });
+    const adapter = new FirebaseInferenceAdapter({
+      config, binding: fakeBinding({ prefer: fakeModel(), onDevice, selector }, newLog()),
+    });
+    await adapter.prepareDevice(() => {});
+    const request = playRequest(false);
+    request.input.moves = [learnedRight];
+    const reply = await adapter.generate(request);
+    assert.deepEqual(reply.output, finish);
+    assert.equal(reply.trace.playMode, 'review');
+    assert.deepEqual(selector.calls[0]?.parts.at(-1), onDevice.calls[0]?.parts.at(-1));
+  }
+});
+
+test('Stop during move selection cannot apply a move or start full review', async () => {
+  const onDevice = fakeModel();
+  const selector = fakeModel({ delayMs: 10, source: 'on_device', text: 'review' });
+  const adapter = new FirebaseInferenceAdapter({
+    config, binding: fakeBinding({ prefer: fakeModel(), onDevice, selector }, newLog()),
+  });
+  await adapter.prepareDevice(() => {});
+  const request = playRequest(false);
+  request.input.moves = [learnedRight];
+  const controller = new AbortController();
+  const pending = adapter.generate(request, controller.signal);
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.equal(selector.calls.length, 1);
+  assert.equal(onDevice.calls.length, 0);
+});
+
+test('Nano builds its own move set from discovered inputs, preserving holds and fixed pointer targets', async () => {
+  const log = newLog();
+  const compiler = fakeModel({ source: 'on_device', reply: [
+    { input: 'd hold 400', label: 'Steer right', expectedChange: 'The car turns.' },
+    { input: 'click 2', label: 'Dismiss help', expectedChange: 'The overlay closes.' },
+    { input: 'ArrowLeft', label: 'Move left', expectedChange: 'The car turns left.' },
+    { input: 'Invented', label: 'Cheat', expectedChange: 'Skip the level.' },
+  ] });
+  const adapter = new FirebaseInferenceAdapter({
+    config, binding: fakeBinding({ prefer: fakeModel(), onDevice: fakeModel(), selector: compiler }, log),
+  });
+  await adapter.prepareDevice(() => {});
+  const traceInput = { type: 'key', key: 'd', holdMs: 400 } as const;
+  const close = { type: 'click', x: 0.875, y: 0.125 } as const;
+  const controls = ['Arrow keys and WASD steer.', 'Close Help with a click.'];
+  const candidates = moveCandidates(controls, [
+    { action: traceInput, expectedChange: 'The car turns.' }, { action: close, expectedChange: 'Help closes.' },
+  ]);
+  const reply = await adapter.generate({
+    purpose: 'learn-moves', route: 'device-preferred', allowCloudFrames: true, input: { controls, candidates },
+  });
+  assert.equal(reply.trace.source, 'device');
+  assert.deepEqual(resolveMoveDefinitions(parseModelOutput('learn-moves', reply.output), candidates), [
+    { label: 'Steer right', action: traceInput, expectedChange: 'The car turns.' },
+    { label: 'Dismiss help', action: close, expectedChange: 'The overlay closes.' },
+    { label: 'Move left', action: { type: 'key', key: 'ArrowLeft' }, expectedChange: 'The car turns left.' },
+  ]);
+  assert.equal(compiler.calls.length, 1);
+  assert.ok(compiler.calls[0]?.parts.every(part => !part.inlineData));
+});
+
+test('the full player inspects the outcome of a fixed click even when the frame changed', async () => {
+  const finish = { type: 'finish', outcome: 'completed', detail: 'Help stayed open.' };
+  const full = fakeModel({ reply: finish, source: 'on_device' });
+  const selector = fakeModel({ source: 'on_device', text: 'Move right' });
+  const adapter = new FirebaseInferenceAdapter({
+    config, binding: fakeBinding({ prefer: fakeModel(), onDevice: fakeModel(), reviewer: full, selector }, newLog()),
+  });
+  await adapter.prepareDevice(() => {});
+  const request = playRequest(false);
+  request.input.moves = [learnedRight];
+  request.input.history.push({
+    id: 'event_click', action: { type: 'click', x: 0.5, y: 0.5 }, result: 'applied',
+    expectedChange: 'Help closes.', observedChange: 'The captured image differed from the previous frame.',
+    inference: { route: 'device-preferred', source: 'device', durationMs: 9, playMode: 'fixed-move' },
+  });
+  request.input.beforeFixedMove = { mimeType: 'image/png', base64: 'BQ==' };
+  const reply = await adapter.generate(request);
+  assert.deepEqual(reply.output, finish);
+  assert.equal(reply.trace.playMode, 'review');
+  assert.deepEqual(full.calls[0]?.parts.flatMap(part => part.inlineData ? [part.inlineData.data] : []),
+    [request.input.beforeFixedMove.base64, request.input.image.base64]);
+  assert.equal(selector.calls.length, 0);
+
+  request.input.beforeFixedMove = request.input.image;
+  const unchanged = (await adapter.generate(request)).output;
+  assert.deepEqual(unchanged, {
+    type: 'finish', outcome: 'completed', detail: 'After the click: The before and after frames are identical.',
+    previousObservedChange: 'The before and after frames are identical.',
+  });
+});
+
+test('a constrained answer without SDK-confirmed local provenance cannot select an input', async () => {
+  const selector = fakeModel({ source: 'in_cloud', text: 'Move right' });
+  const adapter = new FirebaseInferenceAdapter({
+    config, binding: fakeBinding({ prefer: fakeModel(), selector }, newLog()),
+  });
+  await adapter.prepareDevice(() => {});
+  const request = playRequest(true);
+  request.input.moves = [learnedRight];
+  await assert.rejects(adapter.generate(request), /confirmed on-device inference/);
+});
+
+test('click evidence distinguishes a local highlight from changes elsewhere in the frame', () => {
+  const before = new Uint8ClampedArray(10 * 10 * 4);
+  const after = before.slice();
+  const compare = () => describeChangedPixels(before, after, 10, 10, { x: 7 / 9, y: 5 / 9 });
+  assert.match(compare().description, /identical/);
+  after[(5 * 10 + 7) * 4] = 255;
+  assert.equal(compare().confinedToPointer, true);
+  assert.match(compare().description, /1 of 100 pixels changed, within a 1 by 1 pixel rectangle at \(7, 5\)/);
+  after[0] = 255;
+  assert.equal(compare().confinedToPointer, false);
+  assert.match(compare().description, /2 of 100 pixels changed, within a 8 by 6 pixel rectangle at \(0, 0\)/);
 });

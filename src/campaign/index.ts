@@ -6,6 +6,7 @@ import type {
   AttemptId, AttemptRecord, AttemptSummary, BrowserRunner, DeviceStatus, DiscoveryKnowledge, InferenceAdapter,
   InferenceRequest, RunInput, RunLimits, RunOptions, RunRecord, RunStore, Scenario, ScenarioDraft,
 } from '../contracts/index.ts';
+import { moveCandidates, resolveMoveDefinitions } from './moves.ts';
 import { playAttempt, summarizeAttempt } from './attempt.ts';
 import { checkInferenceTrace, errorMessage, isModelDecodeError, untilAborted } from './model.ts';
 import { ensureDiscoveryStartupLimitation } from './startup.ts';
@@ -105,6 +106,27 @@ export function createCampaign({ runner, inference, store }: CampaignDependencie
     return result;
   }
 
+  async function learnMoves(run: RunRecord, attempts: AttemptRecord[], options: RunOptions) {
+    const controls = run.knowledge?.controls;
+    if (!controls?.length) return [];
+    const observed = attempts.flatMap(attempt => attempt.events
+      .filter(event => event.result === 'applied')
+      .map(({ action, expectedChange }) => ({ action, expectedChange })));
+    const candidates = moveCandidates(controls, observed);
+    if (!candidates.length) return [];
+    try {
+      const output = await generate({
+        purpose: 'learn-moves', route: 'device-preferred', allowCloudFrames: false,
+        input: { instructions: run.input.instructions, controls, candidates },
+      }, options);
+      return resolveMoveDefinitions(parseModelOutput('learn-moves', output), candidates);
+    } catch {
+      // Move selection is optional. A failed vocabulary request must not end the campaign.
+      options.signal.throwIfAborted();
+      return [];
+    }
+  }
+
   async function plan(run: RunRecord, options: RunOptions): Promise<Scenario[]> {
     const { input, knowledge, limits } = run;
     if (!knowledge) throw new Error('Discovery knowledge must be saved before planning.');
@@ -165,7 +187,7 @@ export function createCampaign({ runner, inference, store }: CampaignDependencie
         const preparation = prepareDevice(options);
         await journal.initialize();
         try {
-          await preparation;
+          const device = await preparation;
           options.signal.throwIfAborted();
           const discoveryLimits = {
             ...journal.run.limits,
@@ -204,7 +226,8 @@ export function createCampaign({ runner, inference, store }: CampaignDependencie
               knowledge: ensureDiscoveryStartupLimitation(parsedKnowledge!, discoveryResults),
             });
           }
-          await journal.save({ phase: 'planning' });
+          const moves = device.state === 'ready' ? await learnMoves(journal.run, discoveryResults, options) : [];
+          await journal.save({ phase: 'planning', ...(moves.length ? { moves } : {}) });
           const scenarios = await plan(journal.run, options);
           await journal.save({ phase: 'scored', scenarios: [...journal.run.scenarios, ...scenarios] });
           for (const scenario of scenarios) {

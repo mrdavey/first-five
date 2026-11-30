@@ -73,6 +73,12 @@ export type GameAction =
   | { type: 'scroll'; x: number; y: number; deltaX: number; deltaY: number }
   | { type: 'wait'; durationMs: number };
 
+export interface LearnedMove {
+  label: string;
+  action: GameAction;
+  expectedChange: string;
+}
+
 export type PlayerDecision = (
   | { type: 'act'; action: GameAction; expectedChange: string }
   | { type: 'finish'; outcome: 'completed' | 'loss' | 'blocked'; detail: string }
@@ -86,6 +92,8 @@ export interface InferenceTrace {
   source: InferenceSource;
   durationMs: number;
   model?: string;
+  /** A review includes time spent on the initial on-device choice. */
+  playMode?: 'fixed-move' | 'review';
 }
 
 export type ImageMimeType = 'image/jpeg' | 'image/png';
@@ -204,6 +212,7 @@ export interface RunRecord {
   input: Omit<RunInput, 'limits' | 'allowCloudFrames'> & { allowCloudFrames: boolean };
   limits: RunLimits;
   knowledge?: DiscoveryKnowledge;
+  moves?: LearnedMove[];
   scenarios: Scenario[];
   attempts: AttemptRecord[];
   followUp: FollowUpCheckpoint;

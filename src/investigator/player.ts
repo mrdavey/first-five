@@ -94,6 +94,7 @@ export function createBrowserFollowUpPlayer(config: BrowserFollowUpPlayerOptions
           observedOutcome = 'Stopped while opening the follow-up game context.';
         } else {
           const startup = createStartupTracker();
+          let beforeFixedMove: ModelImage | undefined;
           let currentCapture = await runner.capture(attemptId);
           recordCapture(currentCapture);
           startup.observeInitial(currentCapture.diagnostics);
@@ -135,11 +136,13 @@ export function createBrowserFollowUpPlayer(config: BrowserFollowUpPlayerOptions
               input: {
                 ...(run.input.instructions ? { instructions: run.input.instructions } : {}),
                 ...(run.knowledge ? { knowledge: run.knowledge } : {}),
+                ...(run.moves?.length ? { moves: run.moves } : {}),
                 scenario: {
                   description: scenario.description,
                   observableOutcome: scenario.observableOutcome,
                 },
                 image: currentCapture.image,
+                ...(beforeFixedMove ? { beforeFixedMove } : {}),
                 history: events.map((event) => ({
                   id: event.id,
                   action: event.action,
@@ -306,6 +309,7 @@ export function createBrowserFollowUpPlayer(config: BrowserFollowUpPlayerOptions
               isStartupWait,
               events,
             });
+            beforeFixedMove = trace.playMode === 'fixed-move' ? beforeCapture.image : undefined;
             currentCapture = nextCapture;
             if (afterWait.stopBlockedOutcome) {
               stopReason = 'blocked';

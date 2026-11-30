@@ -19,6 +19,8 @@ From a coding agent with access to the checkout, paste this prompt.
 
 ## After setup
 
+After discovery, Nano builds a move set for the game. During play it can choose a learned move locally or ask the full player to inspect the screen.
+
 Run `npm start` and paste a playable URL into the Chrome window it opens. Open **Test settings** and set **Scenarios** to **1** for a short first run, then click **Start playtest**.
 
 [Sample games](docs/setup.md#try-a-sample-game) · [Verification and troubleshooting](docs/setup.md#verify-your-setup) · [Architecture](docs/architecture.md) · [Submission description](docs/submission/devpost-description.md) · [Third-party notices](docs/submission/third-party-notices.md)

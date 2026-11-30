@@ -1,10 +1,11 @@
+import { describePointerChange } from './frame-change.ts';
 import {
-  assertCloudFramePolicy, MAX_CLOUD_FRAMES, parseReportCorrection, requiresDeviceOnly,
+  assertCloudFramePolicy, MAX_CLOUD_FRAMES, modelOutputSchemas, parseReportCorrection, requiresDeviceOnly,
   selectCloudEvidenceAttempts,
 } from '../contracts/index.ts';
 import type {
   AttemptSummary, DeviceStatus, EventId, InferenceAdapter, InferenceReply, InferenceRequest,
-  InferenceRoute, InferenceSource, InvestigationInput, ModelImage, ReportCorrectionFeedback,
+  InferenceRoute, InferenceSource, InvestigationInput, LearnedMove, ModelImage, MoveCandidate, ReportCorrectionFeedback,
 } from '../contracts/index.ts';
 import {
   FIREBASE_APP_NAME, firebaseAIBinding,
@@ -26,6 +27,7 @@ export interface FirebaseAdapterOptions {
 
 const SHAPES: Record<InferenceRequest['purpose'], string> = {
   discovery: '{"controls":["..."],"objectives":["..."],"triedPaths":["..."],"limitations":["..."]}',
+  'learn-moves': 'an array of move definitions',
   plan: '[{"description":"...","observableOutcome":"..."}]',
   play: '{"type":"act","action":{"type":"wait","durationMs":2000},"expectedChange":"..."} or '
     + '{"type":"act","action":{"type":"key","key":"Enter"},"expectedChange":"...","previousObservedChange":"..."} or '
@@ -36,6 +38,31 @@ const SHAPES: Record<InferenceRequest['purpose'], string> = {
   report: '{"summary":"...","findings":[{"title":"...","description":"...","eventIds":[]}],'
     + '"leads":[{"title":"...","description":"...","eventIds":[]}],"limitations":["..."]}',
 };
+
+function needsFullReview(input: Extract<InferenceRequest, { purpose: 'play' }>['input']): boolean {
+  const { history, scenario, instructions } = input;
+  const last = history.at(-1);
+  if (last?.inference.playMode !== 'fixed-move') return false;
+  const previous = history.at(-2);
+  const singleInput = /\bonce\b|\b(?:a single|one) (?:click|tap|key press|keystroke)\b/i;
+  return singleInput.test(`${scenario.description} ${instructions ?? ''}`) || last.result !== 'applied' || last.action.type === 'click' || last.action.type === 'scroll' ||
+    last.observedChange === 'The captured image matched the previous frame.' ||
+    (previous?.inference.playMode === 'fixed-move' && JSON.stringify(previous.action) === JSON.stringify(last.action));
+}
+
+function moveDefinitionSchema(candidates: MoveCandidate[]) {
+  return {
+    type: 'array', maxItems: Math.min(24, candidates.length),
+    items: {
+      type: 'object', additionalProperties: false, required: ['input', 'label', 'expectedChange'],
+      properties: {
+        input: { type: 'string', enum: candidates.map(({ id }) => id) },
+        label: { type: 'string', maxLength: 48 },
+        expectedChange: { type: 'string', maxLength: 160 },
+      },
+    },
+  };
+}
 
 const MAX_PROMPT_CHARS = 14_000;
 
@@ -84,6 +111,14 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
     parts.push({ text: `${rules}\nInstructions: ${instructions ?? 'None supplied.'}\n`
       + `Opening attempts: ${compact(compactDiscoveryAttempts(attempts))}\n`
       + 'Report controls, objectives, tried paths and limitations, recording any persistent startup or loading failure in limitations.' });
+  } else if (request.purpose === 'learn-moves') {
+    const { instructions, controls } = request.input;
+    parts.push({ text: 'Create the fixed move set for this game. Choose every distinct repeatable input supported '
+      + 'by the learned controls, including each learned direction. Skip moving click targets, unknown inputs '
+      + 'and duplicates. Give each move a short descriptive English label and the expected visible change. '
+      + 'Use letters, digits, spaces or hyphens for labels. Reserve review. Return [] if none fit.\n'
+      + `Learned controls: ${compact(controls)}\nInstructions: ${instructions ?? ''}\n`
+      + `Available inputs: ${compact(request.input.candidates)}` });
   } else if (request.purpose === 'plan') {
     const { instructions, knowledge, count, existing } = request.input;
     parts.push({ text: `${rules}\nInstructions: ${instructions ?? 'None supplied.'}\n`
@@ -92,6 +127,24 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
       + 'Describe different paths, not cosmetic variations.' });
   } else if (request.purpose === 'play') {
     const { instructions, knowledge, scenario, image, history } = request.input;
+    if (request.input.beforeFixedMove && history.length) {
+      const last = history.at(-1)!;
+      return [
+        { text: 'Inspect the result of the last input. Compare the before and after screenshots. '
+          + 'If the requested test has been performed, finish and describe what actually happened, even if the '
+          + 'control failed. Use completed for a finished test, loss for a visible game over, blocked if stuck. '
+          + 'Only choose another input if the scenario requires more play. Respond with one JSON object. '
+          + 'For finish include type="finish", outcome, detail and previousObservedChange. For another input include '
+          + 'type="act", action, expectedChange and previousObservedChange. In previousObservedChange describe '
+          + 'what is visible in the AFTER image. If the same control is still visible after a click, say so. '
+          + 'An issued input alone is never evidence of success.\n'
+          + `Scenario: ${compact(scenario)}\nInstructions: ${instructions ?? ''}\nControls: ${compact(knowledge?.controls ?? [])}\n`
+          + `Recent inputs: ${compact(history.slice(-3).map(event => event.action))}\n`
+          + `Last input: ${compact(last.action)}\nBefore:` },
+        imagePart(request.input.beforeFixedMove),
+        { text: 'After:' }, imagePart(image),
+      ];
+    }
     parts.push({ text: `${rules}\nInstructions: ${instructions ?? 'None supplied.'}\n`
       + `Scenario: ${compact(scenario)}\nRelevant controls: ${compact(knowledge ?? {})}\n`
       + `Recent actions: ${compact(history.slice(-8))}\n`
@@ -105,6 +158,11 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
       + 'Once in live gameplay with HUD or active scene and no menu button covering play, do NOT click or press Enter — use the gameplay controls from Instructions (for example steering or sprint keys with holdMs 400, or action keys). '
       + 'Use finish with "loss" ONLY after gameplay began and reached an ordinary defeat/game-over state; '
       + 'use "blocked" only for an explicit load/runtime error or startup stuck after repeated waits.' });
+    if (request.input.moves?.length) {
+      parts.push({ text: 'Current screen. Inspect the result before issuing another input. If the requested test '
+        + 'has already been performed, finish and describe the visible result, including any failure. '
+        + 'Only report changes that the frames support.' });
+    }
     parts.push(imagePart(image));
   } else {
     const input: InvestigationInput = request.input;
@@ -250,6 +308,8 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
   private deviceModel: GenerativeModelLike | null = null;
   private onDeviceModel: GenerativeModelLike | null = null;
   private cloudModel: GenerativeModelLike | null = null;
+  private reviewModel?: GenerativeModelLike;
+  private moveSelector?: { vocabulary: string; model: GenerativeModelLike };
   private status: DeviceStatus = { state: 'checking' };
 
   constructor(options: FirebaseAdapterOptions) {
@@ -291,22 +351,63 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     if (signal?.aborted) throw abortError();
     const deviceOnly = requiresDeviceOnly(request);
     if (deviceOnly && this.status.state !== 'ready') {
+      if (request.purpose === 'learn-moves') throw new Error('Learning moves requires on-device inference.');
       throw new Error('On-device model is unavailable. The screenshot was not sent to the cloud.');
     }
-    const model = request.route === 'cloud-only'
-      ? this.getCloudModel()
-      : deviceOnly ? this.getOnDeviceModel() : this.getDeviceModel();
-    const parts = buildInferencePrompt(request);
     const started = this.now();
+    const moves = request.purpose === 'play' ? request.input.moves : undefined;
+    const tryFixed = request.purpose === 'play' && moves?.length &&
+      this.status.state === 'ready' && !needsFullReview(request.input);
+    if (tryFixed) {
+      const move = await this.selectMove(request, moves, signal);
+      if (move) {
+        return {
+          output: { type: 'act', action: move.action, expectedChange: move.expectedChange },
+          trace: { route: request.route, source: 'device', playMode: 'fixed-move', durationMs: this.now() - started },
+        };
+      }
+    }
+    const model = request.purpose === 'learn-moves'
+      ? this.binding.createModel(this.ensureAI(), {
+          mode: this.binding.modes.ONLY_ON_DEVICE,
+          onDeviceParams: { promptOptions: { responseConstraint: moveDefinitionSchema(request.input.candidates) } },
+        })
+      : request.route === 'cloud-only' ? this.getCloudModel()
+        : deviceOnly ? this.getOnDeviceModel() : this.getDeviceModel();
+    const parts = buildInferencePrompt(request);
+    let measuredChange;
+    const lastInput = request.purpose === 'play' ? request.input.history.at(-1) : undefined;
+    if (request.purpose === 'play' && request.input.beforeFixedMove &&
+        lastInput?.action.type === 'click') {
+      measuredChange = await describePointerChange(request.input.beforeFixedMove, request.input.image, lastInput.action);
+      if (measuredChange) parts.push({ text: `Measured from these two images: ${measuredChange.description} `
+        + 'Check whether the target is still visible in After. Ground the outcome in these pixels.' });
+      signal?.throwIfAborted();
+    }
     let result: Awaited<ReturnType<GenerativeModelLike['generateContent']>>;
     try {
-      result = await model.generateContent(parts, { signal });
+      const compareFrames = request.purpose === 'play' && request.input.beforeFixedMove && this.status.state === 'ready';
+      const review = compareFrames ? await this.reviewMove(parts, signal) : undefined;
+      result = review ?? await model.generateContent(parts, { signal });
     } catch (error) {
       if (signal?.aborted) throw abortError();
       throw error;
     }
     const durationMs = Math.max(0, this.now() - started);
-    const output = decodeModelOutput(result.response.text());
+    if (request.purpose === 'learn-moves' && result.response.inferenceSource !== 'on_device') {
+      throw new Error('Learning moves requires confirmed on-device inference.');
+    }
+    let output = decodeModelOutput(result.response.text());
+    if (measuredChange && output && typeof output === 'object' && 'type' in output) {
+      const localFinish = measuredChange.confinedToPointer && output.type === 'finish' &&
+        'outcome' in output && output.outcome === 'completed';
+      const observation = !measuredChange.confinedToPointer && 'previousObservedChange' in output &&
+        typeof output.previousObservedChange === 'string' ? output.previousObservedChange.slice(0, 1_500) : '';
+      output = {
+        ...output, previousObservedChange: [observation, measuredChange.description].filter(Boolean).join(' '),
+        ...(localFinish ? { detail: `After the click: ${measuredChange.description}` } : {}),
+      };
+    }
     const source = mapInferenceSource(result.response.inferenceSource, request.route, deviceOnly);
     return {
       output: request.purpose === 'play' && request.input.knowledge
@@ -315,9 +416,61 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
         route: request.route,
         source,
         durationMs,
+        ...(moves?.length ? { playMode: 'review' } : {}),
         ...(source === 'cloud' ? { model: this.cloudModelName } : {}),
       },
     };
+  }
+
+  private async reviewMove(parts: ModelPart[], signal?: AbortSignal) {
+    try {
+      this.reviewModel ??= this.binding.createModel(this.ensureAI(), {
+        mode: this.binding.modes.ONLY_ON_DEVICE,
+        onDeviceParams: { promptOptions: { responseConstraint: modelOutputSchemas.play.toJSONSchema() } },
+      });
+      return await this.reviewModel.generateContent(parts, { signal });
+    } catch {
+      signal?.throwIfAborted();
+      // Chrome versions with narrower schema support can still run the normal full player.
+      return undefined;
+    }
+  }
+
+  private async selectMove(
+    request: Extract<InferenceRequest, { purpose: 'play' }>, moves: LearnedMove[], signal?: AbortSignal,
+  ): Promise<LearnedMove | undefined> {
+    const choices = [...moves.map(move => move.label), 'review'];
+    const vocabulary = JSON.stringify(choices);
+    const { image, instructions, scenario, history } = request.input;
+    const recent = history.slice(-3).map(({ action, observedChange, result }) => ({ action, observedChange, result }));
+    const prompt = 'Choose one move for the visible game and the goal. Choose review if the goal may already '
+      + 'be reached, the game is over, loading, stuck, unclear, or needs a different input. '
+      + 'Choose a fixed click only if its target is visible at those coordinates.\n'
+      + `Goal: ${compact(scenario)}\nInstructions: ${instructions ?? ''}\nRecent: ${compact(recent)}\n`
+      + `Moves: ${compact(moves.map(({ label, action }) => ({ label, action })))}`;
+    const parts = [{ text: prompt }, imagePart(image)];
+    let result;
+    try {
+      if (this.moveSelector?.vocabulary !== vocabulary) {
+        this.moveSelector = {
+          vocabulary,
+          model: this.binding.createModel(this.ensureAI(), {
+            mode: this.binding.modes.ONLY_ON_DEVICE,
+            onDeviceParams: { promptOptions: { responseConstraint: { type: 'string', enum: choices } } },
+          }),
+        };
+      }
+      result = await this.moveSelector.model.generateContent(parts, { signal });
+    } catch {
+      signal?.throwIfAborted();
+      return undefined;
+    }
+    signal?.throwIfAborted();
+    if (result.response.inferenceSource !== 'on_device') {
+      throw new Error('The move selector requires confirmed on-device inference.');
+    }
+    const answer = result.response.text().trim();
+    return moves.find(({ label }) => answer === label || answer === JSON.stringify(label));
   }
 
   private emit(onStatus: (status: DeviceStatus) => void, status: DeviceStatus): void {

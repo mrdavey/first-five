@@ -209,3 +209,17 @@ test('validates shared report correction feedback and rejects untyped or out-of-
     assert.throws(() => parseReportCorrection(invalid));
   }
 });
+
+test('learned moves have distinct bounded labels and executable inputs', () => {
+  const moves = [{ input: 'ArrowRight', label: 'Move right', expectedChange: 'The tile moves right.' }];
+  assert.deepEqual(parseModelOutput('learn-moves', moves), moves);
+  for (const extra of [
+    { ...moves[0], label: 'Review' },
+    { ...moves[0], label: moves[0]!.label.toUpperCase() },
+    { ...moves[0], label: 'Other', action: { type: 'key', key: 'Control+L' } },
+  ]) assert.throws(() => parseModelOutput('learn-moves', [...moves, extra]));
+  assert.equal(requiresDeviceOnly({
+    purpose: 'learn-moves', route: 'device-preferred', allowCloudFrames: true,
+    input: { controls: ['right'], candidates: [] },
+  }), true);
+});
