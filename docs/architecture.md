@@ -13,4 +13,6 @@ First Five runs a React controller in a dedicated desktop Chrome profile. The No
 
 With frame sharing off, screenshot decisions require on-device inference. Discovery and planning text prefer the local model. Cloud Gemini receives structured summaries for investigation and reporting. Opting into frame sharing permits cloud fallback for gameplay and selected images for investigation. Recordings stay local.
 
-The bridge checks the calling page, top-level frame, origin and path. Stopping a run releases held input and saves partial evidence. Reports link findings to recorded events and their paired frames. Retry Report resumes from the last saved checkpoint.
+The bridge checks the calling page, top-level frame, origin and path. Stopping a run releases held input and saves partial evidence. Reports link findings to recorded events and their paired frames. **Retry report** resumes from the last saved checkpoint.
+
+The controller switches between setup, live play, and review. Live play follows the active service operation. Reopening a checkpoint goes straight to review, including its available recovery action. Expanding a finding or recorded attempt loads its local evidence and seeks the recording to the cited event.

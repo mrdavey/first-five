@@ -1,0 +1,116 @@
+import { useEffect, useMemo, useState } from 'react';
+import type { AttemptKind, EvidenceReader, EventId, RunRecord } from '../contracts/index.ts';
+import { deriveAttemptRows, deriveSelectableFindings, formatStopReason, formatVideoOffset } from './view-model.ts';
+import type { AttemptRowView } from './view-model.ts';
+import { EvidenceReplay } from './EvidenceReplay.tsx';
+
+interface EvidenceProps {
+  run: RunRecord;
+  reader: EvidenceReader | null;
+}
+
+export function Findings({ run, reader }: EvidenceProps) {
+  const entries = useMemo(() => deriveSelectableFindings(run), [run]);
+  const [selection, setSelection] = useState<{ key: string; eventId?: EventId; seek: number } | null>(null);
+  if (!run.report) return null;
+  const count = run.report.findings.length;
+  return (
+    <section data-testid="consolidated-report-section" aria-label="Findings" className="ff-stack">
+      <p className="ff-accent">{count} {count === 1 ? 'finding' : 'findings'}</p>
+      {count === 0 && <h2 data-testid="empty-findings">No reproducible defects found</h2>}
+      {entries.map(entry => {
+        const open = selection?.key === entry.key;
+        const first = entry.citations.find(c => c.replay);
+        const active = open ? entry.citations.find(c => c.eventId === selection.eventId)?.replay : null;
+        const prefix = entry.category === 'finding' ? 'finding' : 'lead';
+        return (
+          <article key={entry.key} className="ff-finding" data-testid={`${prefix}-card-${entry.index}`}>
+            {entry.category === 'lead' && <span className="ff-muted">Unconfirmed observation</span>}
+            <h2>{entry.finding.title}</h2>
+            <p>{entry.finding.description}</p>
+            <button type="button" className="ff-link" aria-expanded={open} data-testid={`select-${prefix}-${entry.index}`}
+              aria-label={`${open ? 'Hide' : 'View'} evidence for ${entry.finding.title}`}
+              onClick={() => setSelection(open ? null : { key: entry.key, eventId: first?.eventId, seek: 0 })}>
+              {open ? 'Hide evidence' : 'View evidence'}
+            </button>
+            {open && <>
+              {entry.citations.length > 1 && <div className="ff-actions" aria-label="Cited actions">
+                {entry.citations.map(c => (
+                  <button type="button" key={c.eventId} disabled={!c.replay}
+                    aria-pressed={c.eventId === selection.eventId} data-testid={`citation-${c.eventId}`}
+                    onClick={() => setSelection({ key: entry.key, eventId: c.eventId, seek: selection.seek + 1 })}>
+                    Action {c.index} · {c.replay ? formatVideoOffset(c.replay.event.videoOffsetMs) : 'Unavailable'}
+                  </button>
+                ))}
+              </div>}
+              {active
+                ? <EvidenceReplay key={`${active.event.id}-${selection.seek}`} runId={run.id} replay={active} reader={reader} />
+                : <p role="status">No replay is available for this observation.</p>}
+            </>}
+          </article>
+        );
+      })}
+    </section>
+  );
+}
+
+function AttemptEvidence({ row, run, reader }: EvidenceProps & { row: AttemptRowView }) {
+  const [selected, setSelected] = useState<{ index: number; seek: number } | null>(null);
+  const [url, setUrl] = useState('');
+  const video = row.videoEvidence;
+  useEffect(() => {
+    if (!video || !reader) return;
+    let cancelled = false;
+    void reader.evidenceUrl(run.id, video.id).then(value => {
+      if (!cancelled) setUrl(value);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [reader, run.id, video?.id]);
+  const replay = selected && row.replayEvents[selected.index];
+  return (
+    <div className="ff-stack">
+      <p><strong>Expected</strong> · {row.observableOutcome}</p>
+      <p><strong>Observed</strong> · {row.observedOutcome}</p>
+      <p className="ff-muted">{row.decisions} decisions{row.inferenceSource && ` · Model source: ${row.inferenceSource}`}</p>
+      <div className="ff-actions">{row.replayEvents.map((action, index) => (
+        <button type="button" key={action.event.id} data-testid={`inspect-attempt-event-${action.event.id}`}
+          aria-pressed={index === selected?.index}
+          onClick={() => setSelected({ index, seek: (selected?.seek ?? 0) + 1 })}>
+          Replay action {index + 1} · {formatVideoOffset(action.event.videoOffsetMs)}
+        </button>
+      ))}
+        {url && video && <a href={url} download={`${video.id}.${video.mimeType === 'video/mp4' ? 'mp4' : 'webm'}`}>Download video</a>}
+      </div>
+      {replay && <EvidenceReplay key={`${replay.event.id}-${selected.seek}`} runId={run.id} replay={replay} reader={reader} />}
+    </div>
+  );
+}
+
+export function RecordedAttempts({ run, reader }: EvidenceProps) {
+  const rows = useMemo(() => deriveAttemptRows(run), [run]);
+  const [filter, setFilter] = useState<AttemptKind | 'all'>('all');
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const shown = rows.filter(row => filter === 'all' || row.kind === filter);
+  return (
+    <div className="ff-stack" data-testid="attempts-section">
+      <div className="ff-actions" role="group" aria-label="Filter attempts by kind">
+        {(['all', 'discovery', 'scored', 'follow-up'] as const).map(kind => {
+          const count = kind === 'all' ? rows.length : rows.filter(row => row.kind === kind).length;
+          return count > 0 && <button type="button" key={kind} aria-pressed={kind === filter}
+            onClick={() => setFilter(kind)}>{kind.charAt(0).toUpperCase() + kind.slice(1)} ({count})</button>;
+        })}
+      </div>
+      <div>{shown.map(row => (
+        <div key={row.attempt.id} className="ff-attempt" data-testid={`attempt-row-${row.attempt.id}`}>
+          <button className="ff-attempt-trigger" type="button" aria-expanded={expanded === row.attempt.id}
+            onClick={() => setExpanded(expanded === row.attempt.id ? null : row.attempt.id)}>
+            <span className="ff-muted">{row.kindLabel}</span>
+            <strong>{row.description}</strong>
+            <span className="ff-muted">{formatStopReason(row.stopReason)}</span>
+          </button>
+          {expanded === row.attempt.id && <AttemptEvidence row={row} run={run} reader={reader} />}
+        </div>
+      ))}</div>
+    </div>
+  );
+}

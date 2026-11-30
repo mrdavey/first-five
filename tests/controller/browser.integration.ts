@@ -318,7 +318,7 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
                 },
               };
               options.onCheckpoint?.(inFlight);
-              await new Promise((r) => setTimeout(r, 80));
+              await new Promise<void>(resolve => { Reflect.set(window, '__finishPlaytest', resolve); });
 
               const finalRun: RunRecord = {
                 ...sample,
@@ -344,17 +344,12 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
     await assertNoPageErrors(page, async () => {
       await page.goto(controllerBaseUrl, { waitUntil: 'networkidle' });
 
-      // Check desktop two-column layout & zero horizontal overflow.
-      const desktopMetrics = await page.evaluate(() => {
-        const workspace = document.querySelector('.ff-workspace')!;
-        const cols = getComputedStyle(workspace).gridTemplateColumns.split(' ').length;
-        return {
-          cols,
-          overflow: document.documentElement.scrollWidth > window.innerWidth,
-        };
-      });
-      assert.equal(desktopMetrics.cols, 2, 'Desktop layout should render 2 workspace columns');
-      assert.equal(desktopMetrics.overflow, false, 'Desktop layout must not overflow horizontally');
+      assert.equal(await page.getByTestId('stop-button').count(), 0);
+      assert.equal(await page.getByTestId('progress-panel').count(), 0);
+      assert.equal(await page.getByTestId('attempts-section').count(), 0);
+      assert.equal(await page.getByLabel('Scenarios', { exact: true }).isVisible(), false);
+      assert.match(await page.locator('summary').first().innerText(), /20 scenarios/);
+      if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, 'setup.png') });
 
       // Verify invalid URL validation rejects bad input before calling PlaytestService.
       const urlInput = page.getByLabel('Game URL');
@@ -365,36 +360,33 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
 
       // Verify default cloud frame privacy disclosure BEFORE Playtest.
       const disclosureText = await page.getByTestId('cloud-frame-disclosure').innerText();
-      assert.match(disclosureText, /Zero game frames will be sent to Cloud Gemini/);
-
-      // Full keyboard flow: focus URL, enter valid URL, Tab through instructions, budget, cloud toggle, Playtest!
-      await urlInput.fill('');
-      await urlInput.focus();
-      await page.keyboard.type('http://localhost:4173/tap-b');
-      await page.keyboard.press('Tab'); // -> Controls & instructions
-      await page.keyboard.type('Arrow keys move tile; click Help then Close.');
-      await page.keyboard.press('Tab'); // -> Scored playtest scenarios
-      await page.keyboard.press('Tab'); // -> Cloud frame sharing checkbox
-      await page.keyboard.press('Space'); // Toggle ON
-      await page.waitForFunction(() =>
-        document
-          .querySelector('[data-testid="cloud-frame-disclosure"]')
-          ?.textContent?.includes('Selected game frames may go to Cloud Gemini'),
-      );
-      await page.keyboard.press('Space'); // Toggle back OFF
-      await page.keyboard.press('Tab'); // -> Playtest button
-
-      const playtestFocused = await page.evaluate(
-        () => document.activeElement?.getAttribute('data-testid') === 'playtest-button',
-      );
-      assert.equal(playtestFocused, true, 'Tab order must reach Playtest button cleanly');
-
+      assert.match(disclosureText, /Game frames and videos stay on this device/);
+      await urlInput.fill('http://localhost:4173/tap-b');
+      await urlInput.press('Tab');
+      assert.equal(await page.getByTestId('playtest-button').evaluate(el => el === document.activeElement), true);
+      await page.keyboard.press('Tab');
       await page.keyboard.press('Enter');
-
-      // Verify live frame, learned controls, current scenario, and SDK source appear.
-      await page.getByTestId('latest-game-frame-img').waitFor({ state: 'visible' });
-      await page.getByTestId('consolidated-report-section').waitFor({ state: 'visible' });
-
+      const scenarios = page.getByLabel('Scenarios', { exact: true });
+      await scenarios.fill('4');
+      await page.getByLabel('Control hints (optional)').fill('Arrow keys move tile.');
+      await page.locator('summary').filter({ hasText: 'Frame sharing' }).press('Enter');
+      const share = page.getByLabel('Share selected game frames with Cloud Gemini');
+      await share.press('Space');
+      assert.match(await page.getByTestId('cloud-frame-disclosure').innerText(), /may receive text and game frames/);
+      await share.press('Space');
+      await page.getByTestId('playtest-button').press('Enter');
+      await page.getByTestId('latest-game-frame-img').waitFor();
+      assert.equal(await urlInput.count(), 0);
+      assert.equal(await page.getByTestId('stop-button').isVisible(), true);
+      if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, 'live.png') });
+      await page.evaluate(() => Reflect.get(window, '__finishPlaytest')());
+      await page.getByTestId('consolidated-report-section').waitFor();
+      assert.equal(await page.getByTestId('stop-button').count(), 0);
+      assert.equal(await page.getByTestId('replay-video').count(), 0);
+      const lead = await page.getByTestId('select-finding-1').boundingBox();
+      assert.ok(lead && lead.y + lead.height < 840, 'First finding action is in the desktop viewport');
+      if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, 'report.png') });
+      await page.locator('summary').filter({ hasText: 'Run details' }).click();
       const activationCheck = await page.evaluate(
         () => (window as unknown as { __testState: { userActivationOnStart: boolean } }).__testState
           .userActivationOnStart,
@@ -406,7 +398,8 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
         /Arrow keys move the player tile/,
       );
 
-      // Finding #1 auto-selected -> verify <video> sought to 0.70s (700ms) and paired frames loaded!
+      await page.getByTestId('select-finding-1').click();
+      // Verify <video> sought to 0.70s (700ms) and paired frames loaded!
       await page.waitForFunction(() => {
         const video = document.querySelector('[data-testid="replay-video"]') as HTMLVideoElement | null;
         return Boolean(video && video.readyState >= 1 && Math.abs(video.currentTime - 0.7) < 0.2);
@@ -433,6 +426,8 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       }
 
       // Verify attempts are rendered beneath the consolidated report in real DOM geometry.
+      await page.locator('summary').filter({ hasText: 'Recorded attempts' }).click();
+      await page.getByRole('button', { name: /Move one tile right/ }).click();
       const geometry = await page.evaluate(() => {
         const reportRect = document
           .querySelector('[data-testid="consolidated-report-section"]')!
@@ -449,6 +444,9 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       const attemptsText = await page.getByTestId('attempts-section').innerText();
       assert.match(attemptsText, /Move one tile right/);
       assert.match(attemptsText, /hazard and the loss screen appeared/);
+      await page.getByRole('group', { name: 'Filter attempts by kind' }).getByRole('button', { name: /Discovery/ }).click();
+      assert.equal(await page.getByRole('button', { name: /Move one tile right/ }).count(), 0);
+      await page.locator('summary').filter({ hasText: 'Evidence details and downloads' }).click();
 
       // Verify real browser downloads of Replay Video, Before Frame, and Run JSON!
       const [videoDownload] = await Promise.all([
@@ -476,20 +474,17 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       const savedJson = JSON.parse(readFileSync(jsonPath, 'utf8')) as RunRecord;
       assert.equal(savedJson.id, 'run_example');
 
-      // Check narrow/mobile viewport (390x844): single column, zero horizontal overflow.
+      // Open an individual attempt directly, without a selected report finding.
+      await finding2Btn.click();
+      const filters = page.getByRole('group', { name: 'Filter attempts by kind' });
+      await filters.getByRole('button', { name: /Scored/ }).click();
+      const attempt = page.getByTestId('attempt-row-attempt_help');
+      await attempt.getByRole('button').first().click();
+      await attempt.getByTestId('inspect-attempt-event-event_help_close').click();
+      await attempt.getByTestId('replay-video').waitFor();
+      assert.equal(await page.getByTestId('consolidated-report-section').locator('video').count(), 0);
       await page.setViewportSize({ width: 390, height: 844 });
-      const mobileMetrics = await page.evaluate(() => {
-        const workspace = document.querySelector('.ff-workspace')!;
-        const reportGrid = document.querySelector('.ff-report-grid')!;
-        return {
-          workspaceCols: getComputedStyle(workspace).gridTemplateColumns.split(' ').length,
-          reportCols: getComputedStyle(reportGrid).gridTemplateColumns.split(' ').length,
-          overflow: document.documentElement.scrollWidth > window.innerWidth,
-        };
-      });
-      assert.equal(mobileMetrics.workspaceCols, 1, 'Narrow workspace should collapse to 1 column');
-      assert.equal(mobileMetrics.reportCols, 1, 'Narrow report grid should collapse to 1 column');
-      assert.equal(mobileMetrics.overflow, false, 'Narrow layout must not overflow horizontally');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
 
       if (screenshotDir) {
         await page.screenshot({ path: path.join(screenshotDir, 'narrow.png'), fullPage: true });
@@ -665,6 +660,8 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
         /never sent to Cloud Gemini/,
       );
 
+      await page.getByRole('button', { name: 'New playtest' }).click();
+      await page.locator('summary').filter({ hasText: 'Frame sharing' }).click();
       // 2. Run #2: Cloud Frames ON -> verify SDK-reported cloud fallback + Stop cancellation via keyboard!
       await page.getByLabel('Share selected game frames with Cloud Gemini').check();
       await page.getByTestId('playtest-button').click();
@@ -679,10 +676,10 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
       await page.keyboard.press('Space');
       await page.getByTestId('stopped-banner').waitFor({ state: 'visible' });
       assert.match(await page.getByTestId('run-phase-badge').innerText(), /Stopped/);
-      assert.match(
-        await page.getByTestId('attempts-section').innerText(),
-        /Stopped after the first input/,
-      );
+      await page.locator('summary').filter({ hasText: 'Recorded attempts' }).click();
+      await page.getByRole('button', { name: /Move one tile right/ }).click();
+      assert.match(await page.getByTestId('attempts-section').innerText(), /Stopped after the first input/);
+      await page.getByRole('button', { name: 'New playtest' }).click();
 
       // 3. Run #3: Clean completed run -> verify Empty Findings state (`findings: []`).
       await page.getByTestId('playtest-button').click();
@@ -708,6 +705,7 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
       );
       assert.equal(retryCount, 1);
 
+      await page.getByTestId('select-finding-1').click();
       // Verify retried report sought replay video to cited offset (1.0s)!
       await page.waitForFunction(() => {
         const video = document.querySelector('[data-testid="replay-video"]') as HTMLVideoElement | null;

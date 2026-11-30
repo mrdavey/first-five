@@ -66,13 +66,13 @@ async function loadControllerBarrel(): Promise<{
 test('defaults cloud frame sharing to off and explains exact frame privacy rules', () => {
   const offPolicy = describeCloudFramePolicy(false);
   assert.equal(offPolicy.allowCloudFrames, false);
-  assert.match(offPolicy.headline, /Zero game frames/i);
-  assert.match(offPolicy.playFramesRule, /ONLY_ON_DEVICE/);
-  assert.match(offPolicy.cloudInvestigationRule, /0 frames/);
+  assert.match(offPolicy.headline, /Game frames and videos stay on this device/i);
+  assert.match(offPolicy.playFramesRule, /requires the on-device model/);
+  assert.match(offPolicy.cloudInvestigationRule, /text summaries only/);
 
   const onPolicy = describeCloudFramePolicy(true);
   assert.equal(onPolicy.allowCloudFrames, true);
-  assert.match(onPolicy.playFramesRule, /PREFER_ON_DEVICE/);
+  assert.match(onPolicy.playFramesRule, /cloud play may use live screenshots/);
   assert.match(onPolicy.cloudInvestigationRule, /up to 4 selected before\/after action frames/i);
   assert.match(onPolicy.videoRule, /stay local/i);
 });
@@ -181,19 +181,19 @@ test('resolves citations, attempt rows, retry steps, and renders ControllerApp m
   assert.ok(bootstrap.store);
 
   const defaultHtml = renderToStaticMarkup(createElement(ControllerApp));
-  assert.match(defaultHtml, /Zero game frames will be sent to Cloud Gemini/);
+  assert.match(defaultHtml, /Game frames and videos stay on this device/);
   assert.doesNotMatch(defaultHtml, /checked=""/);
 
-  // Verify SSR markup places consolidated report above individual attempt descriptions and outcomes.
+  // Reopened reports lead with findings and defer attempts and media until requested.
   const completedHtml = renderToStaticMarkup(
     createElement(ControllerApp, { initialRun: RUN_EXAMPLES.completed }),
   );
-  const reportIndex = completedHtml.indexOf('Consolidated Playtest Report');
-  const attemptsIndex = completedHtml.indexOf('Individual Playtest Scenarios');
+  const reportIndex = completedHtml.indexOf('Playtest report');
+  const attemptsIndex = completedHtml.indexOf('Recorded attempts');
   assert.ok(reportIndex > 0 && attemptsIndex > reportIndex);
   assert.match(completedHtml, /Arrow keys move the player tile/);
   assert.match(completedHtml, /Help stays open after Close/);
-  assert.match(completedHtml, /Move one tile right/);
+  assert.doesNotMatch(completedHtml, /attempt-row-|<video|playtest-button/);
 
   // Verify empty findings rendering on a clean completed run.
   const cleanRun: RunRecord = {
@@ -211,7 +211,7 @@ test('resolves citations, attempt rows, retry steps, and renders ControllerApp m
   const failedHtml = renderToStaticMarkup(
     createElement(ControllerApp, { initialRun: RUN_EXAMPLES.failed }),
   );
-  assert.match(failedHtml, /Retry Report/);
+  assert.match(failedHtml, /Retry report/);
 });
 
 // A reopened report can fail preparation or reuse saved results without touching the game.

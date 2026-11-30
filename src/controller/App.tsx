@@ -1,31 +1,15 @@
-/**
- * First Five developer-facing playtest controller.
- *
- * Layout rationale from inspecting two comparable test-run and replay tools:
- * 1. Cypress Test Runner: split desktop workspace pairing setup, active command/scenario
- *    telemetry, and learned game controls on the left with a live game viewport stage on
- *    the right, collapsing into a single vertical flow on narrow screens.
- * 2. Playwright Trace Viewer: consolidated report findings paired directly with an
- *    evidence replay stage that seeks the local attempt video to `videoOffsetMs` while
- *    displaying the paired Before and After action frames side-by-side.
- */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   DEFAULT_RUN_LIMITS,
   MAX_RUN_LIMITS,
   normalizeRunInput,
-  resolveReplayEvidence,
 } from '../contracts/index.ts';
 import type {
-  AttemptKind,
   CapturedObservation,
   DeviceStatus,
-  EvidenceId,
   EvidenceReader,
-  EventId,
   InferenceTrace,
-  ReplayEvidence,
   RunId,
   RunRecord,
   RunStore,
@@ -33,19 +17,16 @@ import type {
 import {
   describeCloudFramePolicy,
   describeDeviceStatus,
-  deriveAttemptRows,
   deriveInferenceSummary,
   deriveLatestStoredFrame,
   deriveRetryState,
   deriveRunProgress,
-  deriveSelectableFindings,
   formatDurationMs,
   formatGameAction,
   formatStopReason,
-  formatVideoOffset,
 } from './view-model.ts';
 import type { ControllerPlaytestService } from './service.ts';
-import type { StatusTone } from './view-model.ts';
+import { Findings, RecordedAttempts } from './RunEvidence.tsx';
 
 export interface ControllerAppProps {
   service?: ControllerPlaytestService | null;
@@ -53,43 +34,6 @@ export interface ControllerAppProps {
   evidence?: EvidenceReader | null;
   initialRun?: RunRecord | null;
   serviceError?: string | null;
-}
-
-interface ResolvedReplayMedia {
-  eventId: EventId;
-  videoId: EvidenceId;
-  videoUrl: string;
-  beforeUrl: string;
-  afterUrl: string;
-}
-
-type AttemptFilter = 'all' | AttemptKind;
-
-function pillClass(tone: StatusTone): string {
-  switch (tone) {
-    case 'active': return 'ff-pill ff-pill-active';
-    case 'success': return 'ff-pill ff-pill-success';
-    case 'warning': return 'ff-pill ff-pill-warning';
-    case 'danger': return 'ff-pill ff-pill-danger';
-    case 'neutral': return 'ff-pill';
-  }
-}
-
-function stopReasonTone(reason: string | null): StatusTone {
-  switch (reason) {
-    case 'completed': return 'success';
-    case 'loss': return 'neutral';
-    case 'cancelled':
-    case 'time-limit':
-    case 'decision-limit':
-    case 'blocked':
-      return 'warning';
-    case 'model-error':
-    case 'browser-error':
-      return 'danger';
-    default:
-      return 'active';
-  }
 }
 
 function isAbortError(error: unknown): boolean {
@@ -133,20 +77,24 @@ export function ControllerApp({
   const [liveTrace, setLiveTrace] = useState<InferenceTrace | null>(null);
   const [storedFrameUrl, setStoredFrameUrl] = useState<string | null>(null);
 
-  const [selectedFindingKey, setSelectedFindingKey] = useState<string | null>(null);
-  const [selectedEventId, setSelectedEventId] = useState<EventId | null>(null);
-  const [seekRequest, setSeekRequest] = useState<{ offsetMs: number; nonce: number } | null>(null);
-  const [seekedOffsetMs, setSeekedOffsetMs] = useState<number | null>(null);
-  const [replayMedia, setReplayMedia] = useState<ResolvedReplayMedia | null>(null);
-  const [attemptVideoUrls, setAttemptVideoUrls] = useState<Record<string, string>>({});
-  const [attemptFilter, setAttemptFilter] = useState<AttemptFilter>('all');
-
+  const [attemptsOpen, setAttemptsOpen] = useState(false);
+  const urlRef = useRef<HTMLInputElement>(null);
+  const settingsRef = useRef<HTMLDetailsElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const navigation = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const screen = isRunning ? 'live' : run ? 'review' : 'setup';
+  const destination = screen === 'review' ? run?.id : screen;
+  useEffect(() => {
+    const target = destination === 'setup' ? urlRef.current : headingRef.current;
+    target?.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }, [destination]);
 
   // Load saved runs from RunStore on mount (and honor ?runId=... if supplied).
   useEffect(() => {
     if (!store) return;
+    const initialNavigation = navigation.current;
     let cancelled = false;
     void (async () => {
       try {
@@ -165,7 +113,7 @@ export function ControllerApp({
           const requestedRunId = params.get('runId');
           if (requestedRunId && requestedRunId.startsWith('run_')) {
             const loaded = await store.loadRun(requestedRunId as RunId);
-            if (!cancelled && loaded) {
+            if (!cancelled && loaded && navigation.current === initialNavigation) {
               applyLoadedRun(loaded);
             }
           }
@@ -189,8 +137,8 @@ export function ControllerApp({
     setLiveTrace(null);
     setFormError(null);
     setActionError(null);
-    setSelectedFindingKey(null);
-    setSelectedEventId(null);
+    setDeviceStatus(null);
+    setAttemptsOpen(false);
   }
 
   const cloudPolicy = useMemo(
@@ -204,34 +152,7 @@ export function ControllerApp({
     [run, liveTrace, deviceStatus, allowCloudFrames],
   );
   const latestStoredFrame = useMemo(() => deriveLatestStoredFrame(run), [run]);
-  const selectableFindings = useMemo(() => deriveSelectableFindings(run), [run]);
-  const attemptRows = useMemo(() => deriveAttemptRows(run), [run]);
   const retryState = useMemo(() => deriveRetryState(run, isRunning), [run, isRunning]);
-
-  // Auto-select the first finding with valid replay evidence when a report arrives.
-  useEffect(() => {
-    if (!run?.report) return;
-    if (selectedEventId && resolveReplayEvidence(run, selectedEventId)) return;
-    const firstWithReplay = selectableFindings.find((entry) =>
-      entry.citations.some((citation) => citation.replay !== null),
-    );
-    if (firstWithReplay) {
-      const validCitation = firstWithReplay.citations.find((c) => c.replay !== null);
-      if (validCitation?.replay) {
-        setSelectedFindingKey(firstWithReplay.key);
-        setSelectedEventId(validCitation.eventId);
-        setSeekRequest((prev) => ({
-          offsetMs: validCitation.replay!.event.videoOffsetMs,
-          nonce: (prev?.nonce ?? 0) + 1,
-        }));
-      }
-    }
-  }, [run, selectableFindings, selectedEventId]);
-
-  const activeReplay: ReplayEvidence | null = useMemo(() => {
-    if (!run || !selectedEventId) return null;
-    return resolveReplayEvidence(run, selectedEventId);
-  }, [run, selectedEventId]);
 
   // Resolve latest stored frame URL when no live base64 frame is present.
   useEffect(() => {
@@ -253,135 +174,6 @@ export function ControllerApp({
     };
   }, [liveFrame, run, latestStoredFrame, evidence]);
 
-  // Resolve cited replay video + before/after frame URLs without flashing stale media.
-  useEffect(() => {
-    if (!run || !activeReplay || !evidence) {
-      setReplayMedia(null);
-      return;
-    }
-    const targetEventId = activeReplay.event.id;
-    const targetVideoId = activeReplay.video.id;
-    let cancelled = false;
-    void Promise.all([
-      evidence.evidenceUrl(run.id, activeReplay.video.id),
-      evidence.evidenceUrl(run.id, activeReplay.before.id),
-      evidence.evidenceUrl(run.id, activeReplay.after.id),
-    ])
-      .then(([videoUrl, beforeUrl, afterUrl]) => {
-        if (!cancelled) {
-          setReplayMedia({
-            eventId: targetEventId,
-            videoId: targetVideoId,
-            videoUrl,
-            beforeUrl,
-            afterUrl,
-          });
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setReplayMedia(null);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [run, activeReplay, evidence]);
-
-  // Resolve video URLs for attempts so developers can download any attempt's recording.
-  useEffect(() => {
-    if (!run || !evidence) {
-      setAttemptVideoUrls({});
-      return;
-    }
-    const videos: Array<{ evidenceId: EvidenceId }> = [];
-    for (const row of attemptRows) {
-      if (row.videoEvidence) {
-        videos.push({ evidenceId: row.videoEvidence.id });
-      }
-    }
-    if (videos.length === 0) {
-      setAttemptVideoUrls({});
-      return;
-    }
-    let cancelled = false;
-    void Promise.all(
-      videos.map(async ({ evidenceId }) => {
-        try {
-          const url = await evidence.evidenceUrl(run.id, evidenceId);
-          return [evidenceId, url] as const;
-        } catch {
-          return [evidenceId, ''] as const;
-        }
-      }),
-    ).then((entries) => {
-      if (cancelled) return;
-      const next: Record<string, string> = {};
-      for (const [id, url] of entries) {
-        if (url) next[id] = url;
-      }
-      setAttemptVideoUrls(next);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [run, evidence, attemptRows]);
-
-  const matchedReplayMedia =
-    activeReplay && replayMedia?.eventId === activeReplay.event.id ? replayMedia : null;
-
-  // Seek the <video> element whenever a citation or finding is selected or video metadata loads.
-  useEffect(() => {
-    const videoEl = videoRef.current;
-    if (!videoEl || !seekRequest || !matchedReplayMedia) return;
-    const targetSec = Math.max(0, seekRequest.offsetMs / 1_000);
-    if (videoEl.readyState >= 1) {
-      try {
-        videoEl.currentTime = targetSec;
-        setSeekedOffsetMs(seekRequest.offsetMs);
-      } catch {
-        // Wait for metadata if media engine is not seekable yet.
-      }
-    }
-  }, [seekRequest, matchedReplayMedia]);
-
-  function handleVideoLoadedMetadata(): void {
-    const videoEl = videoRef.current;
-    if (!videoEl || !seekRequest) return;
-    const targetSec = Math.max(0, seekRequest.offsetMs / 1_000);
-    try {
-      videoEl.currentTime = targetSec;
-      setSeekedOffsetMs(seekRequest.offsetMs);
-    } catch {
-      // Ignore transient browser media seek errors.
-    }
-  }
-
-  function selectCitation(findingKey: string | null, eventId: EventId): void {
-    setSelectedFindingKey(findingKey);
-    setSelectedEventId(eventId);
-    if (run) {
-      const resolved = resolveReplayEvidence(run, eventId);
-      if (resolved) {
-        setSeekRequest((prev) => ({
-          offsetMs: resolved.event.videoOffsetMs,
-          nonce: (prev?.nonce ?? 0) + 1,
-        }));
-      }
-    }
-  }
-
-  function handleSelectFinding(key: string): void {
-    const entry = selectableFindings.find((item) => item.key === key);
-    if (!entry) return;
-    const firstValid = entry.citations.find((c) => c.replay !== null) ?? entry.citations[0];
-    if (firstValid) {
-      selectCitation(entry.key, firstValid.eventId);
-    } else {
-      setSelectedFindingKey(entry.key);
-    }
-  }
-
   function handleStartPlaytest(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     if (isRunning) return;
@@ -391,7 +183,8 @@ export function ControllerApp({
 
     const parsedBudget = Number(scoredAttemptsInput);
     if (!Number.isInteger(parsedBudget) || parsedBudget < 1 || parsedBudget > MAX_RUN_LIMITS.scoredAttempts) {
-      setFormError(`Scored playtests must be a whole number between 1 and ${MAX_RUN_LIMITS.scoredAttempts}.`);
+      if (settingsRef.current) settingsRef.current.open = true;
+      setFormError(`Scenarios must be a whole number between 1 and ${MAX_RUN_LIMITS.scoredAttempts}.`);
       return;
     }
 
@@ -424,9 +217,9 @@ export function ControllerApp({
     setDeviceStatus({ state: 'checking' });
     setLiveFrame(null);
     setLiveTrace(null);
-    setSelectedFindingKey(null);
-    setSelectedEventId(null);
-    setSeekedOffsetMs(null);
+    setAttemptsOpen(false);
+    navigation.current++;
+    setRun(null);
 
     // Invoke service.start synchronously inside the submit gesture so Chrome
     // preserves transient user activation for on-device Gemini Nano preparation.
@@ -533,24 +326,29 @@ export function ControllerApp({
   }
 
   async function handleSelectSavedRun(runIdValue: string): Promise<void> {
+    const request = ++navigation.current;
     if (!runIdValue) {
       setRun(null);
+      setDeviceStatus(null);
       setLiveFrame(null);
       setLiveTrace(null);
       setActionError(null);
-      setSelectedFindingKey(null);
-      setSelectedEventId(null);
+      setFormError(null);
+      setAttemptsOpen(false);
+      setAllowCloudFrames(false);
       return;
     }
     const targetId = runIdValue as RunId;
     if (store) {
       try {
         const loaded = await store.loadRun(targetId);
+        if (request !== navigation.current) return;
         if (loaded) {
           applyLoadedRun(loaded);
           return;
         }
       } catch (error) {
+        if (request !== navigation.current) return;
         setActionError(error instanceof Error ? error.message : String(error));
         return;
       }
@@ -582,884 +380,177 @@ export function ControllerApp({
   const activeObservation = liveFrame?.observation ?? latestStoredFrame?.observation ?? null;
   const latestActionEvent = run?.attempts.at(-1)?.events.at(-1) ?? latestStoredFrame?.latestEvent ?? null;
 
-  const filteredAttempts = useMemo(() => {
-    if (attemptFilter === 'all') return attemptRows;
-    return attemptRows.filter((row) => row.kind === attemptFilter);
-  }, [attemptRows, attemptFilter]);
+  const scenario = progress.activeScenario;
+  const playing = run?.phase === 'discovery' || run?.phase === 'scored' || run?.phase === 'follow-up';
+  const phaseLabel = isRunning && (!run || run.failure) ? 'Preparing playtest' : progress.phase.label;
+  const liveTitles = {
+    setup: 'Preparing the playtest', discovery: 'Learning the controls',
+    planning: 'Planning scenarios', scored: 'Testing the game',
+    investigating: 'Reviewing the attempts', 'follow-up': 'Checking a follow-up',
+    reporting: 'Writing the report', completed: 'Finishing the report',
+    stopped: 'Stopping the playtest', failed: 'Resuming the playtest',
+  };
+  const title = screen === 'setup' ? 'Start a playtest'
+    : screen === 'live' ? (playing && scenario?.isLive ? scenario.scenario.description : liveTitles[run?.phase ?? 'setup'])
+    : run?.report ? 'Playtest report'
+    : run?.phase === 'stopped' ? 'Playtest stopped'
+    : run?.phase === 'failed' ? (retryState.canRetry ? 'Report interrupted' : 'Playtest failed')
+    : 'Saved playtest';
+  const knowledge = run?.knowledge;
+  const report = run?.report;
+  const game = run?.input.gameUrl ?? gameUrl;
 
   return (
     <div className="ff-shell">
       <header className="ff-header">
-        <div className="ff-brand">
-          <h1>First Five</h1>
-          <p>Local-first hybrid AI playtester for browser games</p>
-        </div>
-
-        <div className="ff-header-controls">
+        <span className="ff-brand"><span className="ff-mark" aria-hidden="true">/////</span>First Five</span>
+        {screen !== 'live' && <div className="ff-actions">
           {savedRuns.length > 0 && (
-            <div className="ff-saved-runs">
-              <label htmlFor={`${formIdPrefix}-saved-run`}>Saved runs</label>
-              <select
-                id={`${formIdPrefix}-saved-run`}
-                className="ff-select"
-                value={run?.id ?? ''}
-                disabled={isRunning}
-                onChange={(e) => {
-                  void handleSelectSavedRun(e.target.value);
-                }}
-              >
-                <option value="">New run workspace</option>
-                {savedRuns.map((saved) => (
-                  <option key={saved.id} value={saved.id}>
-                    {saved.input.gameUrl} — {saved.phase} (rev {saved.revision})
-                  </option>
-                ))}
+            <label className="ff-history">Saved runs
+              <select className="ff-select" aria-label="Saved runs" value={run?.id ?? ''}
+                onChange={e => void handleSelectSavedRun(e.target.value)}>
+                <option value="">Choose a run</option>
+                {savedRuns.map(saved => <option key={saved.id} value={saved.id}>
+                  {saved.input.gameUrl} · {saved.phase} · {new Date(saved.updatedAt).toLocaleString()}
+                </option>)}
               </select>
-            </div>
+            </label>
           )}
-
-          <span
-            className={pillClass(progress.phase.tone)}
-            role="status"
-            aria-live="polite"
-            data-testid="run-phase-badge"
-          >
-            Phase: {progress.phase.label}
-          </span>
-        </div>
+          {run && <button type="button" onClick={() => void handleSelectSavedRun('')}>New playtest</button>}
+        </div>}
       </header>
 
-      {(actionError || (run?.phase === 'failed' && run.failure) || retryState.canRetry) && (
-        <div
-          className="ff-banner ff-banner-danger"
-          role="alert"
-          data-testid="failure-retry-banner"
-        >
-          <div className="ff-banner-body">
-            <p className="ff-banner-title">
-              {run?.failure
-                ? `Run halted during ${run.failure.stage}`
-                : retryState.canRetry
-                  ? 'Saved checkpoint ready to resume'
-                  : 'Playtest error'}
-            </p>
-            <p className="ff-banner-text">
-              {actionError ?? retryState.reason ?? run?.failure?.message}
-            </p>
-            {retryState.stepLabel && (
-              <p className="ff-banner-text">
-                Next checkpoint step: <strong>{retryState.stepLabel}</strong> ({retryState.nextStep})
-              </p>
-            )}
-          </div>
-          {retryState.canRetry && (
-            <button
-              type="button"
-              className="ff-btn ff-btn-primary"
-              onClick={handleRetryReport}
-              data-testid="retry-report-button"
-            >
-              Retry Report
-            </button>
-          )}
-        </div>
-      )}
-
-      {run?.phase === 'stopped' && (
-        <div
-          className="ff-banner ff-banner-warning"
-          role="status"
-          data-testid="stopped-banner"
-        >
-          <div className="ff-banner-body">
-            <p className="ff-banner-title">Playtest stopped</p>
-            <p className="ff-banner-text">
-              Active inputs were released and partial evidence ({run.attempts.length} recorded{' '}
-              {run.attempts.length === 1 ? 'attempt' : 'attempts'}) remains available below.
-            </p>
-          </div>
-        </div>
-      )}
-
-      <div className="ff-workspace">
-        <div className="ff-column">
-          <section className="ff-card" aria-labelledby={`${formIdPrefix}-setup-heading`}>
-            <div className="ff-card-header">
-              <h2 id={`${formIdPrefix}-setup-heading`} className="ff-card-title">
-                Game &amp; Playtest Setup
-              </h2>
-              {run && (
-                <span className="ff-pill" data-testid="persisted-privacy-badge">
-                  Run policy: {run.input.allowCloudFrames ? 'Cloud frames ON' : 'Cloud frames OFF'}
-                </span>
-              )}
-            </div>
-
-            <form className="ff-form" onSubmit={handleStartPlaytest} noValidate>
-              <div className="ff-field">
-                <label htmlFor={`${formIdPrefix}-game-url`}>Game URL</label>
-                <input
-                  id={`${formIdPrefix}-game-url`}
-                  className="ff-input"
-                  name="gameUrl"
-                  type="url"
-                  placeholder="http://localhost:4173/game.html"
-                  value={gameUrl}
-                  disabled={isRunning}
-                  onChange={(e) => setGameUrl(e.target.value)}
-                  required
-                />
-                <p className="ff-field-hint">
-                  Paste a playable localhost or public HTTP/HTTPS browser game URL.
-                </p>
-              </div>
-
-              <div className="ff-field">
-                <label htmlFor={`${formIdPrefix}-instructions`}>
-                  Controls &amp; instructions (optional)
-                </label>
-                <textarea
-                  id={`${formIdPrefix}-instructions`}
-                  className="ff-textarea"
-                  name="instructions"
-                  placeholder="Example: Arrow keys move the player tile. Click Help to view rules."
-                  value={instructions}
-                  disabled={isRunning}
-                  onChange={(e) => setInstructions(e.target.value)}
-                />
-              </div>
-
-              <div className="ff-inline-fields">
-                <div className="ff-field">
-                  <label htmlFor={`${formIdPrefix}-scored-attempts`}>Scored playtest scenarios</label>
-                  <input
-                    id={`${formIdPrefix}-scored-attempts`}
-                    className="ff-input"
-                    name="scoredAttempts"
-                    type="number"
-                    min={1}
-                    max={MAX_RUN_LIMITS.scoredAttempts}
-                    step={1}
-                    value={scoredAttemptsInput}
-                    disabled={isRunning}
-                    onChange={(e) => setScoredAttemptsInput(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="ff-privacy-box" data-testid="cloud-frame-disclosure">
-                <label className="ff-checkbox-row" htmlFor={`${formIdPrefix}-allow-cloud`}>
-                  <input
-                    id={`${formIdPrefix}-allow-cloud`}
-                    type="checkbox"
-                    checked={allowCloudFrames}
-                    disabled={isRunning}
-                    onChange={(e) => setAllowCloudFrames(e.target.checked)}
-                  />
-                  <span>Share selected game frames with Cloud Gemini</span>
-                </label>
-                <p className="ff-privacy-headline">{cloudPolicy.headline}</p>
-                <ul className="ff-privacy-list">
-                  <li>{cloudPolicy.playFramesRule}</li>
-                  <li>{cloudPolicy.cloudInvestigationRule}</li>
-                  <li>{cloudPolicy.videoRule}</li>
-                </ul>
-              </div>
-
-              {formError && (
-                <div className="ff-banner ff-banner-danger" role="alert" data-testid="form-error">
-                  <p className="ff-banner-text">{formError}</p>
-                </div>
-              )}
-
-              <div className="ff-button-row">
-                <button
-                  type="submit"
-                  className="ff-btn ff-btn-primary"
-                  disabled={isRunning}
-                  data-testid="playtest-button"
-                >
-                  {isRunning ? 'Playtesting…' : 'Playtest'}
-                </button>
-                <button
-                  type="button"
-                  className="ff-btn ff-btn-danger"
-                  disabled={!isRunning || isStopping}
-                  onClick={handleStop}
-                  data-testid="stop-button"
-                >
-                  {isStopping ? 'Stopping…' : 'Stop'}
-                </button>
-                {run && (
-                  <button
-                    type="button"
-                    className="ff-btn ff-btn-secondary"
-                    onClick={handleDownloadRunJson}
-                    data-testid="download-run-json"
-                  >
-                    Download Run JSON
-                  </button>
-                )}
-              </div>
-            </form>
-          </section>
-
-          <section
-            className="ff-card"
-            aria-labelledby={`${formIdPrefix}-progress-heading`}
-            data-testid="progress-panel"
-          >
-            <div className="ff-card-header">
-              <h2 id={`${formIdPrefix}-progress-heading`} className="ff-card-title">
-                Progress &amp; Inference Source
-              </h2>
-              <span className={pillClass(deviceView.tone)} data-testid="device-status-badge">
-                {deviceView.label}
-              </span>
-            </div>
-
-            <div className="ff-progress-group">
-              <p className="ff-subtitle">{progress.phase.detail}</p>
-              <progress
-                className="ff-progress-bar"
-                max={1}
-                value={progress.fraction}
-                aria-label="Overall playtest progress"
-              />
-              {deviceView.progress !== null && deviceStatus?.state === 'downloading' && (
-                <progress
-                  className="ff-progress-bar"
-                  max={1}
-                  value={deviceView.progress}
-                  aria-label="On-device model download progress"
-                  data-testid="device-download-progress"
-                />
-              )}
-              <p className="ff-field-hint">{deviceView.detail}</p>
-            </div>
-
-            <div className="ff-metrics-grid">
-              <div className="ff-metric">
-                <span className="ff-metric-label">Discovery</span>
-                <span className="ff-metric-value">
-                  {progress.discoveryCompleted} / {progress.discoveryTarget}
-                </span>
-              </div>
-              <div className="ff-metric">
-                <span className="ff-metric-label">Scored tests</span>
-                <span className="ff-metric-value" data-testid="scored-progress-count">
-                  {progress.scoredCompleted} / {progress.scoredTarget}
-                </span>
-              </div>
-              <div className="ff-metric">
-                <span className="ff-metric-label">Follow-up</span>
-                <span className="ff-metric-value">
-                  {progress.followUpCompleted} ({progress.followUpStatus})
-                </span>
-              </div>
-            </div>
-
-            <div
-              className="ff-kv-list"
-              style={{ marginTop: 12 }}
-              data-testid="inference-source-panel"
-            >
-              <div>
-                <strong>Actual inference source (SDK): </strong>
-                <span
-                  className={pillClass(
-                    inferenceSummary.latestTrace?.source === 'device'
-                      ? 'success'
-                      : inferenceSummary.latestTrace?.source === 'cloud'
-                        ? 'active'
-                        : 'neutral',
-                  )}
-                  data-testid="actual-inference-source"
-                >
-                  {inferenceSummary.sourceLabel}
-                </span>
-              </div>
-              <div className="ff-subtitle">
-                Route: <code>{inferenceSummary.routeLabel}</code>
-                {inferenceSummary.latestTrace && (
-                  <> · Latency: {formatDurationMs(inferenceSummary.latestTrace.durationMs)}</>
-                )}{' '}
-                · Totals: {inferenceSummary.sourceCounts.device} on-device /{' '}
-                {inferenceSummary.sourceCounts.cloud} cloud
-              </div>
-              {inferenceSummary.fallbackNotice && (
-                <div
-                  className="ff-banner ff-banner-warning"
-                  role="status"
-                  data-testid="fallback-notice"
-                >
-                  <p className="ff-banner-text">{inferenceSummary.fallbackNotice}</p>
-                </div>
-              )}
-            </div>
-          </section>
-
-          <section
-            className="ff-card"
-            aria-labelledby={`${formIdPrefix}-scenario-heading`}
-            data-testid="current-scenario-panel"
-          >
-            <div className="ff-card-header">
-              <h2 id={`${formIdPrefix}-scenario-heading`} className="ff-card-title">
-                Current Scenario
-              </h2>
-              {progress.activeScenario && (
-                <span className={pillClass(progress.activeScenario.isLive ? 'active' : 'neutral')}>
-                  {progress.activeScenario.scenario.kind} {progress.activeScenario.kindIndex}/
-                  {progress.activeScenario.kindTotal} · Decisions{' '}
-                  {progress.activeScenario.decisions}/{progress.activeScenario.maxDecisions}
-                </span>
-              )}
-            </div>
-
-            {progress.activeScenario ? (
-              <div className="ff-kv-list">
-                <p className="ff-attempt-desc" data-testid="current-scenario-description">
-                  {progress.activeScenario.scenario.description}
-                </p>
-                <p className="ff-subtitle">
-                  <strong>Expected observable outcome:</strong>{' '}
-                  {progress.activeScenario.scenario.observableOutcome}
-                </p>
-                {progress.activeScenario.rationale && (
-                  <p className="ff-subtitle">
-                    <strong>Cloud follow-up rationale:</strong> {progress.activeScenario.rationale}
-                  </p>
-                )}
-              </div>
-            ) : (
-              <p className="ff-subtitle">
-                No active scenario yet. Discovery and scored scenarios appear here during play.
-              </p>
-            )}
-          </section>
-
-          <section
-            className="ff-card"
-            aria-labelledby={`${formIdPrefix}-controls-heading`}
-            data-testid="learned-controls-panel"
-          >
-            <div className="ff-card-header">
-              <h2 id={`${formIdPrefix}-controls-heading`} className="ff-card-title">
-                Learned Controls &amp; Game Knowledge
-              </h2>
-            </div>
-
-            {run?.knowledge ? (
-              <div className="ff-kv-list">
-                <div>
-                  <strong>Learned controls</strong>
-                  {run.knowledge.controls.length > 0 ? (
-                    <ul className="ff-tag-list" data-testid="learned-controls-list">
-                      {run.knowledge.controls.map((control, idx) => (
-                        <li key={idx} className="ff-tag">
-                          {control}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="ff-subtitle">No responsive controls confirmed during discovery.</p>
-                  )}
-                </div>
-
-                {run.knowledge.objectives.length > 0 && (
-                  <div>
-                    <strong>Objectives</strong>
-                    <ul className="ff-tag-list">
-                      {run.knowledge.objectives.map((objective, idx) => (
-                        <li key={idx} className="ff-tag">
-                          {objective}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {run.knowledge.triedPaths.length > 0 && (
-                  <div>
-                    <strong>Tried discovery paths</strong>
-                    <ul className="ff-tag-list">
-                      {run.knowledge.triedPaths.map((pathItem, idx) => (
-                        <li key={idx} className="ff-tag">
-                          {pathItem}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {run.knowledge.limitations.length > 0 && (
-                  <div>
-                    <strong>Discovery limitations</strong>
-                    <ul className="ff-tag-list">
-                      {run.knowledge.limitations.map((limitation, idx) => (
-                        <li key={idx} className="ff-tag">
-                          {limitation}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <p className="ff-subtitle">
-                First Five runs two short discovery attempts in fresh browser contexts to learn
-                controls and objectives before planning the scored batch.
-              </p>
-            )}
-          </section>
+      <main className={`ff-focus ff-${screen}`} key={destination}>
+        {screen !== 'setup' && <div className="ff-context">
+          <span className="ff-status" role="status" data-testid="run-phase-badge">{phaseLabel}</span>
+          <span>{game}</span>
+        </div>}
+        <div className="ff-title-row">
+          <h1 ref={headingRef} tabIndex={-1} data-testid={isRunning && scenario?.isLive ? 'current-scenario-description' : undefined}>{title}</h1>
+          {isRunning && <button type="button" className="ff-stop" disabled={isStopping}
+            onClick={handleStop} data-testid="stop-button">{isStopping ? 'Stopping…' : 'Stop'}</button>}
         </div>
 
-        <div className="ff-column">
-          <section
-            className="ff-card ff-stage-card"
-            aria-labelledby={`${formIdPrefix}-viewport-heading`}
-            data-testid="latest-frame-panel"
-          >
-            <div className="ff-card-header">
-              <div>
-                <h2 id={`${formIdPrefix}-viewport-heading`} className="ff-card-title">
-                  Latest Game Frame
-                </h2>
-                <p className="ff-subtitle">
-                  {activeObservation
-                    ? `${activeObservation.width}×${activeObservation.height} captured at ${activeObservation.capturedAt}`
-                    : 'Visible game frames stream here during discovery, scored play, and follow-up.'}
-                </p>
-              </div>
-              {liveFrameSrc && (
-                <a
-                  href={liveFrameSrc}
-                  download={`${activeObservation?.frameId ?? 'latest-frame'}.jpg`}
-                  className="ff-btn ff-btn-secondary ff-btn-small"
-                  data-testid="download-latest-frame"
-                >
-                  Download Frame
-                </a>
-              )}
+        {screen === 'setup' && (
+          <form onSubmit={handleStartPlaytest} noValidate className="ff-stack">
+            <label htmlFor={`${formIdPrefix}-url`}>Game URL</label>
+            <div className="ff-entry">
+              <input ref={urlRef} id={`${formIdPrefix}-url`} name="gameUrl" type="url" placeholder="https://your-game.example"
+                required value={gameUrl} onChange={e => setGameUrl(e.target.value)} />
+              <button className="ff-primary" data-testid="playtest-button">Start playtest</button>
             </div>
-
-            <div className="ff-viewport-box">
-              {liveFrameSrc ? (
-                <img
-                  src={liveFrameSrc}
-                  alt="Latest captured game viewport frame"
-                  data-testid="latest-game-frame-img"
-                />
-              ) : (
-                <div className="ff-empty-stage">
-                  Click <strong>Playtest</strong> to launch a fresh game context and view captured
-                  frames in real time.
-                </div>
-              )}
-            </div>
-
-            {latestActionEvent && (
-              <div className="ff-metrics-grid" style={{ marginTop: 12 }}>
-                <div className="ff-metric">
-                  <span className="ff-metric-label">Latest input</span>
-                  <span className="ff-metric-value">
-                    {formatGameAction(latestActionEvent.action)}
-                  </span>
-                </div>
-                <div className="ff-metric">
-                  <span className="ff-metric-label">Obs → Input latency</span>
-                  <span className="ff-metric-value">
-                    {formatDurationMs(latestActionEvent.observationToInputMs)}
-                  </span>
-                </div>
-                <div className="ff-metric">
-                  <span className="ff-metric-label">Expected / Observed</span>
-                  <span className="ff-metric-value">
-                    {latestActionEvent.observedChange ?? latestActionEvent.expectedChange}
-                  </span>
-                </div>
-              </div>
-            )}
-          </section>
-        </div>
-      </div>
-
-      {(run?.report || activeReplay) && (
-        <section
-          className="ff-card"
-          aria-labelledby={`${formIdPrefix}-report-heading`}
-          data-testid="consolidated-report-section"
-        >
-          <div className="ff-card-header">
+            {formError && <p role="alert" className="ff-error" data-testid="form-error">{formError}</p>}
             <div>
-              <h2 id={`${formIdPrefix}-report-heading`} className="ff-card-title">
-                Consolidated Playtest Report
-              </h2>
-              {run?.report && (
-                <p className="ff-subtitle">
-                  Synthesized via Cloud ({run.report.inference.model ?? 'Gemini'}) in{' '}
-                  {formatDurationMs(run.report.inference.durationMs)} · Coverage:{' '}
-                  {run.report.coverage.discoveryAttempts} discovery,{' '}
-                  {run.report.coverage.scoredAttempts} scored,{' '}
-                  {run.report.coverage.followUpAttempts} follow-up
-                </p>
-              )}
-            </div>
-            {run?.report && (
-              <div className="ff-tag-list">
-                {Object.entries(run.report.coverage.stopReasons).map(([reason, count]) => (
-                  <span key={reason} className="ff-pill">
-                    {formatStopReason(reason as Parameters<typeof formatStopReason>[0])}: {count}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {run?.report && (
-            <p style={{ margin: '0 0 12px', fontSize: 14.5 }} data-testid="report-summary">
-              {run.report.summary}
-            </p>
-          )}
-
-          <div className="ff-report-grid">
-            <div className="ff-finding-list">
-              {run?.report && run.report.findings.length === 0 && (
-                <div className="ff-finding-card" data-testid="empty-findings">
-                  <span className="ff-pill ff-pill-success">0 confirmed defects</span>
-                  <div className="ff-finding-title">No reproducible defects found</div>
-                  <div className="ff-finding-desc">
-                    All scored scenarios completed without reproducible unexpected behavior.
-                    Ordinary game losses and unconfirmed observations are listed in the individual
-                    playtest records below rather than claimed as defects.
-                  </div>
+              <details ref={settingsRef}>
+                <summary>Test settings <span>{scoredAttemptsInput} {scoredAttemptsInput === '1' ? 'scenario' : 'scenarios'}</span></summary>
+                <div className="ff-stack">
+                  <label className="ff-field">Scenarios
+                    <input type="number" name="scoredAttempts" min={1} max={MAX_RUN_LIMITS.scoredAttempts} step={1}
+                      value={scoredAttemptsInput} onChange={e => setScoredAttemptsInput(e.target.value)} />
+                  </label>
+                  <label className="ff-field">Control hints (optional)
+                    <textarea name="instructions" rows={2} value={instructions} onChange={e => setInstructions(e.target.value)} />
+                  </label>
                 </div>
-              )}
-
-              {selectableFindings.map((entry) => {
-                const isSelected = selectedFindingKey === entry.key;
-                return (
-                  <div
-                    key={entry.key}
-                    className={`ff-finding-card${isSelected ? ' ff-finding-card-selected' : ''}`}
-                    data-testid={
-                      entry.category === 'finding'
-                        ? `finding-card-${entry.index}`
-                        : `lead-card-${entry.index}`
-                    }
-                  >
-                    <button
-                      type="button"
-                      className="ff-finding-trigger"
-                      aria-pressed={isSelected}
-                      onClick={() => handleSelectFinding(entry.key)}
-                      data-testid={
-                        entry.category === 'finding'
-                          ? `select-finding-${entry.index}`
-                          : `select-lead-${entry.index}`
-                      }
-                    >
-                      <span
-                        className={pillClass(entry.category === 'finding' ? 'danger' : 'warning')}
-                      >
-                        {entry.category === 'finding'
-                          ? `Finding #${entry.index}`
-                          : `One-off Lead #${entry.index}`}
-                      </span>
-                      <span className="ff-finding-title">{entry.finding.title}</span>
-                      <span className="ff-finding-desc">{entry.finding.description}</span>
-                    </button>
-
-                    <div className="ff-citation-row">
-                      {entry.citations.map((citation) => {
-                        const activeCitation = selectedEventId === citation.eventId;
-                        return (
-                          <button
-                            key={citation.eventId}
-                            type="button"
-                            className={`ff-btn ff-btn-small ${
-                              activeCitation ? 'ff-btn-primary' : 'ff-btn-secondary'
-                            }`}
-                            aria-pressed={activeCitation}
-                            disabled={!citation.replay}
-                            onClick={() => selectCitation(entry.key, citation.eventId)}
-                            data-testid={`citation-${citation.eventId}`}
-                          >
-                            Replay #{citation.index}
-                            {citation.replay
-                              ? ` (${formatVideoOffset(citation.replay.event.videoOffsetMs)})`
-                              : ' (unavailable)'}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-
-              {run?.report && run.report.limitations.length > 0 && (
-                <div className="ff-finding-card" data-testid="report-limitations">
-                  <div className="ff-finding-title">Tester Limitations</div>
-                  <ul className="ff-privacy-list">
-                    {run.report.limitations.map((limitation, idx) => (
-                      <li key={idx}>{limitation}</li>
-                    ))}
-                  </ul>
+              </details>
+              <details>
+                <summary>Frame sharing <span>{allowCloudFrames ? 'On' : 'Off'}</span></summary>
+                <div className="ff-stack">
+                  <label className="ff-checkbox"><input type="checkbox" checked={allowCloudFrames}
+                    onChange={e => setAllowCloudFrames(e.target.checked)} />Share selected game frames with Cloud Gemini</label>
+                  <p>{cloudPolicy.playFramesRule} {cloudPolicy.cloudInvestigationRule}</p>
                 </div>
-              )}
+              </details>
             </div>
+            <p className="ff-muted" aria-live="polite" data-testid="cloud-frame-disclosure">{cloudPolicy.headline}</p>
+          </form>
+        )}
 
-            <div className="ff-replay-panel" data-testid="evidence-replay-panel">
-              {activeReplay ? (
-                <>
-                  <div className="ff-card-header" style={{ marginBottom: 0 }}>
-                    <div>
-                      <h3 className="ff-card-title">
-                        Cited Evidence Replay ({activeReplay.attemptId})
-                      </h3>
-                      <p className="ff-subtitle" data-testid="replay-action-summary">
-                        {formatGameAction(activeReplay.event.action)} · Offset{' '}
-                        {formatVideoOffset(activeReplay.event.videoOffsetMs)} · SDK source:{' '}
-                        {activeReplay.event.inference.source} · Latency:{' '}
-                        {formatDurationMs(activeReplay.event.observationToInputMs)}
-                      </p>
-                    </div>
-                    <span
-                      className="ff-pill ff-pill-active"
-                      data-testid="replay-seek-badge"
-                      data-offset-ms={activeReplay.event.videoOffsetMs}
-                      data-seeked-ms={seekedOffsetMs ?? ''}
-                    >
-                      Seek @ {(activeReplay.event.videoOffsetMs / 1_000).toFixed(2)}s
-                    </span>
-                  </div>
-
-                  <div className="ff-video-wrap">
-                    {matchedReplayMedia ? (
-                      <video
-                        key={matchedReplayMedia.videoId}
-                        ref={videoRef}
-                        src={matchedReplayMedia.videoUrl}
-                        controls
-                        playsInline
-                        preload="metadata"
-                        onLoadedMetadata={handleVideoLoadedMetadata}
-                        data-testid="replay-video"
-                        data-video-id={activeReplay.video.id}
-                        data-target-offset-ms={activeReplay.event.videoOffsetMs}
-                      />
-                    ) : (
-                      <div className="ff-empty-stage">
-                        Recording URL requires the local evidence reader (`{activeReplay.video.id}`).
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="ff-frames-pair">
-                    <figure className="ff-frame-figure" data-testid="replay-before-frame">
-                      {matchedReplayMedia ? (
-                        <img
-                          src={matchedReplayMedia.beforeUrl}
-                          alt={`Frame before ${formatGameAction(activeReplay.event.action)}`}
-                          data-testid="replay-before-img"
-                        />
-                      ) : (
-                        <div className="ff-empty-stage">Before frame ({activeReplay.before.id})</div>
-                      )}
-                      <figcaption className="ff-frame-caption">
-                        <strong>Before Cited Action</strong>
-                        <span>Expected: {activeReplay.event.expectedChange}</span>
-                      </figcaption>
-                    </figure>
-
-                    <figure className="ff-frame-figure" data-testid="replay-after-frame">
-                      {matchedReplayMedia ? (
-                        <img
-                          src={matchedReplayMedia.afterUrl}
-                          alt={`Frame after ${formatGameAction(activeReplay.event.action)}`}
-                          data-testid="replay-after-img"
-                        />
-                      ) : (
-                        <div className="ff-empty-stage">After frame ({activeReplay.after.id})</div>
-                      )}
-                      <figcaption className="ff-frame-caption">
-                        <strong>After Cited Action</strong>
-                        <span>
-                          Observed:{' '}
-                          {activeReplay.event.observedChange ?? 'No observed change recorded.'}
-                        </span>
-                      </figcaption>
-                    </figure>
-                  </div>
-
-                  <div className="ff-button-row">
-                    {matchedReplayMedia && (
-                      <a
-                        href={matchedReplayMedia.videoUrl}
-                        download={`${activeReplay.video.id}.${
-                          activeReplay.video.mimeType === 'video/mp4' ? 'mp4' : 'webm'
-                        }`}
-                        className="ff-btn ff-btn-secondary ff-btn-small"
-                        data-testid="download-replay-video"
-                      >
-                        Download Recording
-                      </a>
-                    )}
-                    {matchedReplayMedia && (
-                      <a
-                        href={matchedReplayMedia.beforeUrl}
-                        download={`${activeReplay.before.id}.${
-                          activeReplay.before.mimeType === 'image/png' ? 'png' : 'jpg'
-                        }`}
-                        className="ff-btn ff-btn-secondary ff-btn-small"
-                        data-testid="download-before-frame"
-                      >
-                        Download Before Frame
-                      </a>
-                    )}
-                    {matchedReplayMedia && (
-                      <a
-                        href={matchedReplayMedia.afterUrl}
-                        download={`${activeReplay.after.id}.${
-                          activeReplay.after.mimeType === 'image/png' ? 'png' : 'jpg'
-                        }`}
-                        className="ff-btn ff-btn-secondary ff-btn-small"
-                        data-testid="download-after-frame"
-                      >
-                        Download After Frame
-                      </a>
-                    )}
-                  </div>
-                </>
-              ) : (
-                <div className="ff-empty-stage">
-                  Select a finding or cited action to seek its local attempt recording and inspect
-                  the paired before/after frames.
-                </div>
-              )}
-            </div>
-          </div>
-        </section>
-      )}
-
-      <section
-        className="ff-card"
-        aria-labelledby={`${formIdPrefix}-attempts-heading`}
-        data-testid="attempts-section"
-      >
-        <div className="ff-card-header">
-          <div>
-            <h2 id={`${formIdPrefix}-attempts-heading`} className="ff-card-title">
-              Individual Playtest Scenarios &amp; Observed Outcomes
-            </h2>
-            <p className="ff-subtitle">
-              Every discovery, scored, and follow-up test ran in a fresh browser context.
-            </p>
-          </div>
-
-          {attemptRows.length > 0 && (
-            <div className="ff-filter-tabs" role="group" aria-label="Filter attempts by kind">
-              {(['all', 'scored', 'follow-up', 'discovery'] as const).map((filterKey) => {
-                const count =
-                  filterKey === 'all'
-                    ? attemptRows.length
-                    : attemptRows.filter((r) => r.kind === filterKey).length;
-                return (
-                  <button
-                    key={filterKey}
-                    type="button"
-                    className={`ff-btn ff-btn-small ${
-                      attemptFilter === filterKey ? 'ff-btn-primary' : 'ff-btn-secondary'
-                    }`}
-                    aria-pressed={attemptFilter === filterKey}
-                    onClick={() => setAttemptFilter(filterKey)}
-                  >
-                    {filterKey === 'all'
-                      ? `All (${count})`
-                      : filterKey === 'scored'
-                        ? `Scored (${count})`
-                        : filterKey === 'follow-up'
-                          ? `Follow-up (${count})`
-                          : `Discovery (${count})`}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {filteredAttempts.length > 0 ? (
-          <div className="ff-attempts-list">
-            {filteredAttempts.map((row) => {
-              const videoDownloadUrl = row.videoEvidence
-                ? attemptVideoUrls[row.videoEvidence.id]
-                : undefined;
-              return (
-                <article
-                  key={row.attempt.id}
-                  className="ff-attempt-item"
-                  data-testid={`attempt-row-${row.attempt.id}`}
-                >
-                  <div className="ff-attempt-top">
-                    <div className="ff-button-row">
-                      <span className="ff-pill">{row.kindLabel}</span>
-                      <span className={pillClass(stopReasonTone(row.stopReason))}>
-                        {formatStopReason(row.stopReason)}
-                      </span>
-                      <span className="ff-pill">Decisions: {row.decisions}</span>
-                      {row.inferenceSource && (
-                        <span className="ff-pill">SDK source: {row.inferenceSource}</span>
-                      )}
-                    </div>
-
-                    <div className="ff-button-row">
-                      {row.replayEvents.map((replay, idx) => (
-                        <button
-                          key={replay.event.id}
-                          type="button"
-                          className="ff-btn ff-btn-secondary ff-btn-small"
-                          onClick={() => selectCitation(null, replay.event.id)}
-                          data-testid={`inspect-attempt-event-${replay.event.id}`}
-                        >
-                          Replay action #{idx + 1} (
-                          {(replay.event.videoOffsetMs / 1_000).toFixed(2)}s)
-                        </button>
-                      ))}
-                      {row.videoEvidence && videoDownloadUrl && (
-                        <a
-                          href={videoDownloadUrl}
-                          download={`${row.videoEvidence.id}.${
-                            row.videoEvidence.mimeType === 'video/mp4' ? 'mp4' : 'webm'
-                          }`}
-                          className="ff-btn ff-btn-secondary ff-btn-small"
-                          data-testid={`download-attempt-video-${row.attempt.id}`}
-                        >
-                          Download video
-                        </a>
-                      )}
-                    </div>
-                  </div>
-
-                  <p className="ff-attempt-desc">{row.description}</p>
-                  <p className="ff-subtitle">
-                    <strong>Target observable outcome:</strong> {row.observableOutcome}
-                  </p>
-                  <p className="ff-attempt-outcome">
-                    <strong>Observed outcome:</strong> {row.observedOutcome}
-                  </p>
-                </article>
-              );
-            })}
-          </div>
-        ) : (
-          <p className="ff-subtitle" data-testid="empty-attempts">
-            {run
-              ? 'No playtest attempts match the selected filter yet.'
-              : 'Completed and in-progress playtest descriptions and observed outcomes will appear here beneath the report.'}
+        {!isRunning && (actionError || run?.failure || retryState.canRetry) && (
+          <section className="ff-notice" role="alert" data-testid="failure-retry-banner">
+            <p>{actionError ?? run?.failure?.message ?? retryState.reason}</p>
+            {retryState.canRetry && <>
+              <p>{retryState.stepLabel}. Completed attempts are saved.</p>
+              <button className="ff-primary" type="button" onClick={handleRetryReport} data-testid="retry-report-button">Retry report</button>
+            </>}
+          </section>
+        )}
+        {screen === 'review' && run?.phase === 'stopped' && (
+          <p role="status" data-testid="stopped-banner">
+            {run.attempts.length ? 'Your recorded attempts are available below.' : 'The playtest stopped before an attempt was recorded.'}
           </p>
         )}
-      </section>
+        {screen === 'live' && (
+          <section className="ff-stack" aria-label="Live playtest" data-testid="progress-panel">
+            <p className="ff-accent" role="status">
+              {playing && scenario?.isLive
+                ? `${scenario.scenario.kind === 'scored' ? 'Scenario' : progress.phase.label} ${scenario.kindIndex} of ${scenario.kindTotal}`
+                : run?.phase === 'scored' ? `${progress.scoredCompleted} of ${progress.scoredTarget} scenarios completed`
+                : run?.phase === 'discovery' ? `${progress.discoveryCompleted} of ${progress.discoveryTarget} discovery attempts completed`
+                : null}
+            </p>
+            {deviceStatus?.state === 'downloading'
+              ? <><p role="status">{deviceView.label}</p><progress value={deviceView.progress ?? 0} max={1} aria-label="On-device model download progress" /></>
+              : <progress value={run ? progress.fraction : undefined} max={1} aria-label="Overall playtest progress" />}
+            {liveFrameSrc && <figure className="ff-stage" data-testid="latest-frame-panel">
+              <img src={liveFrameSrc} alt="Latest captured game frame" data-testid="latest-game-frame-img" />
+              {latestActionEvent && <figcaption>Latest action · {formatGameAction(latestActionEvent.action)}</figcaption>}
+            </figure>}
+          </section>
+        )}
+        {screen === 'review' && run && report && <Findings run={run} reader={evidence} />}
+        {inferenceSummary.fallbackNotice && screen !== 'setup' &&
+          <p className="ff-notice" role="status" data-testid="fallback-notice">{inferenceSummary.fallbackNotice}</p>}
+
+        {screen === 'review' && run && run.attempts.length > 0 && (
+          <details open={attemptsOpen} onToggle={e => setAttemptsOpen(e.currentTarget.open)}>
+            <summary>Recorded attempts <span>{run.attempts.length}</span></summary>
+            {attemptsOpen && <RecordedAttempts run={run} reader={evidence} />}
+          </details>
+        )}
+        {run && <details>
+          <summary>Run details</summary>
+          <div className="ff-stack ff-details">
+            {report && <>
+              <p data-testid="report-summary">{report.summary}</p>
+              <p>Report model · {report.inference.model ?? 'Cloud Gemini'} · {formatDurationMs(report.inference.durationMs)}</p>
+              {report.limitations.length > 0 && <div><h3>Tester limitations</h3><ul>{report.limitations.map((item, i) => <li key={i}>{item}</li>)}</ul></div>}
+              <p>{Object.entries(report.coverage.stopReasons).map(([reason, count]) =>
+                `${formatStopReason(reason as Parameters<typeof formatStopReason>[0])}: ${count}`).join(' · ')}</p>
+            </>}
+            <p data-testid="scored-progress-count">Scenarios {progress.scoredCompleted} / {progress.scoredTarget} · Discovery {progress.discoveryCompleted} / {progress.discoveryTarget} · Follow-up {progress.followUpStatus}</p>
+            <p data-testid="persisted-privacy-badge">Frame sharing {run.input.allowCloudFrames ? 'on' : 'off'}</p>
+            <div data-testid="inference-source-panel">
+              <p>Latest model source · <strong data-testid="actual-inference-source">{inferenceSummary.sourceLabel}</strong></p>
+              <p>Route · {inferenceSummary.routeLabel} · {inferenceSummary.sourceCounts.device} on device / {inferenceSummary.sourceCounts.cloud} cloud</p>
+              {inferenceSummary.latestTrace && <p>Model latency · {formatDurationMs(inferenceSummary.latestTrace.durationMs)}</p>}
+              {deviceStatus && <p>{deviceView.label}</p>}
+            </div>
+            {scenario && <div><h3>{scenario.isLive && isRunning ? 'Current scenario' : 'Last scenario'}</h3>
+              <p>{scenario.scenario.description} · {scenario.decisions} / {scenario.maxDecisions} decisions</p>
+              <p>Expected · {scenario.scenario.observableOutcome}</p>
+              {scenario.rationale && <p>{scenario.rationale}</p>}
+            </div>}
+            {knowledge && <div>
+              {([
+                ['Learned controls', knowledge.controls], ['Objectives', knowledge.objectives],
+                ['Tried paths', knowledge.triedPaths], ['Discovery limitations', knowledge.limitations],
+              ] as const).map(([label, items]) => items.length > 0 && <div key={label}>
+                <h3>{label}</h3><ul data-testid={label === 'Learned controls' ? 'learned-controls-list' : undefined}>
+                  {items.map((item, i) => <li key={i}>{item}</li>)}
+                </ul>
+              </div>)}
+            </div>}
+            {latestActionEvent && <p>Latest input · {formatGameAction(latestActionEvent.action)} · {formatDurationMs(latestActionEvent.observationToInputMs)}<br />
+              {latestActionEvent.observedChange ?? latestActionEvent.expectedChange}</p>}
+            <div className="ff-actions">
+              <button type="button" onClick={handleDownloadRunJson} data-testid="download-run-json">Download run JSON</button>
+              {liveFrameSrc && <a href={liveFrameSrc} download={activeObservation?.frameId ?? 'latest-frame'}
+                data-testid="download-latest-frame">Download latest frame</a>}
+            </div>
+          </div>
+        </details>}
+      </main>
     </div>
   );
 }

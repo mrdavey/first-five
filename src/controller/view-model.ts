@@ -338,22 +338,22 @@ export function describeCloudFramePolicy(allowCloudFrames: boolean): CloudFrameP
     return {
       allowCloudFrames: false,
       badge: 'Cloud frames OFF (local-only screenshots)',
-      headline: 'Zero game frames will be sent to Cloud Gemini.',
+      headline: 'Cloud Gemini receives text summaries. Game frames and videos stay on this device.',
       playFramesRule:
-        'Gameplay screenshots stay on-device via Firebase ONLY_ON_DEVICE. If local Gemini Nano is unavailable, screenshot play stops rather than uploading frames.',
+        'Screenshot-based play requires the on-device model.',
       cloudInvestigationRule:
-        'Cloud Gemini investigation, any text-only fallback, and final report synthesis receive compact text summaries only (0 frames).',
+        'Cloud investigation and reporting use text summaries only.',
       videoRule: 'Full attempt videos always stay local on disk.',
     };
   }
   return {
     allowCloudFrames: true,
     badge: 'Cloud frames ON (selected frames authorized)',
-    headline: 'Selected game frames may go to Cloud Gemini.',
+    headline: 'Cloud Gemini may receive text and game frames. Videos stay on this device.',
     playFramesRule:
-      'Gameplay decisions prefer on-device Gemini Nano (PREFER_ON_DEVICE), and live viewport screenshots may fall back to Cloud Gemini if local inference is unavailable.',
+      'If the on-device model is unavailable, cloud play may use live screenshots.',
     cloudInvestigationRule:
-      'Cloud Gemini investigation and final report synthesis may include up to 4 selected before/after action frames per call alongside text summaries.',
+      'Each cloud investigation or report call may include up to 4 selected before/after action frames.',
     videoRule: 'Full attempt videos still stay local on disk (never uploaded).',
   };
 }
@@ -571,16 +571,10 @@ export function deriveInferenceSummary(
       : `Cloud (${latestTrace.model ?? 'Gemini'})`
     : 'Awaiting first model call';
 
-  const routeLabel = latestTrace
-    ? latestTrace.route === 'device-preferred'
-      ? 'device-preferred'
-      : 'cloud-only'
-    : 'none';
-
   return {
     latestTrace,
     sourceLabel,
-    routeLabel,
+    routeLabel: latestTrace?.route ?? 'none',
     sourceCounts: counts,
     usedCloudFallback,
     localUnavailable,

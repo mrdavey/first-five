@@ -84,12 +84,16 @@ async function runPlaytest(page: Page, options: {
   instructions?: string;
   allowCloudFrames?: boolean;
 }): Promise<void> {
+  const next = page.getByRole('button', { name: 'New playtest' });
+  if (await next.isVisible()) await next.click();
   await page.getByLabel('Game URL').fill(options.gameUrl);
+  await page.locator('summary').filter({ hasText: 'Test settings' }).click();
   if (options.instructions) {
     await page.locator('textarea[name="instructions"]').fill(options.instructions);
   }
-  await page.getByLabel('Scored playtest scenarios').fill(String(options.scored));
+  await page.getByLabel('Scenarios', { exact: true }).fill(String(options.scored));
   if (options.allowCloudFrames) {
+    await page.locator('summary').filter({ hasText: 'Frame sharing' }).click();
     await page.getByLabel('Share selected game frames with Cloud Gemini').check();
   }
   await page.getByTestId('playtest-button').click();
@@ -222,7 +226,7 @@ test('broken fixture: two discovery attempts, 20 scored attempts, one follow-up 
     const firstFinding = session.page.getByTestId('select-finding-1');
     await firstFinding.waitFor({ state: 'visible' });
     await firstFinding.click();
-    assert.equal(await firstFinding.getAttribute('aria-pressed'), 'true');
+    assert.equal(await firstFinding.getAttribute('aria-expanded'), 'true');
     const offset = await assertCitedReplayFrame(session.page);
     const citedEventId = run.report!.findings[0]!.eventIds[0]!;
     const citedEvent = run.attempts.flatMap((attempt) => attempt.events)
@@ -292,6 +296,7 @@ test('reopened run retries only the report and cites the saved follow-up evidenc
       'the report cites evidence from the saved follow-up attempt');
     assert.ok(retried.attempts.some((attempt) => attempt.decisions > attempt.events.length + 1),
       'a rejected model decision was retried by the player');
+    await session.page.getByTestId('select-finding-1').click();
     await assertCitedReplayFrame(session.page);
   } finally {
     await session.close();
