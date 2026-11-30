@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="icon" href="data:," />
+  <title>Firebase hybrid probe</title>
+  <style>
+    :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body { margin: 0; background: #0b1120; color: #e2e8f0; }
+    main { max-width: 760px; margin: 32px auto; padding: 0 20px; }
+    h1 { font-size: 20px; margin: 0 0 8px; }
+    p.hint { color: #94a3b8; font-size: 13px; margin: 0 0 20px; }
+    button { padding: 10px 18px; font-size: 15px; font-weight: 600; border: 0; border-radius: 8px;
+             background: #3b82f6; color: #fff; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+    .bar { display: flex; align-items: center; gap: 12px; margin: 16px 0; }
+    #status { font-variant-numeric: tabular-nums; }
+    progress { width: 220px; height: 12px; }
+    canvas { display: block; border: 1px solid #334155; border-radius: 6px; image-rendering: pixelated; }
+    pre { font-size: 12px; color: #94a3b8; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Firebase hybrid probe</h1>
+    <p class="hint">Click Start as a real user gesture: on-device init, ten framed arrow inputs, then a cloud-only report.</p>
+    <button id="start" type="button">Start probe</button>
+    <div class="bar">
+      <span id="status" role="status">idle</span>
+      <progress id="progress" max="1" value="0"></progress>
+    </div>
+    <canvas id="game" width="320" height="320" aria-label="Probe game grid"></canvas>
+    <pre id="log"></pre>
+  </main>
+  <script type="module" src="./probe.ts"></script>
+</body>
+</html>

@@ -1,0 +1,175 @@
+import { RUN_SCHEMA_VERSION } from './records.ts';
+import type {
+  AttemptRecord, DiscoveryKnowledge, FollowUpRequest, RunPhase, RunRecord, Scenario,
+} from './records.ts';
+import { getReportCoverage } from './validation.ts';
+
+const at = (second: number) => new Date(Date.UTC(2026, 10, 29, 10, 0, second)).toISOString();
+const cloud = { source: 'cloud', route: 'cloud-only', durationMs: 850 } as const;
+
+const discovery: Scenario[] = [
+  {
+    id: 'scenario_controls', kind: 'discovery', description: 'Find the movement controls.',
+    observableOutcome: 'The player tile moves.',
+  },
+  {
+    id: 'scenario_help_discovery', kind: 'discovery', description: 'Open Help to find the objective.',
+    observableOutcome: 'Help shows the target tile.',
+  },
+];
+const scored: Scenario[] = [
+  {
+    id: 'scenario_move', kind: 'scored', description: 'Move one tile right.',
+    observableOutcome: 'The player tile appears one column to the right.',
+  },
+  {
+    id: 'scenario_help', kind: 'scored', description: 'Open Help and click Close.',
+    observableOutcome: 'The Help overlay disappears and the board is visible.',
+  },
+];
+const followUp: FollowUpRequest = {
+  scenario: {
+    id: 'scenario_help_repeat', kind: 'follow-up', description: 'Repeat the Close click from a fresh board.',
+    observableOutcome: 'The Help overlay disappears after one click.',
+  },
+  attemptId: 'attempt_help_repeat',
+  rationale: 'The first Close click left Help open.',
+  inference: cloud,
+};
+
+const knowledge: DiscoveryKnowledge = {
+  controls: ['Arrow keys move the player tile.', 'Help opens with a click.'],
+  objectives: ['Move to the outlined target tile.'],
+  triedPaths: ['Moved right from spawn.', 'Opened Help from the starting board.'],
+  limitations: [],
+};
+
+const discoveryAttempts: AttemptRecord[] = [
+  {
+    id: 'attempt_controls', scenarioId: 'scenario_controls', startedAt: at(1),
+    observations: [], events: [], evidence: [], decisions: 2,
+    outcome: { stopReason: 'completed', observedOutcome: 'Arrow Right moved the tile.', endedAt: at(3) },
+  },
+  {
+    id: 'attempt_help_discovery', scenarioId: 'scenario_help_discovery', startedAt: at(4),
+    observations: [], events: [], evidence: [], decisions: 2,
+    outcome: { stopReason: 'completed', observedOutcome: 'Help described the target tile.', endedAt: at(6) },
+  },
+];
+
+function helpAttempt(repeated: boolean): AttemptRecord {
+  const suffix = repeated ? 'help_repeat' : 'help';
+  const attemptId = `attempt_${suffix}` as const;
+  const second = repeated ? 19 : 13;
+  const startedAt = at(second);
+  const endedAt = at(second + 2);
+  return {
+    id: attemptId,
+    scenarioId: `scenario_${suffix}`,
+    startedAt,
+    observations: [
+      { id: `observation_${suffix}_before`, frameId: `evidence_${suffix}_before`, capturedAt: startedAt, width: 960, height: 540 },
+      { id: `observation_${suffix}_after`, frameId: `evidence_${suffix}_after`, capturedAt: endedAt, width: 960, height: 540 },
+    ],
+    evidence: [
+      { id: `evidence_${suffix}_before`, attemptId, kind: 'frame', mimeType: 'image/jpeg' },
+      { id: `evidence_${suffix}_after`, attemptId, kind: 'frame', mimeType: 'image/jpeg' },
+      { id: `evidence_${suffix}_video`, attemptId, kind: 'video', mimeType: 'video/webm' },
+    ],
+    events: [{
+      id: `event_${suffix}_close`, actionId: `action_${suffix}_close`, startedAt: at(second + 1),
+      action: { type: 'click', x: 0.85, y: 0.2 },
+      beforeObservationId: `observation_${suffix}_before`,
+      afterObservationId: `observation_${suffix}_after`,
+      videoOffsetMs: 1_000, observationToInputMs: 1_000, result: 'applied',
+      expectedChange: 'The Help overlay closes.', observedChange: 'The Help overlay stays open.',
+      inference: { route: 'device-preferred', source: 'device', durationMs: 950 },
+    }],
+    decisions: 2,
+    lastInference: { route: 'device-preferred', source: 'device', durationMs: 800 },
+    outcome: { stopReason: 'completed', observedOutcome: 'Help stayed open after the Close click.', endedAt },
+  };
+}
+
+const moveAttempt: AttemptRecord = {
+  id: 'attempt_move', scenarioId: 'scenario_move', startedAt: at(9),
+  observations: [], events: [], evidence: [], decisions: 2,
+  outcome: {
+    stopReason: 'loss', observedOutcome: 'The tile moved right into a hazard and the loss screen appeared.',
+    endedAt: at(11),
+  },
+};
+
+const setup: RunRecord = {
+  schemaVersion: RUN_SCHEMA_VERSION, id: 'run_example', revision: 0, phase: 'setup',
+  createdAt: at(0), updatedAt: at(0),
+  input: { gameUrl: 'http://localhost:4173/game.html', instructions: 'Use the arrow keys.', allowCloudFrames: true },
+  limits: { scoredAttempts: 2, maxDecisionsPerAttempt: 20, maxAttemptMs: 120_000 },
+  scenarios: [], attempts: [], followUp: { status: 'pending' },
+};
+const discovered: RunRecord = {
+  ...setup, revision: 4, phase: 'planning', updatedAt: at(7),
+  scenarios: discovery, attempts: discoveryAttempts, knowledge,
+};
+const investigated: RunRecord = {
+  ...discovered, revision: 8, phase: 'investigating', updatedAt: at(16),
+  scenarios: [...discovery, ...scored], attempts: [...discoveryAttempts, moveAttempt, helpAttempt(false)],
+};
+const followingUp: RunRecord = {
+  ...investigated, revision: 9, phase: 'follow-up', updatedAt: at(18),
+  scenarios: [...investigated.scenarios, followUp.scenario],
+  followUp: { status: 'requested', request: followUp },
+};
+const reporting: RunRecord = {
+  ...followingUp, revision: 11, phase: 'reporting', updatedAt: at(22),
+  attempts: [...followingUp.attempts, helpAttempt(true)],
+  followUp: { status: 'completed', request: followUp },
+};
+
+/** Illustrative saved snapshots. The two-scenario batch keeps the sample readable. */
+export const RUN_EXAMPLES: Record<RunPhase, RunRecord> = {
+  setup,
+  discovery: {
+    ...setup, revision: 1, phase: 'discovery', updatedAt: at(3),
+    scenarios: discovery, attempts: discoveryAttempts.slice(0, 1),
+  },
+  planning: discovered,
+  scored: {
+    ...investigated, revision: 6, phase: 'scored', updatedAt: at(12),
+    attempts: [...discoveryAttempts, moveAttempt],
+  },
+  investigating: investigated,
+  'follow-up': followingUp,
+  reporting,
+  completed: {
+    ...reporting, revision: 12, phase: 'completed', updatedAt: at(24),
+    report: {
+      summary: 'The player moved and opened Help. The Close click left Help open twice.',
+      coverage: getReportCoverage(reporting),
+      findings: [{
+        title: 'Help stays open after Close',
+        description: 'Two fresh attempts show the Close click leaving Help open.',
+        eventIds: ['event_help_close', 'event_help_repeat_close'],
+      }],
+      leads: [],
+      limitations: ['Only keyboard movement and the Help overlay were exercised.'],
+      inference: cloud,
+      completedAt: at(24),
+    },
+  },
+  stopped: {
+    ...discovered, revision: 5, phase: 'stopped', updatedAt: at(10),
+    scenarios: [...discovery, ...scored],
+    attempts: [
+      ...discoveryAttempts,
+      {
+        ...moveAttempt,
+        outcome: { stopReason: 'cancelled', observedOutcome: 'Stopped after the first input.', endedAt: at(10) },
+      },
+    ],
+  },
+  failed: {
+    ...reporting, revision: 12, phase: 'failed', updatedAt: at(24),
+    failure: { stage: 'report', message: 'Cloud request timed out.', retryable: true },
+  },
+};

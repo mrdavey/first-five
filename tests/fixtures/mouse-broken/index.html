@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Star Hunt</title>
+<style>
+  :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0f172a; color: #e2e8f0; }
+  .panel { position: relative; width: min(92vw, 420px); background: #111c33; border: 1px solid #334155; border-radius: 16px; padding: 20px 22px; box-shadow: 0 12px 40px rgba(0,0,0,.35); }
+  h1 { margin: 0 0 4px; font-size: 22px; letter-spacing: .04em; }
+  .meta { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; margin: 10px 0 14px; }
+  .meta b { color: #f8fafc; font-variant-numeric: tabular-nums; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
+  .tile { aspect-ratio: 1; display: grid; place-items: center; border-radius: 10px; background: #1e293b; border: 1px solid #334155; font-size: 26px; color: #cbd5e1; cursor: pointer; }
+  .tile:hover { background: #334155; }
+  .tile.shown { background: #0f172a; border-color: #475569; color: #64748b; cursor: default; }
+  .tile.star { background: #78350f; border-color: #fbbf24; color: #fde68a; }
+  .status { min-height: 20px; font-size: 14px; color: #fbbf24; margin-bottom: 10px; }
+  .row { display: flex; gap: 8px; }
+  button { font: inherit; font-size: 14px; padding: 8px 14px; border-radius: 8px; border: 1px solid #475569; background: #1e293b; color: #e2e8f0; cursor: pointer; }
+  button:hover { background: #334155; }
+  .banner { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: #1e293b; border: 1px solid #475569; font-weight: 600; }
+  .banner.win { border-color: #22c55e; color: #86efac; }
+  .banner.lose { border-color: #ef4444; color: #fca5a5; }
+  .overlay { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(2,6,23,.86); border-radius: 16px; }
+  .dialog { position: relative; width: min(88%, 330px); background: #1e293b; border: 1px solid #475569; border-radius: 12px; padding: 22px 20px; }
+  .dialog h2 { margin: 0 0 10px; font-size: 18px; }
+  .dialog p { margin: 0; font-size: 14px; line-height: 1.5; color: #cbd5e1; }
+  .close { position: absolute; top: 8px; right: 8px; width: 34px; height: 34px; padding: 0; font-size: 20px; line-height: 1; border-radius: 8px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<main class="panel">
+  <h1>Star Hunt</h1>
+  <div class="meta">
+    <span>Session: <b id="session">------</b></span>
+    <span>Round: <b id="round">1</b></span>
+    <span>Turns left: <b id="moves">8</b></span>
+  </div>
+  <div class="grid" id="grid" aria-label="tiles"></div>
+  <div class="status" id="status" aria-live="polite"></div>
+  <div class="row"><button id="help" type="button">Help</button><button id="reset" type="button">Reset</button></div>
+  <div class="banner hidden" id="banner" aria-live="polite"></div>
+  <div class="overlay" id="overlay">
+    <div class="dialog" role="dialog" aria-label="How to play">
+      <h2>How to play</h2>
+      <p>Click tiles to reveal them. Find the star before your turns run out.</p>
+      <button id="close" class="close" type="button" aria-label="Close help">&times;</button>
+    </div>
+  </div>
+</main>
+<script>
+(function () {
+  'use strict';
+  var HELP_CLOSE_WORKS = false; // only difference between the two fixture versions
+  var params = new URLSearchParams(location.search);
+  var seed = params.has('seed') ? (parseInt(params.get('seed'), 10) >>> 0) : Math.floor(Math.random() * 1000000);
+  var N = 9, START_MOVES = 8;
+  var session = ('000000' + (seed >>> 0).toString(16)).slice(-6);
+  var round = 1, star, turns, ended, revealed;
+
+  function starIndexFor(s) { return s % N; }
+  function render() {
+    var grid = document.getElementById('grid'), html = '', i, shown, cls, txt;
+    for (i = 0; i < N; i++) {
+      shown = !!revealed[i] || ended;
+      cls = 'tile' + (shown ? ' shown' : '') + (shown && i === star ? ' star' : '');
+      txt = shown ? (i === star ? '★' : '·') : '?';
+      html += '<button class="' + cls + '" data-tile="' + i + '" type="button"' + (shown ? ' disabled' : '') + '>' + txt + '</button>';
+    }
+    grid.innerHTML = html;
+    document.getElementById('moves').textContent = String(turns);
+  }
+  function end(kind) {
+    ended = true;
+    var b = document.getElementById('banner');
+    b.className = 'banner ' + kind;
+    b.textContent = kind === 'win' ? 'You found the star!' : 'Game over — no turns left';
+    render();
+  }
+  function resetBoard(newRound) {
+    if (newRound) round += 1;
+    star = starIndexFor(seed + (round - 1) * 3);
+    turns = START_MOVES; ended = false; revealed = {};
+    document.getElementById('status').textContent = '';
+    document.getElementById('round').textContent = String(round);
+    var b = document.getElementById('banner');
+    b.className = 'banner hidden'; b.textContent = '';
+    render();
+  }
+  document.getElementById('grid').addEventListener('click', function (e) {
+    var t = e.target.closest('[data-tile]'), i;
+    if (!t || ended) return;
+    i = parseInt(t.getAttribute('data-tile'), 10);
+    if (revealed[i]) return;
+    revealed[i] = true; turns -= 1;
+    if (i === star) { render(); end('win'); return; }
+    if (turns <= 0) { render(); end('lose'); return; }
+    document.getElementById('status').textContent = 'Not here.';
+    render();
+  });
+  var overlay = document.getElementById('overlay');
+  document.getElementById('close').addEventListener('click', function () { if (HELP_CLOSE_WORKS) overlay.classList.add('hidden'); });
+  document.getElementById('help').addEventListener('click', function () { overlay.classList.remove('hidden'); });
+  document.getElementById('reset').addEventListener('click', function () { resetBoard(true); });
+  document.getElementById('session').textContent = session;
+  resetBoard(false);
+})();
+</script>
+</body>
+</html>

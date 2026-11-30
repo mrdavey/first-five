@@ -1,0 +1,36 @@
+{
+  "name": "first-five",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.7.0"
+  },
+  "scripts": {
+    "start": "node bin/first-five.ts",
+    "lint": "node scripts/lint.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test",
+    "build": "vite build",
+    "verify": "npm run typecheck && npm run lint && npm test && npm run build && node tests/fixtures/self-check.mjs && node --test tests/runner/chrome.integration.ts tests/controller/browser.integration.ts"
+  },
+  "dependencies": {
+    "firebase": "12.19.0",
+    "playwright": "1.64.1",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.6",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.1.2",
+    "typescript": "5.9.3",
+    "vite": "8.0.14"
+  },
+  "overrides": {
+    "@firebase/app": "0.16.2",
+    "@firebase/app-compat": "0.5.18"
+  }
+}

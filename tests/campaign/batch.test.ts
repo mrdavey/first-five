@@ -1,0 +1,238 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createCampaign } from '../../src/campaign/index.ts';
+import { createId, getReportCoverage, getReportNextStep, resolveReplayEvidence } from '../../src/contracts/index.ts';
+import type {
+  AttemptId, BrowserRunner, DiscoveryKnowledge, InferenceAdapter, InferenceRequest, ObservationId,
+  OpenAttempt, RunRecord, RunStore, ScenarioDraft,
+} from '../../src/contracts/index.ts';
+
+type PlanRequest = Extract<InferenceRequest, { purpose: 'plan' }>;
+
+function knowledgeAfter(attempts: number): DiscoveryKnowledge {
+  return {
+    controls: ['ArrowRight advances the board.', ...(attempts > 1 ? ['Click a numbered tile to select it.'] : [])],
+    objectives: ['Select the requested tile.'],
+    triedPaths: attempts > 1 ? ['Advance from the opening board.', 'Select a tile.'] : ['Advance from the opening board.'],
+    limitations: [],
+  };
+}
+
+function tileScenario(number: number): ScenarioDraft {
+  return {
+    description: `Select tile ${number} on the opening board.`,
+    observableOutcome: `Tile ${number} is highlighted.`,
+  };
+}
+
+function fixture(revisePlan?: (request: PlanRequest, drafts: ScenarioDraft[], call: number) => unknown) {
+  let saved: RunRecord | undefined;
+  let active: {
+    id: AttemptId;
+    beforeObservationId?: ObservationId;
+    selected?: number | 'advanced';
+  } | undefined;
+  let draftsGenerated = 0;
+  const calls = {
+    prepare: 0,
+    open: [] as OpenAttempt[],
+    close: [] as AttemptId[],
+    discovery: [] as Array<Extract<InferenceRequest, { purpose: 'discovery' }>>,
+    play: [] as Array<Extract<InferenceRequest, { purpose: 'play' }>>,
+    plan: [] as PlanRequest[],
+    checkpointsOnOpen: [] as Array<{ planned: number; terminal: number }>,
+    knowledgeOnPlan: [] as Array<DiscoveryKnowledge | undefined>,
+  };
+  const captureState = () => Buffer.from(String(active?.selected ?? 'opening board')).toString('base64');
+
+  const store: RunStore = {
+    async listRuns() { return saved ? [structuredClone(saved)] : []; },
+    async loadRun(runId) { return saved?.id === runId ? structuredClone(saved) : null; },
+    async saveRun(run, previousRevision) {
+      assert.equal(previousRevision, saved?.revision ?? null);
+      assert.equal(run.revision, (previousRevision ?? -1) + 1);
+      saved = structuredClone(run);
+    },
+  };
+  const runner: BrowserRunner = {
+    async openAttempt(input) {
+      assert.equal(active, undefined);
+      assert.equal(input.runId, saved?.id);
+      calls.open.push(input);
+      const planned = saved?.scenarios.filter(({ kind }) => kind === 'scored').length ?? 0;
+      const terminal = saved?.attempts.filter(({ outcome }) => outcome).length ?? 0;
+      calls.checkpointsOnOpen.push({ planned, terminal });
+      active = { id: input.attemptId };
+    },
+    async capture(attemptId) {
+      assert.ok(active?.id === attemptId);
+      const id = createId('observation');
+      const frameId = createId('evidence');
+      active.beforeObservationId = id;
+      return {
+        observation: { id, frameId, capturedAt: new Date().toISOString(), width: 1_000, height: 600 },
+        evidence: { id: frameId, attemptId, kind: 'frame', mimeType: 'image/png' },
+        image: { mimeType: 'image/png', base64: captureState() },
+      };
+    },
+    async execute({ attemptId, actionId, beforeObservationId, action }) {
+      assert.ok(active?.id === attemptId);
+      assert.equal(beforeObservationId, active.beforeObservationId);
+      if (action.type === 'click') active.selected = Math.round(action.x * 1_000);
+      else {
+        assert.deepEqual(action, { type: 'key', key: 'ArrowRight' });
+        active.selected = 'advanced';
+      }
+      return {
+        actionId, startedAt: new Date().toISOString(), videoOffsetMs: 50,
+        observationToInputMs: 13, result: 'applied',
+      };
+    },
+    async closeAttempt(attemptId) {
+      if (active?.id !== attemptId) return null;
+      calls.close.push(attemptId);
+      active = undefined;
+      return { id: createId('evidence'), attemptId, kind: 'video', mimeType: 'video/webm' };
+    },
+  };
+  const inference: InferenceAdapter = {
+    async prepareDevice(onStatus) {
+      calls.prepare++;
+      onStatus({ state: 'ready' });
+      return { state: 'ready' };
+    },
+    async generate(request) {
+      assert.equal(request.route, 'device-preferred');
+      const trace = { route: request.route, source: 'device', durationMs: 7 } as const;
+      if (request.purpose === 'discovery') {
+        calls.discovery.push(request);
+        return { trace, output: knowledgeAfter(request.input.attempts.length) };
+      }
+      if (request.purpose === 'plan') {
+        calls.plan.push(request);
+        calls.knowledgeOnPlan.push(saved?.knowledge);
+        const drafts = Array.from({ length: request.input.count }, (_, index) => tileScenario(draftsGenerated + index + 1));
+        draftsGenerated += drafts.length;
+        return { trace, output: revisePlan ? revisePlan(request, drafts, calls.plan.length) : drafts };
+      }
+      assert.equal(request.purpose, 'play');
+      calls.play.push(request);
+      assert.equal(request.input.image.base64, captureState());
+      if (request.input.history.length) {
+        assert.equal(active?.selected === undefined, false);
+        const detail = typeof active?.selected === 'number'
+          ? `Tile ${active.selected} is highlighted.` : 'The board advanced.';
+        return { trace, output: { type: 'finish', outcome: 'completed', detail, previousObservedChange: detail } };
+      }
+      assert.equal(active?.selected, undefined);
+      const tile = request.input.scenario.description.match(/^Select tile (\d+) on the opening board\.$/)?.[1];
+      if (!tile && request.input.knowledge?.triedPaths.length !== 1) {
+        return { trace, output: { type: 'act', action: { type: 'key', key: 'ArrowRight' }, expectedChange: 'The board advances.' } };
+      }
+      const number = tile ? Number(tile) : 1;
+      return {
+        trace, output: {
+          type: 'act', action: { type: 'click', x: number / 1_000, y: 0.5 },
+          expectedChange: tileScenario(number).observableOutcome,
+        },
+      };
+    },
+  };
+
+  return { campaign: createCampaign({ runner, inference, store }), calls, store };
+}
+
+test('discovers the game twice, saves learned controls, then plays and checkpoints the default 20 scenarios', async () => {
+  const { campaign, calls, store } = fixture();
+  const durable: RunRecord[] = [];
+  const pending = campaign.start({ gameUrl: ' http://localhost:4173 ', instructions: ' Try the arrow keys. ' }, {
+    signal: new AbortController().signal,
+    onCheckpoint: (run) => durable.push(structuredClone(run)),
+  });
+  assert.equal(calls.prepare, 1);
+  const run = await pending;
+
+  assert.equal(run.phase, 'investigating');
+  assert.equal(run.input.gameUrl, 'http://localhost:4173/');
+  assert.equal(getReportNextStep(run), 'request-follow-up');
+  assert.deepEqual(calls.discovery.map(({ input }) => input.attempts.length), [1, 2]);
+  assert.deepEqual(calls.discovery.map(({ input }) => input.instructions), ['Try the arrow keys.', 'Try the arrow keys.']);
+  assert.ok(calls.discovery[1]?.input.attempts[0]?.events.some(({ observedChange }) => observedChange === 'The board advanced.'));
+  assert.ok(calls.discovery[1]?.input.attempts[1]?.events.some(({ observedChange }) => observedChange === 'Tile 1 is highlighted.'));
+  const secondDiscoveryPlay = calls.play.find(({ input }) => input.knowledge?.triedPaths.length === 1);
+  assert.deepEqual(secondDiscoveryPlay?.input.knowledge, knowledgeAfter(1));
+  assert.equal(secondDiscoveryPlay?.input.instructions, 'Try the arrow keys.');
+  assert.deepEqual(run.knowledge, knowledgeAfter(2));
+  assert.ok(calls.knowledgeOnPlan.length > 0);
+  for (const knowledge of calls.knowledgeOnPlan) assert.deepEqual(knowledge, knowledgeAfter(2));
+  assert.equal(calls.plan.reduce((sum, { input }) => sum + input.count, 0), 20);
+
+  const scored = run.scenarios.filter(({ kind }) => kind === 'scored');
+  assert.deepEqual(scored.map(({ description, observableOutcome }) => ({ description, observableOutcome })),
+    Array.from({ length: 20 }, (_, index) => tileScenario(index + 1)));
+  assert.deepEqual(getReportCoverage(run), {
+    discoveryAttempts: 2, scoredAttempts: 20, followUpAttempts: 0, stopReasons: { completed: 22 },
+  });
+  assert.equal(new Set(calls.open.map(({ attemptId }) => attemptId)).size, 22);
+  assert.deepEqual(calls.open.map(({ attemptId }) => attemptId), calls.close);
+  assert.deepEqual(calls.checkpointsOnOpen.slice(2),
+    Array.from({ length: 20 }, (_, index) => ({ planned: 20, terminal: index + 2 })));
+  assert.deepEqual(durable.at(-1), await store.loadRun(run.id));
+  for (const [index, attempt] of run.attempts.slice(2).entries()) {
+    assert.equal(attempt.scenarioId, scored[index]?.id);
+    const event = attempt.events[0];
+    assert.ok(event);
+    assert.equal(event.expectedChange, tileScenario(index + 1).observableOutcome);
+    assert.equal(event.observedChange, event.expectedChange);
+    assert.equal(event.inference.source, 'device');
+    assert.equal(event.observationToInputMs, 13);
+    assert.equal(attempt.outcome?.observedOutcome, event.observedChange);
+    const replay = resolveReplayEvidence(run, event.id);
+    assert.equal(replay?.attemptId, attempt.id);
+    assert.equal(replay?.event.videoOffsetMs, 50);
+  }
+});
+
+test('generates a configured 205-scenario batch in bounded groups before any scoring', async () => {
+  const { campaign, calls, store } = fixture();
+  const count = 205;
+  const run = await campaign.start({ gameUrl: 'https://game.example/', limits: { scoredAttempts: count } }, {
+    signal: new AbortController().signal,
+  });
+
+  assert.equal(run.phase, 'investigating');
+  assert.equal(run.limits.scoredAttempts, count);
+  assert.equal(getReportCoverage(run).scoredAttempts, count);
+  assert.equal(new Set(run.scenarios.filter(({ kind }) => kind === 'scored').map(({ description }) => description)).size, count);
+  assert.ok(calls.plan.length > 1);
+  assert.ok(calls.plan.every(({ input }) => input.count <= 10));
+  assert.ok(calls.plan.every(({ input }) => input.existing.length <= 40));
+  assert.equal(calls.plan[0]?.input.existing.length, 0);
+  assert.ok((calls.plan[1]?.input.existing.length ?? 0) > 0);
+  assert.equal(calls.plan.reduce((sum, { input }) => sum + input.count, 0), count);
+  assert.deepEqual(calls.checkpointsOnOpen[2], { planned: count, terminal: 2 });
+  assert.deepEqual(calls.checkpointsOnOpen.at(-1), { planned: count, terminal: count + 1 });
+  assert.equal(calls.open.length, count + 2);
+  assert.deepEqual(calls.open.map(({ attemptId }) => attemptId), calls.close);
+  assert.deepEqual(await store.loadRun(run.id), run);
+});
+
+test('rejects duplicates across planning groups and stops after a bounded invalid retry', async () => {
+  const { campaign, calls, store } = fixture((_request, drafts, call) => {
+    if (call <= 5) return drafts;
+    if (call === 6) return [{ ...tileScenario(1), description: '  select  TILE 1 on the opening board.  ' }];
+    return { description: 'A batch must be an array.' };
+  });
+  const run = await campaign.start({ gameUrl: 'https://game.example/', limits: { scoredAttempts: 51 } }, {
+    signal: new AbortController().signal,
+  });
+
+  assert.equal(run.phase, 'failed');
+  assert.equal(run.failure?.stage, 'campaign');
+  assert.equal(calls.plan.length, 7);
+  assert.ok(!calls.plan[5]?.input.existing.some(({ description }) => description === tileScenario(1).description));
+  assert.equal(calls.open.length, 2);
+  assert.deepEqual(run.knowledge, knowledgeAfter(2));
+  assert.equal(getReportCoverage(run).scoredAttempts, 0);
+  assert.deepEqual(await store.loadRun(run.id), run);
+});

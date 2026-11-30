@@ -1,0 +1,212 @@
+export const RUN_SCHEMA_VERSION = 1;
+export const DISCOVERY_ATTEMPT_COUNT = 2;
+export const MAX_FOLLOW_UP_ATTEMPTS = 1;
+
+export const DEFAULT_RUN_LIMITS = {
+  scoredAttempts: 20,
+  maxDecisionsPerAttempt: 20,
+  maxAttemptMs: 120_000,
+} as const;
+
+export const MAX_RUN_LIMITS = {
+  scoredAttempts: 1_000,
+  maxDecisionsPerAttempt: 100,
+  maxAttemptMs: 600_000,
+} as const;
+
+type IdKind = 'run' | 'scenario' | 'attempt' | 'action' | 'event' | 'observation' | 'evidence';
+export type RecordId<Kind extends IdKind> = `${Kind}_${string}`;
+export type RunId = RecordId<'run'>;
+export type ScenarioId = RecordId<'scenario'>;
+export type AttemptId = RecordId<'attempt'>;
+export type ActionId = RecordId<'action'>;
+export type EventId = RecordId<'event'>;
+export type ObservationId = RecordId<'observation'>;
+export type EvidenceId = RecordId<'evidence'>;
+
+export function createId<Kind extends IdKind>(kind: Kind): RecordId<Kind> {
+  return `${kind}_${crypto.randomUUID()}`;
+}
+
+export function isRecordId<Kind extends IdKind>(kind: Kind, value: unknown): value is RecordId<Kind> {
+  const prefix = `${kind}_`;
+  return typeof value === 'string' && value.startsWith(prefix) &&
+    /^[A-Za-z0-9_-]{1,96}$/.test(value.slice(prefix.length));
+}
+
+export interface RunLimits {
+  scoredAttempts: number;
+  maxDecisionsPerAttempt: number;
+  maxAttemptMs: number;
+}
+
+export interface RunInput {
+  gameUrl: string;
+  instructions?: string;
+  /** The user authorized cloud fallback and sharing selected frames for analysis. */
+  allowCloudFrames?: boolean;
+  limits?: Partial<RunLimits>;
+}
+
+export type AttemptKind = 'discovery' | 'scored' | 'follow-up';
+
+export interface ScenarioDraft {
+  description: string;
+  observableOutcome: string;
+}
+
+export interface Scenario extends ScenarioDraft {
+  id: ScenarioId;
+  kind: AttemptKind;
+}
+
+export interface DiscoveryKnowledge {
+  controls: string[];
+  objectives: string[];
+  triedPaths: string[];
+  limitations: string[];
+}
+
+export type GameAction =
+  | { type: 'key'; key: string; holdMs?: number }
+  | { type: 'click'; x: number; y: number; button?: 'left' | 'middle' | 'right' }
+  | { type: 'scroll'; x: number; y: number; deltaX: number; deltaY: number }
+  | { type: 'wait'; durationMs: number };
+
+export type PlayerDecision = (
+  | { type: 'act'; action: GameAction; expectedChange: string }
+  | { type: 'finish'; outcome: 'completed' | 'loss' | 'blocked'; detail: string }
+) & { previousObservedChange?: string };
+
+export type InferenceRoute = 'device-preferred' | 'cloud-only';
+export type InferenceSource = 'device' | 'cloud';
+
+export interface InferenceTrace {
+  route: InferenceRoute;
+  source: InferenceSource;
+  durationMs: number;
+  model?: string;
+}
+
+export type ImageMimeType = 'image/jpeg' | 'image/png';
+export type EvidenceFile =
+  | { id: EvidenceId; attemptId: AttemptId; kind: 'frame'; mimeType: ImageMimeType }
+  | { id: EvidenceId; attemptId: AttemptId; kind: 'video'; mimeType: 'video/webm' | 'video/mp4' };
+
+export interface Observation {
+  id: ObservationId;
+  frameId: EvidenceId;
+  capturedAt: string;
+  width: number;
+  height: number;
+}
+
+export interface ActionExecution {
+  actionId: ActionId;
+  startedAt: string;
+  /** Milliseconds from the first playable frame of the actual attempt recording. */
+  videoOffsetMs: number;
+  observationToInputMs: number;
+  result: 'applied' | 'failed' | 'cancelled';
+  detail?: string;
+}
+
+export interface ActionEvent extends ActionExecution {
+  id: EventId;
+  action: GameAction;
+  beforeObservationId: ObservationId;
+  /** Capture can fail or be interrupted after an input has started. */
+  afterObservationId?: ObservationId;
+  expectedChange: string;
+  observedChange?: string;
+  inference: InferenceTrace;
+}
+
+export type AttemptStopReason =
+  | 'completed' | 'loss' | 'blocked' | 'decision-limit' | 'time-limit'
+  | 'cancelled' | 'model-error' | 'browser-error';
+
+export interface AttemptOutcome {
+  stopReason: AttemptStopReason;
+  observedOutcome: string;
+  endedAt: string;
+}
+
+export interface AttemptRecord {
+  id: AttemptId;
+  scenarioId: ScenarioId;
+  startedAt: string;
+  observations: Observation[];
+  events: ActionEvent[];
+  evidence: EvidenceFile[];
+  /** Includes finish decisions and model replies that fail validation. */
+  decisions: number;
+  lastInference?: InferenceTrace;
+  outcome?: AttemptOutcome;
+}
+
+export interface FollowUpRequest {
+  scenario: Scenario & { kind: 'follow-up' };
+  attemptId: AttemptId;
+  rationale: string;
+  inference: InferenceTrace & { source: 'cloud'; route: 'cloud-only' };
+}
+
+export type FollowUpCheckpoint =
+  | { status: 'pending' }
+  | { status: 'skipped'; reason: string }
+  | { status: 'requested'; request: FollowUpRequest }
+  | { status: 'completed'; request: FollowUpRequest };
+
+export interface ReportFinding {
+  title: string;
+  description: string;
+  eventIds: EventId[];
+}
+
+export interface ReportDraft {
+  summary: string;
+  findings: ReportFinding[];
+  leads: ReportFinding[];
+  limitations: string[];
+}
+
+export interface ReportCoverage {
+  discoveryAttempts: number;
+  scoredAttempts: number;
+  followUpAttempts: number;
+  stopReasons: Partial<Record<AttemptStopReason, number>>;
+}
+
+export interface RunReport extends ReportDraft {
+  coverage: ReportCoverage;
+  inference: InferenceTrace & { source: 'cloud'; route: 'cloud-only' };
+  completedAt: string;
+}
+
+export type RunPhase =
+  | 'setup' | 'discovery' | 'planning' | 'scored' | 'investigating'
+  | 'follow-up' | 'reporting' | 'completed' | 'stopped' | 'failed';
+
+export interface RunFailure {
+  stage: 'setup' | 'campaign' | 'investigation' | 'report';
+  message: string;
+  retryable: boolean;
+}
+
+export interface RunRecord {
+  schemaVersion: typeof RUN_SCHEMA_VERSION;
+  id: RunId;
+  revision: number;
+  phase: RunPhase;
+  createdAt: string;
+  updatedAt: string;
+  input: Omit<RunInput, 'limits' | 'allowCloudFrames'> & { allowCloudFrames: boolean };
+  limits: RunLimits;
+  knowledge?: DiscoveryKnowledge;
+  scenarios: Scenario[];
+  attempts: AttemptRecord[];
+  followUp: FollowUpCheckpoint;
+  report?: RunReport;
+  failure?: RunFailure;
+}

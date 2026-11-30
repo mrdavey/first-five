@@ -1,0 +1,257 @@
+import {
+  createId, DISCOVERY_ATTEMPT_COUNT, getReportNextStep, normalizeRunInput, parseModelOutput,
+  RUN_SCHEMA_VERSION, validateScenarioBatch,
+} from '../contracts/index.ts';
+import type {
+  AttemptId, AttemptRecord, AttemptSummary, BrowserRunner, DeviceStatus, DiscoveryKnowledge, InferenceAdapter,
+  InferenceRequest, RunInput, RunLimits, RunOptions, RunRecord, RunStore, Scenario, ScenarioDraft,
+} from '../contracts/index.ts';
+import { playAttempt, summarizeAttempt } from './attempt.ts';
+import { checkInferenceTrace, errorMessage, isModelDecodeError, untilAborted } from './model.ts';
+import { ensureDiscoveryStartupLimitation } from './startup.ts';
+
+const DISCOVERY_DECISIONS = 10;
+const DISCOVERY_MS = 60_000;
+const PLAN_GROUP_SIZE = 10;
+const PLAN_CONTEXT_SIZE = 40;
+const PLAN_CONTEXT_TEXT_LENGTH = 200;
+const MAX_PLAN_REPLIES = 2;
+
+const discoveryDrafts: ScenarioDraft[] = [
+  {
+    description: 'Wait if the game is loading, activate any visible start or skip control to enter gameplay, and try a basic game action.',
+    observableOutcome: 'Reach interactive gameplay or opening controls and observe a visible response to an input.',
+  },
+  {
+    description: 'Use the earlier discovery to enter gameplay and try another visible path or verify an uncertain control.',
+    observableOutcome: 'Observe a different response or confirm how a previously uncertain control works.',
+  },
+];
+
+export interface CampaignDependencies {
+  runner: BrowserRunner;
+  inference: InferenceAdapter;
+  store: RunStore;
+}
+
+export interface Campaign {
+  /** Begin device setup while the initiating browser gesture is active. */
+  prepareDevice(options: RunOptions): Promise<DeviceStatus>;
+  /** Run discovery and scoring, leaving a durable checkpoint for the investigator. */
+  start(input: RunInput, options: RunOptions): Promise<RunRecord>;
+  /** Play the investigator's saved scenario in the reserved attempt. */
+  playFollowUp(run: RunRecord, options: RunOptions): Promise<RunRecord>;
+}
+
+function createJournal(initial: RunRecord, store: RunStore, options: RunOptions) {
+  let current = initial;
+  async function persist(next: RunRecord, previousRevision: number | null) {
+    await store.saveRun(next, previousRevision);
+    current = next;
+    options.onCheckpoint?.(next);
+  }
+  return {
+    get run() { return current; },
+    initialize: () => persist(initial, null),
+    save(changes: Partial<RunRecord>) {
+      return persist({
+        ...current, ...changes, revision: current.revision + 1, updatedAt: new Date().toISOString(),
+      }, current.revision);
+    },
+  };
+}
+
+type Journal = ReturnType<typeof createJournal>;
+
+export function createCampaign({ runner, inference, store }: CampaignDependencies): Campaign {
+  let active = false;
+
+  async function prepareDevice(options: RunOptions): Promise<DeviceStatus> {
+    let lastStatus: DeviceStatus | undefined;
+    function publish(status: DeviceStatus) {
+      if (options.signal.aborted) return;
+      lastStatus = status;
+      options.onProgress?.({ device: status });
+    }
+    try {
+      const status = await untilAborted(options.signal, () => inference.prepareDevice(publish, options.signal));
+      if (status.state !== lastStatus?.state) publish(status);
+      return status;
+    } catch (error) {
+      const failed = { state: 'failed', message: errorMessage(error) } as const;
+      publish(failed);
+      return failed;
+    }
+  }
+
+  async function generate(request: InferenceRequest, options: RunOptions) {
+    const reply = await untilAborted(options.signal, () => inference.generate(request, options.signal));
+    checkInferenceTrace(request, reply);
+    options.onProgress?.({ inference: reply.trace });
+    return reply.output;
+  }
+
+  async function playScenario(
+    journal: Journal, scenario: Scenario, limits: RunLimits, options: RunOptions, id: AttemptId = createId('attempt'),
+  ): Promise<AttemptRecord> {
+    options.signal.throwIfAborted();
+    const started: AttemptRecord = {
+      id, scenarioId: scenario.id, startedAt: new Date().toISOString(),
+      observations: [], events: [], evidence: [], decisions: 0,
+    };
+    await journal.save({ attempts: [...journal.run.attempts, started] });
+    const result = await playAttempt(runner, inference, journal.run, scenario, started, limits, options);
+    await journal.save({ attempts: journal.run.attempts.map((item) => item.id === id ? result : item) });
+    return result;
+  }
+
+  async function plan(run: RunRecord, options: RunOptions): Promise<Scenario[]> {
+    const { input, knowledge, limits } = run;
+    if (!knowledge) throw new Error('Discovery knowledge must be saved before planning.');
+    const drafts: ScenarioDraft[] = [];
+    while (drafts.length < limits.scoredAttempts) {
+      const count = Math.min(PLAN_GROUP_SIZE, limits.scoredAttempts - drafts.length);
+      const existing = drafts.slice(-PLAN_CONTEXT_SIZE).map(({ description, observableOutcome }) => ({
+        description: description.slice(0, PLAN_CONTEXT_TEXT_LENGTH),
+        observableOutcome: observableOutcome.slice(0, PLAN_CONTEXT_TEXT_LENGTH),
+      }));
+      for (let replyNumber = 1; replyNumber <= MAX_PLAN_REPLIES; replyNumber++) {
+        try {
+          const reply = await generate({
+            purpose: 'plan',
+            route: 'device-preferred',
+            allowCloudFrames: input.allowCloudFrames,
+            input: { instructions: input.instructions, knowledge, count, existing },
+          }, options);
+          const group = validateScenarioBatch(reply, count);
+          validateScenarioBatch([...drafts, ...group], drafts.length + count);
+          drafts.push(...group);
+          break;
+        } catch (error) {
+          if (options.signal.aborted || replyNumber === MAX_PLAN_REPLIES) throw error;
+          if (!(error instanceof Error)) throw error;
+          const retryablePlanError =
+            isModelDecodeError(error) ||
+            error.name === 'ZodError' ||
+            /Expected \d+ scored scenarios|Scored scenario descriptions must be distinct/i.test(error.message);
+          if (!retryablePlanError) throw error;
+        }
+      }
+    }
+    return drafts.map((draft) => ({ ...draft, id: createId('scenario'), kind: 'scored' }));
+  }
+
+  return {
+    prepareDevice,
+    async start(input, options) {
+      if (active) throw new Error('A campaign is already active.');
+      const normalized = normalizeRunInput(input);
+      const time = new Date().toISOString();
+      const journal = createJournal({
+        ...normalized,
+        schemaVersion: RUN_SCHEMA_VERSION,
+        id: createId('run'),
+        revision: 0,
+        phase: 'setup',
+        createdAt: time,
+        updatedAt: time,
+        scenarios: [],
+        attempts: [],
+        followUp: { status: 'pending' },
+      }, store, options);
+      active = true;
+      try {
+        // Invoke preparation on the original click before checkpoint I/O yields to the browser.
+        const preparation = prepareDevice(options);
+        await journal.initialize();
+        try {
+          await preparation;
+          options.signal.throwIfAborted();
+          const discoveryLimits = {
+            ...journal.run.limits,
+            maxDecisionsPerAttempt: Math.min(journal.run.limits.maxDecisionsPerAttempt, DISCOVERY_DECISIONS),
+            maxAttemptMs: Math.min(journal.run.limits.maxAttemptMs, DISCOVERY_MS),
+          };
+          const discoveryScenarios: Scenario[] = discoveryDrafts.slice(0, DISCOVERY_ATTEMPT_COUNT).map(
+            (draft) => ({ ...draft, id: createId('scenario'), kind: 'discovery' }),
+          );
+          await journal.save({ phase: 'discovery', scenarios: discoveryScenarios });
+          const summaries: AttemptSummary[] = [];
+          const discoveryResults: AttemptRecord[] = [];
+          for (const scenario of discoveryScenarios) {
+            const result = await playScenario(journal, scenario, discoveryLimits, options);
+            discoveryResults.push(result);
+            summaries.push(summarizeAttempt(scenario, result));
+            let parsedKnowledge: DiscoveryKnowledge | undefined;
+            for (let replyNumber = 1; replyNumber <= MAX_PLAN_REPLIES; replyNumber++) {
+              try {
+                const reply = await generate({
+                  purpose: 'discovery',
+                  route: 'device-preferred',
+                  allowCloudFrames: journal.run.input.allowCloudFrames,
+                  input: { instructions: journal.run.input.instructions, attempts: [...summaries] },
+                }, options);
+                parsedKnowledge = parseModelOutput('discovery', reply);
+                break;
+              } catch (error) {
+                if (options.signal.aborted || replyNumber === MAX_PLAN_REPLIES) throw error;
+                if (!isModelDecodeError(error) && !(error instanceof Error && error.name === 'ZodError')) {
+                  throw error;
+                }
+              }
+            }
+            await journal.save({
+              knowledge: ensureDiscoveryStartupLimitation(parsedKnowledge!, discoveryResults),
+            });
+          }
+          await journal.save({ phase: 'planning' });
+          const scenarios = await plan(journal.run, options);
+          await journal.save({ phase: 'scored', scenarios: [...journal.run.scenarios, ...scenarios] });
+          for (const scenario of scenarios) {
+            await playScenario(journal, scenario, journal.run.limits, options);
+          }
+          options.signal.throwIfAborted();
+          await journal.save({ phase: 'investigating' });
+          options.signal.throwIfAborted();
+        } catch (error) {
+          if (options.signal.aborted) {
+            await journal.save({ phase: 'stopped', failure: undefined });
+          } else {
+            await journal.save({
+              phase: 'failed',
+              failure: {
+                stage: journal.run.phase === 'setup' ? 'setup' : 'campaign',
+                message: errorMessage(error),
+                retryable: false,
+              },
+            });
+          }
+        }
+        return journal.run;
+      } finally {
+        active = false;
+      }
+    },
+    async playFollowUp(run, options) {
+      if (active) throw new Error('A campaign is already active.');
+      if (run.followUp.status !== 'requested') throw new Error('A saved follow-up request is required.');
+      const { scenario, attemptId } = run.followUp.request;
+      const saved = run.attempts.find(({ id }) => id === attemptId);
+      const next = getReportNextStep(run);
+      if (next === 'synthesize' && saved?.outcome && saved.scenarioId === scenario.id) return run;
+      if (next !== 'run-follow-up' || !run.scenarios.some(({ id, kind }) => id === scenario.id && kind === 'follow-up')) {
+        throw new Error('The saved follow-up is not ready to play.');
+      }
+      const journal = createJournal(run, store, options);
+      active = true;
+      try {
+        await journal.save({ phase: 'follow-up', failure: undefined });
+        if (!options.signal.aborted) await playScenario(journal, scenario, run.limits, options, attemptId);
+        if (options.signal.aborted) await journal.save({ phase: 'stopped' });
+        return journal.run;
+      } finally {
+        active = false;
+      }
+    },
+  };
+}

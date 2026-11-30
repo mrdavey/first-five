@@ -1,0 +1,187 @@
+import type {
+  ActionEvent, ActionExecution, ActionId, AttemptId, AttemptKind, AttemptStopReason,
+  DiscoveryKnowledge, EvidenceFile, EvidenceId, EventId, GameAction, ImageMimeType,
+  InferenceTrace, Observation, ObservationId, PlayerDecision, ReportCoverage, ReportDraft,
+  RunId, RunInput, RunRecord, ScenarioDraft, ScenarioId,
+} from './records.ts';
+
+export interface ModelImage {
+  mimeType: ImageMimeType;
+  base64: string;
+}
+
+export interface StartupDiagnostics {
+  /** Monotonic milliseconds elapsed since openAttempt began navigating. */
+  elapsedMs: number;
+  /** Number of asset or network requests currently in flight on the game page. */
+  pendingAssets: number;
+  /** Count of failed asset requests or HTTP >= 400 asset responses observed. */
+  failedAssetCount: number;
+  /** Count of uncaught page runtime errors observed on the game page. */
+  pageErrorCount: number;
+  /** Whether WebGL context creation succeeded in the game page, when checked. */
+  webglAvailable?: boolean;
+}
+
+export interface CapturedObservation {
+  observation: Observation;
+  evidence: Extract<EvidenceFile, { kind: 'frame' }>;
+  image: ModelImage;
+  /** Runner-level browser diagnostics used to distinguish slow startup from load failure. */
+  diagnostics?: StartupDiagnostics;
+}
+
+export interface OpenAttempt {
+  runId: RunId;
+  attemptId: AttemptId;
+  gameUrl: string;
+}
+
+export interface ExecuteAction {
+  attemptId: AttemptId;
+  actionId: ActionId;
+  beforeObservationId: ObservationId;
+  action: GameAction;
+}
+
+/** Only the trusted controller can use this port. All arguments are serializable. */
+export interface BrowserRunner {
+  openAttempt(input: OpenAttempt): Promise<void>;
+  capture(attemptId: AttemptId): Promise<CapturedObservation>;
+  execute(input: ExecuteAction): Promise<ActionExecution>;
+  /** Idempotent, including during open. Resolves after release, close, and evidence flush. */
+  closeAttempt(attemptId: AttemptId): Promise<Extract<EvidenceFile, { kind: 'video' }> | null>;
+}
+
+export type DeviceStatus =
+  | { state: 'checking' | 'ready' | 'unavailable' }
+  /** Fraction of the model download completed, from 0 through 1. */
+  | { state: 'downloading'; progress: number }
+  | { state: 'failed'; message: string };
+
+export interface AttemptSummary {
+  attemptId: AttemptId;
+  scenarioId: ScenarioId;
+  kind: AttemptKind;
+  description: string;
+  observableOutcome: string;
+  stopReason?: AttemptStopReason;
+  observedOutcome?: string;
+  events: Array<Pick<ActionEvent, 'id' | 'action' | 'expectedChange' | 'observedChange' | 'result' | 'inference'>>;
+}
+
+/** Ephemeral structured feedback for a bounded report synthesis retry. Never persisted in a run. */
+export interface ReportCorrectionFeedback {
+  /** 1-based correction retry index. */
+  attempt: number;
+  /** Maximum correction retries allowed after the initial synthesis request. */
+  maxAttempts: number;
+  /** Concise validation failure and selection guidance for the next synthesis attempt. */
+  error: string;
+  /** Raw invalid, duplicate, invented, or ineligible eventIds from the rejected output. */
+  rejectedEventIds: string[];
+  /** Replay-verified saved action IDs included in the outgoing evidence for this request. */
+  eligibleEventIds: EventId[];
+}
+
+export interface InvestigationInput {
+  knowledge: DiscoveryKnowledge;
+  coverage: ReportCoverage;
+  attempts: AttemptSummary[];
+  /** Replay-verified saved actions eligible for citations in this request. */
+  eligibleEventIds?: EventId[];
+  /** Ephemeral feedback for a bounded synthesis retry. Never persisted in a run. */
+  correction?: ReportCorrectionFeedback;
+  frames: Array<{ eventId: EventId; when: 'before' | 'after'; image: ModelImage }>;
+}
+
+export interface FollowUpDraft extends ScenarioDraft {
+  rationale: string;
+}
+
+/** Each call is single-turn. Images are inline and full recordings stay local. */
+export type InferenceRequest =
+  | { purpose: 'discovery'; route: 'device-preferred'; allowCloudFrames: boolean;
+      input: { instructions?: string; attempts: AttemptSummary[] } }
+  | { purpose: 'plan'; route: 'device-preferred'; allowCloudFrames: boolean;
+      input: { instructions?: string; knowledge: DiscoveryKnowledge; count: number; existing: ScenarioDraft[] } }
+  | { purpose: 'play'; route: 'device-preferred'; allowCloudFrames: boolean;
+      input: { instructions?: string; knowledge?: DiscoveryKnowledge; scenario: ScenarioDraft;
+        image: ModelImage; history: AttemptSummary['events'] } }
+  | { purpose: 'follow-up' | 'report'; route: 'cloud-only'; allowCloudFrames: boolean;
+      input: InvestigationInput };
+
+export interface InferenceOutputs {
+  discovery: DiscoveryKnowledge;
+  plan: ScenarioDraft[];
+  play: PlayerDecision;
+  'follow-up': FollowUpDraft | null;
+  report: ReportDraft;
+}
+
+export interface InferenceReply {
+  /** Model text decoded to JSON. Consumers validate it against the requested purpose. */
+  output: unknown;
+  trace: InferenceTrace;
+}
+
+export interface InferenceAdapter {
+  /** Start from the Playtest click before awaiting other work that can lose user activation. */
+  prepareDevice(onStatus: (status: DeviceStatus) => void, signal?: AbortSignal): Promise<DeviceStatus>;
+  generate(request: InferenceRequest, signal?: AbortSignal): Promise<InferenceReply>;
+}
+
+/** Save whole snapshots atomically. New runs start at revision zero with previousRevision null. */
+export interface RunStore {
+  listRuns(): Promise<RunRecord[]>;
+  loadRun(runId: RunId): Promise<RunRecord | null>;
+  saveRun(run: RunRecord, previousRevision: number | null): Promise<void>;
+}
+
+export interface EvidenceReader {
+  /** A controller-readable URL scoped to this run and file. Supports seeking for video. */
+  evidenceUrl(runId: RunId, evidenceId: EvidenceId): Promise<string>;
+}
+
+export const CONTROLLER_BRIDGE_VERSION = 1;
+export const CONTROLLER_BRIDGE_BINDING = '__firstFiveBridge';
+
+export interface ControllerBridge extends BrowserRunner, RunStore, EvidenceReader {
+  version: typeof CONTROLLER_BRIDGE_VERSION;
+}
+
+type BridgeMethod = Exclude<keyof ControllerBridge, 'version'>;
+export type BridgeRequest = {
+  [Method in BridgeMethod]: {
+    version: typeof CONTROLLER_BRIDGE_VERSION;
+    method: Method;
+    args: Parameters<ControllerBridge[Method]>;
+  };
+}[BridgeMethod];
+
+export interface BridgeBinding {
+  /** Typed callers get the method-specific result. */
+  <Request extends BridgeRequest>(request: Request): ReturnType<ControllerBridge[Request['method']]>;
+  /** Broad envelope for untyped callers, including functions evaluated in the browser. */
+  (
+    request: { version: number; method: string; args: unknown[] },
+  ): Promise<any>;
+}
+
+/** The controller orchestration port can be backed by real or deterministic models. */
+export interface PlaytestService {
+  start(input: RunInput, options: RunOptions): Promise<RunRecord>;
+  retryReport(runId: RunId, options: RunOptions): Promise<RunRecord>;
+}
+
+export interface RunOptions {
+  signal: AbortSignal;
+  /** Called after the checkpoint is durable. */
+  onCheckpoint?: (run: RunRecord) => void;
+  /** Ephemeral UI state. Persist its relevant provenance in the attempt record. */
+  onProgress?: (progress: {
+    device?: DeviceStatus;
+    latestFrame?: CapturedObservation;
+    inference?: InferenceTrace;
+  }) => void;
+}

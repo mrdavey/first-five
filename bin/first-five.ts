@@ -1,0 +1,38 @@
+#!/usr/bin/env node
+import { access } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+import { once } from 'node:events';
+import { build, preview } from 'vite';
+import type { PreviewServer } from 'vite';
+import { launchController } from '../src/runner/launcher.ts';
+import { readPublicFirebaseEnv, viteDefineFromEnv } from '../scripts/firebase-env.ts';
+
+const project = fileURLToPath(new URL('../', import.meta.url));
+let server: PreviewServer | undefined;
+let controller: Awaited<ReturnType<typeof launchController>> | undefined;
+try {
+  let controllerUrl = process.env.FIRST_FIVE_CONTROLLER_URL;
+  if (!controllerUrl) {
+    await access(resolve(project, 'index.html')).catch(() => {
+      throw new Error('Controller index.html is missing. Set FIRST_FIVE_CONTROLLER_URL to a trusted local controller or install the integrated controller.');
+    });
+    const publicEnv = await readPublicFirebaseEnv(project);
+    await build({ root: project, define: viteDefineFromEnv(publicEnv) });
+    server = await preview({ root: project, preview: { host: '127.0.0.1', port: 4173, strictPort: true } });
+    controllerUrl = 'http://127.0.0.1:4173/';
+  }
+  controller = await launchController({
+    controllerUrl, root: resolve(process.env.FIRST_FIVE_HOME ?? resolve(project, '.first-five')),
+  });
+  console.log(`First Five opened ${controllerUrl} in Chrome. Close the controller or press Ctrl+C to stop.`);
+  if (!controller.page.isClosed()) await Promise.race([
+    controller.page.waitForEvent('close', { timeout: 0 }),
+    once(process, 'SIGINT'), once(process, 'SIGTERM'), once(process, 'SIGHUP'),
+  ]);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  process.exitCode = 1;
+} finally {
+  try { await controller?.close(); } finally { await server?.close(); }
+}

@@ -1,0 +1,332 @@
+import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { Browser, BrowserContext, Page } from 'playwright';
+import {
+  createId, gameActionSchema, gameUrlSchema, isRecordId,
+} from '../contracts/index.ts';
+import type {
+  ActionExecution, ActionId, AttemptId, BrowserRunner, CapturedObservation, EvidenceFile,
+  ExecuteAction, GameAction, ObservationId, OpenAttempt, StartupDiagnostics,
+} from '../contracts/index.ts';
+
+const viewport = { width: 960, height: 640 };
+const CRITICAL_RESOURCE_TYPES = new Set(['document', 'script', 'fetch', 'xhr', 'other']);
+type VideoEvidence = Extract<EvidenceFile, { kind: 'video' }>;
+
+class Attempt {
+  readonly id: AttemptId;
+  readonly media: string;
+  readonly journal: string;
+  readonly stop = new AbortController();
+  readonly actions = new Set<ActionId>();
+  readonly inflightRequests = new Set<object>();
+  readonly video: VideoEvidence;
+  readonly origin: string;
+  opening: Promise<void> = Promise.resolve();
+  pending?: Promise<unknown>;
+  closing?: Promise<VideoEvidence | null>;
+  context?: BrowserContext;
+  page?: Page;
+  journalCreated = false;
+  recording = false;
+  ready = false;
+  openedAt = 0;
+  failedAssetCount = 0;
+  pageErrorCount = 0;
+  webglAvailable?: boolean;
+  /** WebM timeline zero, anchored after forcing the first encoded frame. */
+  firstFrameTime = 0;
+  latest?: { id: ObservationId; time: number };
+  afterAction?: ActionId;
+
+  constructor(input: OpenAttempt, root: string) {
+    this.id = input.attemptId;
+    this.origin = new URL(input.gameUrl).origin;
+    this.media = join(root, input.runId, 'media');
+    this.journal = join(root, input.runId, this.id + '.jsonl');
+    this.video = { id: createId('evidence'), attemptId: this.id, kind: 'video', mimeType: 'video/webm' };
+  }
+
+  log(entry: object) {
+    return appendFile(this.journal, JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n');
+  }
+}
+
+/** Allow Stop to advance to evidence flush while an unfinished navigation is outstanding. */
+function untilStopped<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
+function assertGamePage(attempt: Attempt): Page {
+  const page = attempt.page;
+  attempt.stop.signal.throwIfAborted();
+  if (!page || page.isClosed() || URL.parse(page.url())?.origin !== attempt.origin) {
+    throw new Error('The game left its original origin or closed.');
+  }
+  return page;
+}
+
+async function apply(page: Page, action: GameAction, signal: AbortSignal) {
+  signal.throwIfAborted();
+  switch (action.type) {
+    case 'wait':
+      await delay(action.durationMs, undefined, { signal });
+      return;
+    case 'key':
+      try {
+        await page.keyboard.down(action.key);
+        if (action.holdMs) await delay(action.holdMs, undefined, { signal });
+      } finally {
+        await page.keyboard.up(action.key);
+      }
+      return;
+    case 'click':
+    case 'scroll': {
+      const x = Math.round(action.x * (viewport.width - 1));
+      const y = Math.round(action.y * (viewport.height - 1));
+      await page.mouse.move(x, y);
+      signal.throwIfAborted();
+      if (action.type === 'scroll') {
+        await page.mouse.wheel(action.deltaX, action.deltaY);
+      } else {
+        const button = action.button ?? 'left';
+        try {
+          await page.mouse.down({ button });
+        } finally {
+          await page.mouse.up({ button });
+        }
+      }
+    }
+  }
+}
+
+export class ChromeRunner implements BrowserRunner {
+  private readonly browser: Browser;
+  private readonly root: string;
+  private active?: Attempt;
+  private readonly finished = new Map<AttemptId, VideoEvidence | null>();
+
+  constructor(browser: Browser, root: string) {
+    this.browser = browser;
+    this.root = root;
+  }
+
+  async openAttempt(input: OpenAttempt): Promise<void> {
+    if (!isRecordId('run', input.runId) || !isRecordId('attempt', input.attemptId)) {
+      throw new Error('Invalid run or attempt ID.');
+    }
+    const url = gameUrlSchema.parse(input.gameUrl);
+    if (this.active) throw new Error('Another attempt is active.');
+    if (this.finished.has(input.attemptId)) throw new Error('Attempt ID already used.');
+    const attempt = new Attempt({ ...input, gameUrl: url }, this.root);
+    this.active = attempt;
+    attempt.opening = this.open(attempt, url);
+    try {
+      await attempt.opening;
+    } catch (error) {
+      await this.closeAttempt(attempt.id);
+      throw error;
+    }
+  }
+
+  private async open(attempt: Attempt, url: string) {
+    const signal = attempt.stop.signal;
+    await mkdir(attempt.media, { recursive: true, mode: 0o700 });
+    await writeFile(attempt.journal, JSON.stringify({
+      at: new Date().toISOString(), type: 'open', attemptId: attempt.id, gameUrl: url,
+    }) + '\n', { flag: 'wx', mode: 0o600 });
+    attempt.journalCreated = true;
+    signal.throwIfAborted();
+    const context = await this.browser.newContext({ viewport, deviceScaleFactor: 1, acceptDownloads: false });
+    attempt.context = context;
+    signal.throwIfAborted();
+    const page = await context.newPage();
+    attempt.page = page;
+    signal.throwIfAborted();
+    context.on('page', popup => { if (popup !== page) void popup.close().catch(() => {}); });
+    const leaveGame = () => {
+      if (!signal.aborted) {
+        attempt.stop.abort(new Error('The game tried to navigate outside its original origin.'));
+        void this.closeAttempt(attempt.id).catch(() => {});
+      }
+    };
+    await page.route('**/*', async route => {
+      const request = route.request();
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame() &&
+          URL.parse(request.url())?.origin !== attempt.origin) {
+        leaveGame();
+        await route.abort().catch(() => {});
+      } else {
+        await route.continue().catch(() => {});
+      }
+    });
+    // Redirects and non-network navigations can commit without a route callback.
+    page.on('framenavigated', frame => {
+      if (frame === page.mainFrame() && URL.parse(frame.url())?.origin !== attempt.origin) leaveGame();
+    });
+    page.on('pageerror', () => {
+      if (!signal.aborted) attempt.pageErrorCount++;
+    });
+    page.on('request', request => {
+      if (CRITICAL_RESOURCE_TYPES.has(request.resourceType())) {
+        attempt.inflightRequests.add(request);
+      }
+    });
+    page.on('requestfinished', request => {
+      attempt.inflightRequests.delete(request);
+    });
+    page.on('requestfailed', request => {
+      attempt.inflightRequests.delete(request);
+      if (signal.aborted || !CRITICAL_RESOURCE_TYPES.has(request.resourceType())) return;
+      const errorText = request.failure()?.errorText ?? '';
+      if (/ERR_ABORTED|NS_BINDING_ABORTED/i.test(errorText)) return;
+      attempt.failedAssetCount++;
+    });
+    page.on('response', response => {
+      if (signal.aborted || response.status() < 400) return;
+      const request = response.request();
+      if (!CRITICAL_RESOURCE_TYPES.has(request.resourceType())) return;
+      if (URL.parse(response.url())?.pathname === '/favicon.ico') return;
+      attempt.failedAssetCount++;
+    });
+    await page.screencast.start({
+      size: viewport,
+      path: join(attempt.media, attempt.video.id + '.webm'),
+    });
+    // Chrome starts the WebM timeline at its first encoded frame, which can otherwise
+    // arrive hundreds of milliseconds after screencast.start() returns. Force a paint
+    // on the blank page first, then anchor action offsets to that frame.
+    await page.screenshot({ type: 'png', timeout: 3_000 });
+    attempt.firstFrameTime = performance.now();
+    attempt.openedAt = attempt.firstFrameTime;
+    attempt.recording = true;
+    signal.throwIfAborted();
+    await untilStopped(page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 }), signal);
+    assertGamePage(attempt);
+    attempt.ready = true;
+  }
+
+  private withPage<T>(id: AttemptId, work: (attempt: Attempt, page: Page) => Promise<T>): Promise<T> {
+    const attempt = this.active;
+    if (attempt?.id !== id || !attempt.ready || attempt.closing) throw new Error('No active attempt for this ID.');
+    if (attempt.pending) throw new Error('An attempt operation is in progress.');
+    const page = assertGamePage(attempt);
+    const pending = work(attempt, page).finally(() => { attempt.pending = undefined; });
+    attempt.pending = pending;
+    return pending;
+  }
+
+  async capture(attemptId: AttemptId): Promise<CapturedObservation> {
+    return this.withPage(attemptId, (attempt, page) => this.frame(attempt, page));
+  }
+
+  private async frame(attempt: Attempt, page: Page): Promise<CapturedObservation> {
+    const time = performance.now();
+    const capturedAt = new Date().toISOString();
+    const buffer = await page.screenshot({ type: 'png', timeout: 3_000 });
+    if (URL.parse(page.url())?.origin !== attempt.origin) throw new Error('The game left its original origin.');
+    if (attempt.webglAvailable === undefined && typeof page.evaluate === 'function') {
+      attempt.webglAvailable = await page.evaluate(() => {
+        try {
+          const canvas = document.createElement('canvas');
+          return Boolean(canvas.getContext('webgl2') ?? canvas.getContext('webgl'));
+        } catch {
+          return false;
+        }
+      }).catch(() => undefined);
+    }
+    const diagnostics: StartupDiagnostics = {
+      elapsedMs: Math.max(0, Math.round(time - attempt.openedAt)),
+      pendingAssets: attempt.inflightRequests.size,
+      failedAssetCount: attempt.failedAssetCount,
+      pageErrorCount: attempt.pageErrorCount,
+      ...(attempt.webglAvailable !== undefined ? { webglAvailable: attempt.webglAvailable } : {}),
+    };
+    const evidence = { id: createId('evidence'), kind: 'frame', attemptId: attempt.id, mimeType: 'image/png' } as const;
+    const observation = { id: createId('observation'), frameId: evidence.id, capturedAt, ...viewport };
+    await writeFile(join(attempt.media, evidence.id + '.png'), buffer, { flag: 'wx', mode: 0o600 });
+    await attempt.log({ type: 'frame', observation, evidence, afterActionId: attempt.afterAction, diagnostics });
+    attempt.latest = { id: observation.id, time };
+    attempt.afterAction = undefined;
+    return {
+      evidence,
+      observation,
+      image: { mimeType: 'image/png', base64: buffer.toString('base64') },
+      diagnostics,
+    };
+  }
+
+  async execute(input: ExecuteAction): Promise<ActionExecution> {
+    if (!isRecordId('action', input.actionId)) throw new Error('Invalid action ID.');
+    const action = gameActionSchema.parse(input.action);
+    return this.withPage(input.attemptId, async (attempt, page) => {
+      if (!attempt.latest || input.beforeObservationId !== attempt.latest.id || attempt.afterAction) {
+        throw new Error('The action needs a fresh observation from this attempt.');
+      }
+      if (attempt.actions.has(input.actionId)) throw new Error('Duplicate action ID.');
+      attempt.actions.add(input.actionId);
+      const started = performance.now();
+      const execution: ActionExecution = {
+        actionId: input.actionId,
+        startedAt: new Date().toISOString(),
+        videoOffsetMs: Math.max(0, Math.round(started - attempt.firstFrameTime)),
+        observationToInputMs: Math.max(0, Math.round(started - attempt.latest.time)),
+        result: 'applied',
+      };
+      attempt.afterAction = input.actionId;
+      try {
+        await apply(page, action, attempt.stop.signal);
+        attempt.stop.signal.throwIfAborted();
+      } catch (error) {
+        execution.result = attempt.stop.signal.aborted ? 'cancelled' : 'failed';
+        execution.detail = error instanceof Error ? error.message : String(error);
+      }
+      await attempt.log({ type: 'action', beforeObservationId: input.beforeObservationId, action, ...execution });
+      return execution;
+    });
+  }
+
+  async closeAttempt(id: AttemptId): Promise<VideoEvidence | null> {
+    const attempt = this.active;
+    if (!attempt || attempt.id !== id) return this.finished.get(id) ?? null;
+    if (!attempt.closing) {
+      attempt.stop.abort(new Error('Attempt stopped.'));
+      attempt.closing = this.finish(attempt).finally(() => { this.active = undefined; });
+    }
+    return attempt.closing;
+  }
+
+  private async finish(attempt: Attempt): Promise<VideoEvidence | null> {
+    await attempt.opening.catch(() => {});
+    await attempt.pending?.catch(() => {});
+    const page = attempt.page;
+    let video: VideoEvidence | null = null;
+    try {
+      if (page && attempt.afterAction && URL.parse(page.url())?.origin === attempt.origin) {
+        // Stop between input and observation still leaves a paired frame on disk.
+        await this.frame(attempt, page).catch(error => attempt.log({ type: 'frame-error', detail: String(error) }));
+      }
+      if (page && attempt.recording) {
+        await page.screencast.stop();
+        if (!(await stat(join(attempt.media, attempt.video.id + '.webm'))).size) throw new Error('Empty attempt video.');
+        video = attempt.video;
+      }
+    } finally {
+      await attempt.context?.close();
+    }
+    if (attempt.journalCreated) await attempt.log({ type: 'close', video });
+    this.finished.set(attempt.id, video);
+    return video;
+  }
+
+  /** Flush the active attempt before the launcher closes the game browser. */
+  async shutdown(): Promise<void> {
+    if (this.active) await this.closeAttempt(this.active.id);
+  }
+}

@@ -1,0 +1,231 @@
+import { z } from 'zod';
+import { DEFAULT_RUN_LIMITS, DISCOVERY_ATTEMPT_COUNT, MAX_RUN_LIMITS, isRecordId } from './records.ts';
+import type { InferenceOutputs, InferenceRequest, ReportCorrectionFeedback } from './ports.ts';
+import type {
+  ActionEvent, AttemptRecord, EventId, EvidenceFile, GameAction, ReportCoverage,
+  ReportDraft, RunInput, RunLimits, RunRecord,
+} from './records.ts';
+
+export const INPUT_LIMITS = { holdMs: 750, waitMs: 2_000, scrollPx: 1_200 } as const;
+export const MAX_FINDINGS = 3;
+
+const text = z.string().trim().min(1).max(2_000);
+const unit = z.number().min(0).max(1);
+const pixels = z.number().int().min(-INPUT_LIMITS.scrollPx).max(INPUT_LIMITS.scrollPx);
+const gameKey = z.string().regex(/^(?:[a-zA-Z0-9.,;'/\x60=\[\]\\-]|Arrow(?:Up|Down|Left|Right)|Space|Enter|Escape|Tab|Backspace|Delete|Shift|Home|End|PageUp|PageDown)$/);
+
+export const gameActionSchema: z.ZodType<GameAction> = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('key'), key: gameKey, holdMs: z.number().int().min(1).max(INPUT_LIMITS.holdMs).optional(),
+  }),
+  z.strictObject({
+    type: z.literal('click'), x: unit, y: unit, button: z.enum(['left', 'middle', 'right']).optional(),
+  }),
+  z.strictObject({ type: z.literal('scroll'), x: unit, y: unit, deltaX: pixels, deltaY: pixels }),
+  z.strictObject({
+    type: z.literal('wait'), durationMs: z.number().int().min(1).max(INPUT_LIMITS.waitMs),
+  }),
+]);
+
+export const gameUrlSchema = z.string().trim().max(4_096).transform((value, ctx) => {
+  const url = URL.parse(value);
+  if (!/^https?:\/\//i.test(value) || !url || url.username || url.password) {
+    ctx.addIssue({ code: 'custom', message: 'Enter an HTTP or HTTPS game URL without credentials.' });
+    return z.NEVER;
+  }
+  return url.href;
+});
+
+const runInputSchema: z.ZodType<RunInput> = z.strictObject({
+  gameUrl: gameUrlSchema,
+  instructions: z.string().trim().max(8_000).optional(),
+  allowCloudFrames: z.boolean().optional(),
+  limits: z.strictObject({
+    scoredAttempts: z.number().int().min(1).max(MAX_RUN_LIMITS.scoredAttempts).optional(),
+    maxDecisionsPerAttempt: z.number().int().min(1).max(MAX_RUN_LIMITS.maxDecisionsPerAttempt).optional(),
+    maxAttemptMs: z.number().int().min(1).max(MAX_RUN_LIMITS.maxAttemptMs).optional(),
+  }).optional(),
+});
+
+export function normalizeRunInput(value: unknown): Pick<RunRecord, 'input' | 'limits'> {
+  const { gameUrl, instructions, allowCloudFrames, limits } = runInputSchema.parse(value);
+  const resolved: RunLimits = {
+    scoredAttempts: limits?.scoredAttempts ?? DEFAULT_RUN_LIMITS.scoredAttempts,
+    maxDecisionsPerAttempt: limits?.maxDecisionsPerAttempt ?? DEFAULT_RUN_LIMITS.maxDecisionsPerAttempt,
+    maxAttemptMs: limits?.maxAttemptMs ?? DEFAULT_RUN_LIMITS.maxAttemptMs,
+  };
+  return {
+    input: { gameUrl, allowCloudFrames: allowCloudFrames ?? false, ...(instructions ? { instructions } : {}) },
+    limits: resolved,
+  };
+}
+
+const scenario = z.strictObject({ description: text, observableOutcome: text });
+const eventId = z.templateLiteral(['event_', z.string()])
+  .refine((value) => isRecordId('event', value), 'Invalid event ID.');
+const finding = z.strictObject({
+  title: text,
+  description: text,
+  eventIds: z.array(eventId).min(1).max(20),
+});
+
+export const reportCorrectionSchema: z.ZodType<ReportCorrectionFeedback> = z.strictObject({
+  attempt: z.number().int().min(1),
+  maxAttempts: z.number().int().min(1),
+  error: text,
+  rejectedEventIds: z.array(z.string().max(200)).max(50),
+  eligibleEventIds: z.array(eventId),
+}).refine(({ attempt, maxAttempts }) => attempt <= maxAttempts, {
+  message: 'Correction attempt cannot exceed maxAttempts.',
+});
+
+export function parseReportCorrection(value: unknown): ReportCorrectionFeedback {
+  return reportCorrectionSchema.parse(value);
+}
+
+export const modelOutputSchemas: { [Purpose in keyof InferenceOutputs]: z.ZodType<InferenceOutputs[Purpose]> } = {
+  discovery: z.strictObject({
+    controls: z.array(text),
+    objectives: z.array(text),
+    triedPaths: z.array(text),
+    limitations: z.array(text),
+  }),
+  plan: z.array(scenario).min(1).max(MAX_RUN_LIMITS.scoredAttempts),
+  play: z.discriminatedUnion('type', [
+    z.strictObject({
+      type: z.literal('act'), action: gameActionSchema, expectedChange: text, previousObservedChange: text.optional(),
+    }),
+    z.strictObject({
+      type: z.literal('finish'), outcome: z.enum(['completed', 'loss', 'blocked']), detail: text,
+      previousObservedChange: text.optional(),
+    }),
+  ]),
+  'follow-up': scenario.extend({ rationale: text }).nullable(),
+  report: z.strictObject({
+    summary: text,
+    findings: z.array(finding).max(MAX_FINDINGS),
+    leads: z.array(finding),
+    limitations: z.array(text),
+  }),
+};
+
+export function parseModelOutput<Purpose extends keyof InferenceOutputs>(
+  purpose: Purpose,
+  value: unknown,
+): InferenceOutputs[Purpose] {
+  return modelOutputSchemas[purpose].parse(value);
+}
+
+export function validateScenarioBatch(value: unknown, count: number) {
+  const drafts = parseModelOutput('plan', value);
+  if (drafts.length !== count) throw new Error(`Expected ${count} scored scenarios.`);
+  const descriptions = new Set(drafts.map(({ description }) => description.replace(/\s+/g, ' ').toLowerCase()));
+  if (descriptions.size !== count) throw new Error('Scored scenario descriptions must be distinct.');
+  return drafts;
+}
+
+/** The adapter must prevent automatic cloud fallback when it would upload a restricted frame. */
+export function requiresDeviceOnly(request: InferenceRequest): boolean {
+  return request.purpose === 'play' && !request.allowCloudFrames;
+}
+
+export function assertCloudFramePolicy(request: InferenceRequest): void {
+  if ((request.purpose === 'follow-up' || request.purpose === 'report') &&
+      !request.allowCloudFrames && request.input.frames.length > 0) {
+    throw new Error('Cloud frame sharing was not authorized.');
+  }
+}
+
+export interface ReplayEvidence {
+  attemptId: AttemptRecord['id'];
+  event: ActionEvent;
+  video: Extract<EvidenceFile, { kind: 'video' }>;
+  before: Extract<EvidenceFile, { kind: 'frame' }>;
+  after: Extract<EvidenceFile, { kind: 'frame' }>;
+}
+
+export function resolveReplayEvidence(run: RunRecord, id: EventId): ReplayEvidence | null {
+  const matches = run.attempts.flatMap((attempt) =>
+    attempt.events.filter((event) => event.id === id).map((event) => ({ attempt, event })));
+  if (matches.length !== 1) return null;
+  const match = matches[0];
+  if (!match) return null;
+  const { attempt, event } = match;
+  if (!Number.isFinite(event.videoOffsetMs) || event.videoOffsetMs < 0 || event.result !== 'applied') return null;
+
+  const evidence = attempt.evidence.filter((file) => file.attemptId === attempt.id);
+  const beforeId = attempt.observations.find((observation) => observation.id === event.beforeObservationId)?.frameId;
+  const afterId = attempt.observations.find((observation) => observation.id === event.afterObservationId)?.frameId;
+  const before = evidence.find((file) => file.id === beforeId);
+  const after = evidence.find((file) => file.id === afterId);
+  const video = evidence.find((file) => file.kind === 'video');
+
+  if (before?.kind !== 'frame' || after?.kind !== 'frame' || !video || before.id === after.id) return null;
+  return { attemptId: attempt.id, event, before, after, video };
+}
+
+export function validateReportDraft(run: RunRecord, value: unknown): ReportDraft {
+  const draft = parseModelOutput('report', value);
+  for (const finding of [...draft.findings, ...draft.leads]) {
+    const uniqueIds = new Set(finding.eventIds);
+    if (uniqueIds.size !== finding.eventIds.length) throw new Error('Duplicate report event ID.');
+    for (const id of uniqueIds) {
+      if (!resolveReplayEvidence(run, id)) throw new Error(`Report event has no replay evidence: ${id}`);
+    }
+  }
+  return draft;
+}
+
+/** Counts saved terminal attempts by scenario kind, including losses and cancellations. */
+export function getReportCoverage(run: RunRecord): ReportCoverage {
+  const coverage: ReportCoverage = {
+    discoveryAttempts: 0, scoredAttempts: 0, followUpAttempts: 0, stopReasons: {},
+  };
+  const scenarios = new Map(run.scenarios.map(({ id, kind }) => [id, kind]));
+  for (const attempt of run.attempts) {
+    if (!attempt.outcome) continue;
+    const kind = scenarios.get(attempt.scenarioId);
+    if (kind === undefined) throw new Error(`Unknown scenario: ${attempt.scenarioId}`);
+    if (kind === 'discovery') coverage.discoveryAttempts++;
+    if (kind === 'scored') coverage.scoredAttempts++;
+    if (kind === 'follow-up') coverage.followUpAttempts++;
+    const { stopReason } = attempt.outcome;
+    coverage.stopReasons[stopReason] = (coverage.stopReasons[stopReason] ?? 0) + 1;
+  }
+  return coverage;
+}
+
+export type ReportNextStep = 'request-follow-up' | 'run-follow-up' | 'synthesize' | 'done';
+
+/** A retry starts at the first missing investigation checkpoint. */
+export function getReportNextStep(run: RunRecord): ReportNextStep | null {
+  if (run.phase === 'completed' && run.report) return 'done';
+  if (run.phase === 'failed' &&
+      (!run.failure?.retryable || !['investigation', 'report'].includes(run.failure.stage))) return null;
+  if (!['investigating', 'follow-up', 'reporting', 'failed'].includes(run.phase)) return null;
+
+  const coverage = getReportCoverage(run);
+  if (!run.knowledge || coverage.discoveryAttempts !== DISCOVERY_ATTEMPT_COUNT ||
+      coverage.scoredAttempts !== run.limits.scoredAttempts) return null;
+  const planned = run.scenarios.filter(({ kind }) => kind === 'scored').map(({ id }) => id);
+  const finished = new Set(run.attempts.filter(({ outcome }) => outcome).map(({ scenarioId }) => scenarioId));
+  if (planned.length !== run.limits.scoredAttempts || new Set(planned).size !== planned.length ||
+      !planned.every((id) => finished.has(id))) return null;
+
+  const { followUp } = run;
+  if (coverage.followUpAttempts > 1) return null;
+  switch (followUp.status) {
+    case 'pending': return run.scenarios.some(({ kind }) => kind === 'follow-up') ? null : 'request-follow-up';
+    case 'skipped': return run.scenarios.some(({ kind }) => kind === 'follow-up') ? null : 'synthesize';
+    case 'completed':
+      return run.attempts.some(({ id, scenarioId, outcome }) =>
+        id === followUp.request.attemptId && scenarioId === followUp.request.scenario.id && outcome)
+        ? 'synthesize' : null;
+    case 'requested': {
+      const { attemptId } = followUp.request;
+      const attempt = run.attempts.find(({ id }) => id === attemptId);
+      if (attempt?.outcome && attempt.scenarioId === followUp.request.scenario.id) return 'synthesize';
+      return attempt || coverage.followUpAttempts > 0 ? null : 'run-follow-up';
+    }
+  }
+}

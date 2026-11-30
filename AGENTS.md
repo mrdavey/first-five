@@ -1,0 +1,25 @@
+# Project instructions
+
+## First Five
+
+- From the repository root, use Node.js 24.7 or later on the 24.x LTS line, installed desktop Google Chrome 158 or later, and Playwright's pinned FFmpeg (`npx playwright install ffmpeg`).
+- Run `npm ci` and `npm run verify` to execute TypeScript checks, static lint, Node unit tests, the Vite production bundle, fixture self-checks, and real-Chrome runner, controller, and 20-scenario end-to-end integration tests. `npm run verify` uses deterministic model stand-ins for browser E2E checks and requires no Firebase credentials.
+- Launch the integrated local experience with `npm start` (`node bin/first-five.ts`) after copying `.env.example` to `.env` with public Firebase web configuration and App Check settings (see `README.md`).
+- Use React and Vite for the controller, Playwright with installed Chrome for game input and recording, and Firebase AI Logic (`firebase@12.19.0`) in the controller for device-preferred, device-only, and cloud-only inference. Keep Node-only code out of the client bundle.
+- Import shared records, ports and runtime validators from `src/contracts/index.ts`. Update the matching examples and contract tests when persisted records or interfaces change. See `docs/architecture.md` for the runtime boundaries, privacy policy, and run lifecycle.
+- Give each attempt a fresh browser context. Keep models on visible game frames and ordinary input. Persist partial evidence after Stop and retry cloud reporting from saved checkpoints.
+- Keep local profiles (`.first-five/`), run media (`runs/`), demo video renders, and live configuration (`.env`) out of Git. Use the SDK-reported `response.inferenceSource` for inference provenance and verified event references for report citations.
+
+## Engineering and documentation
+
+Include meaningful regression tests with every feature and run the affected checks. Maintain CI (`.github/workflows/ci.yml`) for relevant tests, linting, type checks, and builds using verified project commands; prefer existing CI, or GitHub Actions for new GitHub projects.
+Keep documentation and this AGENTS.md current with implementation. Periodically compare documentation with code at major milestones and before releases. Maintain `README.md` for setup, running, testing, and troubleshooting, a safe `.env.example` for public Firebase web configuration, `docs/architecture.md` for architecture decisions, and `docs/submission/` for competition packaging and attributions. Reuse existing equivalents and avoid empty scaffolding.
+For interfaces, extend existing design systems and shared components before adding competing patterns or dependencies. Verify main flows in a real browser at desktop and mobile sizes, including keyboard navigation and relevant loading, empty, error, and success states. Fix observed issues and report verification blockers.
+
+## Completion and commits
+
+Use Git for project version control and GitHub as the default remote host. During local project setup, initialize Git at the active project root if it is outside an existing repository. Respect repository and worktree boundaries, avoid nested repositories, and keep secrets and generated artifacts out of version control.
+
+Complete the requested behavior through integration and relevant validation. Fix failures caused by the change and rerun affected checks; repeat passing checks only when new changes or unresolved concerns justify it. Report concrete blockers and continue independent work where possible.
+After every completed feature integration, create a local Git commit unless the user explicitly asks to defer it. Review the diff and stage only the intended completed code, tests, and documentation. Preserve unrelated, pre-staged, incomplete, or concurrently edited work. Use the git-commit-complete-changes skill when available.
+Use a relevant imperative subject and a body explaining what changed, why, validation results, and material limitations. Report the commit hash and subject, or the concrete blocker. This rule does not authorize pushing or deployment.

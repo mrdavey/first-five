@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import type { Browser } from 'playwright';
+import { createId } from '../../src/contracts/index.ts';
+import { ChromeRunner } from '../../src/runner/browser.ts';
+
+async function fixture(t: TestContext, holdNavigation = false) {
+  const root = await mkdtemp(join(tmpdir(), 'first-five-lifecycle-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = { runId: createId('run'), attemptId: createId('attempt'), gameUrl: 'http://localhost/game' };
+  const navigation = Promise.withResolvers<void>();
+  const navigating = Promise.withResolvers<void>();
+  const keyPressed = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  let videoPath = '';
+  let recordingStartWallTime = 0;
+  let navigated = false;
+  const listeners = new Map<string, Array<(...args: any[]) => void>>();
+  let webglAvailable: boolean | undefined;
+  const page = {
+    route() {},
+    on(event: string, listener: (...args: any[]) => void) {
+      const list = listeners.get(event) ?? [];
+      list.push(listener);
+      listeners.set(event, list);
+    },
+    emit(event: string, ...args: unknown[]) {
+      for (const listener of listeners.get(event) ?? []) listener(...args);
+    },
+    url: () => input.gameUrl,
+    isClosed: () => false,
+    async goto() {
+      navigated = true;
+      navigating.resolve();
+      if (holdNavigation) await navigation.promise;
+    },
+    evaluate: () => Promise.resolve(webglAvailable),
+    keyboard: {
+      down(key: string) { calls.push('down ' + key); keyPressed.resolve(); },
+      up(key: string) { calls.push('up ' + key); },
+    },
+    screenshot() { calls.push(navigated ? 'frame' : 'paint'); return Buffer.from('test frame'); },
+    screencast: {
+      start(options: { path: string }) {
+        videoPath = options.path;
+        recordingStartWallTime = Date.now();
+      },
+      async stop() { calls.push('flush'); await writeFile(videoPath, 'test recording'); },
+    },
+  };
+  const context = {
+    newPage: () => page,
+    on() {},
+    close() { navigation.resolve(); calls.push('close'); },
+  };
+  const runner = new ChromeRunner({ newContext: () => context } as unknown as Browser, root);
+  t.after(() => runner.shutdown());
+  const journal = async () => (await readFile(join(root, input.runId, input.attemptId + '.jsonl'), 'utf8'))
+    .trim().split('\n').map(line => JSON.parse(line));
+  return {
+    root, input, runner, journal, calls, keyPressed, navigating,
+    page, setWebgl: (value: boolean | undefined) => { webglAvailable = value; },
+    recordingStart: () => recordingStartWallTime,
+  };
+}
+
+test('Stop during navigation closes the context and preserves the partial recording', async t => {
+  const { runner, input, calls, journal, navigating } = await fixture(t, true);
+  const opening = runner.openAttempt(input);
+  const interrupted = assert.rejects(opening, /stopped/i);
+  await navigating.promise;
+  await assert.rejects(runner.capture(input.attemptId), /active attempt/);
+  const [first, second] = await Promise.all([runner.closeAttempt(input.attemptId), runner.closeAttempt(input.attemptId)]);
+  await interrupted;
+  assert.ok(first);
+  assert.deepEqual(first, second);
+  assert.deepEqual(await runner.closeAttempt(input.attemptId), first);
+  assert.deepEqual(calls, ['paint', 'flush', 'close']);
+  assert.deepEqual((await journal()).map(entry => entry.type), ['open', 'close']);
+});
+
+test('Stop releases a held key and flushes its frame pair, execution and recording in order', async t => {
+  const { runner, input, calls, root, journal, keyPressed, recordingStart } = await fixture(t);
+  await runner.openAttempt(input);
+  await assert.rejects(runner.openAttempt({ ...input, attemptId: createId('attempt') }), /another attempt/i);
+  const stale = await runner.capture(input.attemptId);
+  const before = await runner.capture(input.attemptId);
+  const action = {
+    attemptId: input.attemptId, actionId: createId('action'),
+    beforeObservationId: before.observation.id, action: { type: 'key', key: 'ArrowRight', holdMs: 750 },
+  } as const;
+  await assert.rejects(runner.execute({ ...action, beforeObservationId: stale.observation.id }), /fresh observation/);
+  await assert.rejects(runner.execute({ ...action, action: { ...action.action, holdMs: 751 } }));
+  let executionSettled = false;
+  const pending = runner.execute(action).then(result => { executionSettled = true; return result; });
+  await keyPressed.promise;
+  const video = await runner.closeAttempt(input.attemptId);
+  assert.ok(executionSettled, 'Stop drained the in-flight execution');
+  const execution = await pending;
+  assert.equal(execution.result, 'cancelled');
+  assert.ok(Math.abs(execution.videoOffsetMs - (Date.parse(execution.startedAt) - recordingStart())) <= 5);
+  assert.deepEqual(calls, ['paint', 'frame', 'frame', 'down ArrowRight', 'up ArrowRight', 'frame', 'flush', 'close']);
+  const entries = await journal();
+  assert.deepEqual(entries.map(entry => entry.type), ['open', 'frame', 'frame', 'action', 'frame', 'close']);
+  assert.equal(entries[3].beforeObservationId, before.observation.id);
+  assert.equal(entries[4].afterActionId, action.actionId);
+  assert.equal(entries[3].videoOffsetMs, execution.videoOffsetMs);
+  assert.deepEqual(entries[5].video, video);
+  assert.ok(video);
+  const media = join(root, input.runId, 'media');
+  assert.equal(await readFile(join(media, entries[4].evidence.id + '.png'), 'utf8'), 'test frame');
+  assert.equal(await readFile(join(media, video.id + '.webm'), 'utf8'), 'test recording');
+  await assert.rejects(runner.capture(input.attemptId), /active attempt/);
+});
+
+test('capture reports startup diagnostics for pending assets, load failures, page errors, and WebGL without polluting open journal lines', async t => {
+  const { runner, input, page, setWebgl, root } = await fixture(t);
+  setWebgl(true);
+  await runner.openAttempt(input);
+
+  const pendingWasm = { resourceType: () => 'fetch', failure: () => null };
+  const abortedMedia = { resourceType: () => 'fetch', failure: () => ({ errorText: 'net::ERR_ABORTED' }) };
+  const failedBundle = { resourceType: () => 'script', failure: () => ({ errorText: 'net::ERR_CONNECTION_REFUSED' }) };
+
+  page.emit('request', pendingWasm);
+  const loadingCapture = await runner.capture(input.attemptId);
+  assert.deepEqual(loadingCapture.diagnostics, {
+    elapsedMs: loadingCapture.diagnostics!.elapsedMs,
+    pendingAssets: 1,
+    failedAssetCount: 0,
+    pageErrorCount: 0,
+    webglAvailable: true,
+  });
+
+  page.emit('requestfinished', pendingWasm);
+  page.emit('request', abortedMedia);
+  page.emit('requestfailed', abortedMedia);
+  page.emit('request', failedBundle);
+  page.emit('requestfailed', failedBundle);
+  page.emit('response', {
+    status: () => 404,
+    url: () => 'http://localhost/Build/Web.wasm.gz',
+    request: () => ({ resourceType: () => 'fetch' }),
+  });
+  page.emit('response', {
+    status: () => 404,
+    url: () => 'http://localhost/favicon.ico',
+    request: () => ({ resourceType: () => 'other' }),
+  });
+  page.emit('pageerror', new Error('CompileError: WebAssembly.instantiate failed'));
+
+  const failedCapture = await runner.capture(input.attemptId);
+  assert.equal(failedCapture.diagnostics?.pendingAssets, 0);
+  assert.equal(failedCapture.diagnostics?.failedAssetCount, 2, 'aborted requests and favicon.ico are ignored');
+  assert.equal(failedCapture.diagnostics?.pageErrorCount, 1);
+  assert.equal(failedCapture.diagnostics?.webglAvailable, true);
+
+  await runner.closeAttempt(input.attemptId);
+  const rawLines = (await readFile(join(root, input.runId, input.attemptId + '.jsonl'), 'utf8'))
+    .trim().split('\n');
+  assert.equal(rawLines.filter(line => /\bopen\b/.test(line)).length, 1,
+    'exactly one open journal line must exist per attempt');
+});

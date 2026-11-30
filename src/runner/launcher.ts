@@ -1,0 +1,84 @@
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { chromium } from 'playwright';
+import type { Browser, BrowserContext, LaunchOptions } from 'playwright';
+import { installControllerBinding } from './bridge.ts';
+import { ChromeRunner } from './browser.ts';
+import { chromeModelLaunchArgs } from './chrome-args.ts';
+import { installEvidenceRoute, LocalRunStore } from './storage.ts';
+
+export { chromeModelLaunchArgs } from './chrome-args.ts';
+
+type PersistentLaunchOptions = NonNullable<Parameters<typeof chromium.launchPersistentContext>[1]>;
+
+export interface ControllerOptions {
+  /** An explicitly trusted controller, served locally. Game URLs enter through openAttempt. */
+  controllerUrl: string;
+  /** Private application data, separate from the directory served over HTTP. */
+  root: string;
+  headless?: boolean;
+}
+
+export function gameBrowserLaunchOptions(headless = false): LaunchOptions {
+  return {
+    channel: 'chrome', headless, chromiumSandbox: true,
+    handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
+  };
+}
+
+export function controllerLaunchOptions(headless = false): PersistentLaunchOptions {
+  return {
+    ...gameBrowserLaunchOptions(headless),
+    serviceWorkers: 'block',
+    viewport: null,
+    // Leave OptimizationHints and component downloads available to Chrome's on-device model.
+    ...chromeModelLaunchArgs(),
+  };
+}
+
+export async function launchController({ controllerUrl, root, headless = false }: ControllerOptions) {
+  const url = new URL(controllerUrl);
+  if (!['http:', 'https:'].includes(url.protocol) || !['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname) ||
+      url.username || url.password) throw new Error('Serve the trusted controller on a loopback HTTP(S) address.');
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const runs = join(root, 'runs');
+  const store = new LocalRunStore(runs);
+  let controller: BrowserContext | undefined;
+  let games: Browser | undefined;
+  let runner: ChromeRunner | undefined;
+  let closing: Promise<void> | undefined;
+  function close() {
+    closing ??= (async () => {
+      try {
+        await runner?.shutdown();
+      } finally {
+        try {
+          await Promise.all([games?.close(), controller?.close()]);
+        } finally {
+          store.close();
+        }
+      }
+    })();
+    return closing;
+  }
+  try {
+    controller = await chromium.launchPersistentContext(
+      join(root, 'profile'),
+      controllerLaunchOptions(headless),
+    );
+    games = await chromium.launch(gameBrowserLaunchOptions(headless));
+    runner = new ChromeRunner(games, runs);
+    const page = controller.pages()[0] ?? await controller.newPage();
+    await installEvidenceRoute(page, store, url.href);
+    await installControllerBinding(page, url, runner, store);
+    const response = await page.goto(url.href, { waitUntil: 'domcontentloaded' });
+    const loaded = new URL(page.url());
+    if (!response?.ok() || loaded.origin !== url.origin || loaded.pathname !== url.pathname) {
+      throw new Error('The trusted controller did not load at its configured URL.');
+    }
+    return { page, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}

@@ -1,0 +1,367 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { FirebaseApp } from 'firebase/app';
+import {
+  FirebaseInferenceAdapter, appCheckFromEnv, buildInferencePrompt, decodeModelOutput,
+  firebaseConfigFromEnv, mapInferenceSource,
+} from '../../src/inference/index.ts';
+import type {
+  AppCheckConfig, FirebaseAIBinding, FirebaseWebConfig, GenerativeModelLike, HybridParamsLike, ModelPart,
+} from '../../src/inference/index.ts';
+import type { DeviceStatus, InferenceRequest } from '../../src/contracts/index.ts';
+
+const config: FirebaseWebConfig = {
+  apiKey: 'placeholder-key',
+  authDomain: 'demo-first-five.firebaseapp.com',
+  projectId: 'demo-first-five',
+  appId: '1:123:web:abc',
+};
+const appCheck: AppCheckConfig = { siteKey: 'placeholder-site-key', debugToken: 'placeholder-debug-token' };
+
+interface Call {
+  parts: ModelPart[];
+  options?: { signal?: AbortSignal };
+}
+
+function fakeModel(options: {
+  reply?: unknown;
+  text?: string;
+  source?: string;
+  fail?: Error;
+  delayMs?: number;
+  progress?: number[];
+  progressError?: Error;
+} = {}) {
+  const model = {
+    calls: [] as Call[],
+    progressSeen: [] as number[],
+    initCalls: 0,
+    async initializeDeviceModel(onProgress?: (value: number) => void) {
+      model.initCalls++;
+      for (const value of options.progress ?? []) {
+        model.progressSeen.push(value);
+        onProgress?.(value);
+      }
+      if (options.progressError) throw options.progressError;
+    },
+    async generateContent(parts: ModelPart[], requestOptions?: { signal?: AbortSignal }) {
+      model.calls.push({ parts, options: requestOptions });
+      if (options.delayMs) await new Promise((resolve) => setTimeout(resolve, options.delayMs));
+      if (options.fail) throw options.fail;
+      const text = options.text ?? JSON.stringify(options.reply ?? { ok: true });
+      return {
+        response: {
+          text: () => text,
+          ...(options.source === undefined ? {} : { inferenceSource: options.source }),
+        },
+      };
+    },
+  };
+  return model;
+}
+
+type Fake = ReturnType<typeof fakeModel>;
+
+function fakeBinding(
+  models: { prefer?: Fake; onDevice?: Fake; cloud?: Fake },
+  log: { apps: unknown[]; appChecks: string[]; modelParams: HybridParamsLike[]; aiCalls: number },
+): FirebaseAIBinding {
+  return {
+    initializeApp(value, name) {
+      log.apps.push({ value, name });
+      return {} as FirebaseApp;
+    },
+    initializeAppCheck(_app, siteKey) {
+      log.appChecks.push(siteKey);
+    },
+    createAI() {
+      log.aiCalls++;
+      return { ai: true };
+    },
+    createModel(_ai, params) {
+      log.modelParams.push(params);
+      const model = params.mode === 'prefer_on_device' ? models.prefer
+        : params.mode === 'only_on_device' ? models.onDevice
+          : params.mode === 'only_in_cloud' ? models.cloud : undefined;
+      if (!model) throw new Error(`Unexpected mode: ${params.mode}`);
+      return model as unknown as GenerativeModelLike;
+    },
+    modes: {
+      PREFER_ON_DEVICE: 'prefer_on_device',
+      ONLY_ON_DEVICE: 'only_on_device',
+      ONLY_IN_CLOUD: 'only_in_cloud',
+    },
+  };
+}
+
+function newLog() {
+  return { apps: [] as unknown[], appChecks: [] as string[], modelParams: [] as HybridParamsLike[], aiCalls: 0 };
+}
+
+function playRequest(allowCloudFrames: boolean): InferenceRequest {
+  return {
+    purpose: 'play',
+    route: 'device-preferred',
+    allowCloudFrames,
+    input: {
+      scenario: { description: 'Move right', observableOutcome: 'The tile moves right.' },
+      image: { mimeType: 'image/jpeg', base64: 'AAAA' },
+      history: [],
+    },
+  };
+}
+
+function reportRequest(allowCloudFrames: boolean): InferenceRequest {
+  return {
+    purpose: 'report',
+    route: 'cloud-only',
+    allowCloudFrames,
+    input: {
+      knowledge: { controls: [], objectives: [], triedPaths: [], limitations: [] },
+      coverage: { discoveryAttempts: 0, scoredAttempts: 0, followUpAttempts: 0, stopReasons: {} },
+      attempts: [],
+      frames: [{ eventId: 'event_a', when: 'before', image: { mimeType: 'image/png', base64: 'AQ==' } }],
+    },
+  };
+}
+
+test('prepareDevice reports checking, clamped progress and ready; App Check is initialized once', async () => {
+  const prefer = fakeModel({ progress: [-0.3, 0.4, 1.7] });
+  const log = newLog();
+  const adapter = new FirebaseInferenceAdapter({
+    config, appCheck, binding: fakeBinding({ prefer }, log),
+  });
+  const statuses: DeviceStatus[] = [];
+  const result = await adapter.prepareDevice((status) => statuses.push(status));
+  assert.deepEqual(result, { state: 'ready' });
+  assert.deepEqual(statuses, [
+    { state: 'checking' },
+    { state: 'downloading', progress: 0 },
+    { state: 'downloading', progress: 0.4 },
+    { state: 'downloading', progress: 1 },
+    { state: 'ready' },
+  ]);
+  assert.equal(prefer.initCalls, 1);
+  assert.equal(log.aiCalls, 1);
+  assert.deepEqual(log.appChecks, ['placeholder-site-key']);
+  assert.equal((globalThis as { FIREBASE_APPCHECK_DEBUG_TOKEN?: string }).FIREBASE_APPCHECK_DEBUG_TOKEN,
+    'placeholder-debug-token');
+  assert.equal(log.modelParams[0]?.mode, 'prefer_on_device');
+  assert.deepEqual(log.modelParams[0]?.inCloudParams, { model: 'gemini-3.5-flash-lite' });
+  assert.equal(adapter.deviceStatus.state, 'ready');
+});
+
+test('prepareDevice reports failure without throwing and cancellation stops preparation', async () => {
+  const failed = new FirebaseInferenceAdapter({
+    config,
+    binding: fakeBinding({ prefer: fakeModel({ progressError: new Error('model missing') }) }, newLog()),
+  });
+  const statuses: DeviceStatus[] = [];
+  assert.deepEqual(await failed.prepareDevice((status) => statuses.push(status)),
+    { state: 'failed', message: 'model missing' });
+  assert.equal(statuses.at(-1)?.state, 'failed');
+
+  let onProgress: ((value: number) => void) | undefined;
+  const slow = fakeModel({ progress: [0.1] });
+  const original = slow.initializeDeviceModel.bind(slow);
+  slow.initializeDeviceModel = async (callback) => {
+    onProgress = callback;
+    await original(callback);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  };
+  const controller = new AbortController();
+  const cancelling = new FirebaseInferenceAdapter({
+    config, binding: fakeBinding({ prefer: slow }, newLog()),
+  });
+  const pending = cancelling.prepareDevice(() => {}, controller.signal);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(onProgress, 'download progress callback should have been invoked');
+  controller.abort();
+  const status = await pending;
+  assert.deepEqual(status, { state: 'failed', message: 'Device preparation was cancelled.' });
+});
+
+test('screenshots stay on device when cloud frame sharing is off', async () => {
+  const prefer = fakeModel({ progress: [1] });
+  const onDevice = fakeModel({ reply: {
+    type: 'act', action: { type: 'key', key: 'ArrowRight' }, expectedChange: 'The tile moves right.',
+  }, source: 'on_device' });
+  const cloud = fakeModel({ reply: { ok: true }, source: 'in_cloud' });
+  const log = newLog();
+  let tick = 0;
+  const adapter = new FirebaseInferenceAdapter({
+    config, cloudModel: 'gemini-4-test', binding: fakeBinding({ prefer, onDevice, cloud }, log),
+    now: () => (tick += 5),
+  });
+  await adapter.prepareDevice(() => {});
+  const reply = await adapter.generate(playRequest(false));
+  assert.deepEqual(reply.trace, { route: 'device-preferred', source: 'device', durationMs: 5 });
+  assert.equal(onDevice.calls.length, 1);
+  assert.equal(prefer.calls.length, 0, 'the prefer-on-device model must not be used for a restricted frame');
+  assert.equal(cloud.calls.length, 0, 'the screenshot must never reach the cloud model');
+  assert.deepEqual(log.modelParams.at(-1), {
+    mode: 'only_on_device',
+  });
+  const [text, image] = onDevice.calls[0]!.parts;
+  assert.match(text?.text ?? '', /current visible game frame/);
+  assert.deepEqual(image?.inlineData, { mimeType: 'image/jpeg', data: 'AAAA' });
+});
+
+test('restricted screenshots fail closed when local inference is unavailable', async () => {
+  const adapter = new FirebaseInferenceAdapter({
+    config, binding: fakeBinding({ cloud: fakeModel() }, newLog()),
+  });
+  await assert.rejects(() => adapter.generate(playRequest(false)), /screenshot was not sent to the cloud/);
+  await adapter.prepareDevice(() => {});
+  const statuses: DeviceStatus[] = [];
+  await adapter.prepareDevice((status) => statuses.push(status));
+  assert.equal(statuses.at(-1)?.state, 'failed');
+});
+
+test('cloud-only report uses ONLY_IN_CLOUD and records the SDK-reported source', async () => {
+  const cloud = fakeModel({ reply: { summary: 'ok', findings: [], leads: [], limitations: [] }, source: 'in_cloud' });
+  const log = newLog();
+  const adapter = new FirebaseInferenceAdapter({
+    config, appCheck, binding: fakeBinding({ cloud }, log),
+  });
+  const reply = await adapter.generate(reportRequest(true));
+  assert.deepEqual(reply.output, { summary: 'ok', findings: [], leads: [], limitations: [] });
+  assert.deepEqual(reply.trace, {
+    route: 'cloud-only', source: 'cloud', durationMs: reply.trace.durationMs, model: 'gemini-3.5-flash-lite',
+  });
+  assert.equal(cloud.calls.length, 1);
+  assert.equal(log.modelParams[0]?.mode, 'only_in_cloud');
+  assert.deepEqual(log.appChecks, ['placeholder-site-key']);
+  assert.equal(cloud.calls[0]!.parts.filter((part) => part.inlineData).length, 1);
+});
+
+test('cloud frame policy is enforced before any model call', async () => {
+  const cloud = fakeModel();
+  const adapter = new FirebaseInferenceAdapter({
+    config, binding: fakeBinding({ cloud }, newLog()),
+  });
+  await assert.rejects(() => adapter.generate(reportRequest(false)), /Cloud frame sharing was not authorized/);
+  assert.equal(cloud.calls.length, 0);
+});
+
+test('source provenance comes from the SDK, not from a guessed route', async () => {
+  assert.equal(mapInferenceSource('on_device', 'device-preferred', false), 'device');
+  assert.equal(mapInferenceSource('in_cloud', 'device-preferred', true), 'cloud');
+  assert.equal(mapInferenceSource(undefined, 'cloud-only', false), 'cloud');
+  assert.equal(mapInferenceSource(undefined, 'device-preferred', true), 'device');
+  assert.throws(() => mapInferenceSource(undefined, 'device-preferred', false), /did not report/);
+
+  const prefer = fakeModel({ progress: [1], reply: { ok: true } });
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer }, newLog()) });
+  await adapter.prepareDevice(() => {});
+  await assert.rejects(() => adapter.generate({
+    purpose: 'discovery', route: 'device-preferred', allowCloudFrames: true,
+    input: { attempts: [] },
+  }), /did not report the inference source/);
+});
+
+test('decoding accepts fenced JSON and rejects prose', () => {
+  assert.deepEqual(decodeModelOutput('```json\n{"ok":true}\n```'), { ok: true });
+  assert.deepEqual(decodeModelOutput(' [1, 2] '), [1, 2]);
+  assert.throws(() => decodeModelOutput('I think so'), /invalid JSON/);
+});
+
+test('cancellation aborts before a model call and propagates SDK aborts', async () => {
+  const prefer = fakeModel({ progress: [1], reply: { ok: true }, fail: new DOMException('aborted', 'AbortError') });
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer }, newLog()) });
+  await adapter.prepareDevice(() => {});
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(() => adapter.generate({
+    purpose: 'discovery', route: 'device-preferred', allowCloudFrames: true, input: { attempts: [] },
+  }, controller.signal), { name: 'AbortError' });
+  assert.equal(prefer.calls.length, 0);
+});
+
+test('prompts include the image once, cap selected frames, and reject invalid screenshots', () => {
+  const play = buildInferencePrompt(playRequest(false));
+  assert.equal(play.filter((part) => part.inlineData).length, 1);
+  assert.match(play[0]?.text ?? '', /"type":"wait","durationMs":2000/);
+  assert.match(play[0]?.text ?? '', /"outcome":"completed"\|"loss"\|"blocked"/);
+  assert.match(play[0]?.text ?? '', /loading bar, loading\/splash screen/i);
+  assert.match(play[0]?.text ?? '', /visible start\/play\/skip\/continue button/i);
+  const discoveryPrompt = buildInferencePrompt({
+    purpose: 'discovery',
+    route: 'device-preferred',
+    allowCloudFrames: false,
+    input: { attempts: [] },
+  });
+  assert.match(discoveryPrompt[0]?.text ?? '', /persistent startup or loading failure in limitations/i);
+  const reportPrompt = buildInferencePrompt({
+    purpose: 'report',
+    route: 'cloud-only',
+    allowCloudFrames: false,
+    input: {
+      knowledge: { controls: [], objectives: [], triedPaths: [], limitations: [] },
+      coverage: { discoveryAttempts: 0, scoredAttempts: 0, followUpAttempts: 0, stopReasons: {} },
+      attempts: [],
+      frames: [],
+    },
+  });
+  assert.match(reportPrompt[0]?.text ?? '', /persistent startup or loading failures as limitations/i);
+  const request: InferenceRequest = {
+    purpose: 'follow-up', route: 'cloud-only', allowCloudFrames: true,
+    input: {
+      knowledge: { controls: [], objectives: [], triedPaths: [], limitations: [] },
+      coverage: { discoveryAttempts: 0, scoredAttempts: 0, followUpAttempts: 0, stopReasons: {} },
+      attempts: [],
+      frames: Array.from({ length: 7 }, (_, index) => ({
+        eventId: `event_${index}` as const,
+        when: 'before' as const,
+        image: { mimeType: 'image/png' as const, base64: 'AQ==' },
+      })),
+    },
+  };
+  assert.equal(buildInferencePrompt(request).filter((part) => part.inlineData).length, 4);
+  const badImage: InferenceRequest = {
+    purpose: 'play', route: 'device-preferred', allowCloudFrames: false,
+    input: {
+      scenario: { description: 'Move right', observableOutcome: 'The tile moves right.' },
+      image: { mimeType: 'image/gif' as never, base64: 'AAAA' }, history: [],
+    },
+  };
+  assert.throws(() => buildInferencePrompt(badImage), /Invalid game screenshot/);
+});
+
+test('public config helpers require the four Firebase web fields', () => {
+  const source: Record<string, string | undefined> = {
+    FIRST_FIVE_FIREBASE_API_KEY: 'key', FIRST_FIVE_FIREBASE_AUTH_DOMAIN: 'domain',
+    FIRST_FIVE_FIREBASE_PROJECT_ID: 'project', FIRST_FIVE_FIREBASE_APP_ID: 'app',
+  };
+  assert.deepEqual(firebaseConfigFromEnv(source), {
+    apiKey: 'key', authDomain: 'domain', projectId: 'project', appId: 'app',
+  });
+  delete source.FIRST_FIVE_FIREBASE_API_KEY;
+  assert.equal(firebaseConfigFromEnv(source), null);
+  source.FIRST_FIVE_FIREBASE_API_KEY = 'key';
+  source.FIRST_FIVE_FIREBASE_STORAGE_BUCKET = 'bucket';
+  assert.deepEqual(firebaseConfigFromEnv(source), {
+    apiKey: 'key', authDomain: 'domain', projectId: 'project', appId: 'app', storageBucket: 'bucket',
+  });
+  assert.equal(appCheckFromEnv(source), null);
+  source.FIRST_FIVE_APP_CHECK_SITE_KEY = 'site';
+  assert.deepEqual(appCheckFromEnv(source), { siteKey: 'site' });
+});
+
+test('v4 directional shorthand resolves only to learned arrow controls', async () => {
+  for (const [action, expected] of [
+    [{ type: 'right' }, { type: 'key', key: 'ArrowRight' }],
+    [{ type: 'key', key: 'Right', holdMs: 100 }, { type: 'key', key: 'ArrowRight', holdMs: 100 }],
+    [{ type: 'left' }, { type: 'left' }],
+    [{ type: 'click', key: 'Right' }, { type: 'click', key: 'Right' }],
+  ]) {
+    const reply = { type: 'act', action, expectedChange: 'Move one cell.' };
+    const prefer = fakeModel({ reply, source: 'on_device' });
+    const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer }, newLog()) });
+    const request = playRequest(true);
+    assert.ok(request.purpose === 'play');
+    request.input.knowledge = { controls: ['ArrowRight'], objectives: [], limitations: [], triedPaths: [] };
+    const result = await adapter.generate(request);
+    assert.deepEqual(result.output, { ...reply, action: expected });
+  }
+});

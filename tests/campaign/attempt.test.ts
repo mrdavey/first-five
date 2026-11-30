@@ -1,0 +1,794 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createCampaign } from '../../src/campaign/index.ts';
+import { createCloudInvestigator } from '../../src/investigator/index.ts';
+import { getReportCoverage, getReportNextStep, resolveReplayEvidence } from '../../src/contracts/index.ts';
+import type {
+  ActionExecution, AttemptId, BrowserRunner, DeviceStatus, EvidenceFile, ExecuteAction, FollowUpRequest,
+  InferenceAdapter, InferenceReply, InferenceRequest, OpenAttempt, RunRecord, RunStore, StartupDiagnostics,
+} from '../../src/contracts/index.ts';
+
+type PlayRequest = Extract<InferenceRequest, { purpose: 'play' }>;
+type Video = Extract<EvidenceFile, { kind: 'video' }>;
+
+const at = '2026-11-29T10:00:00.000Z';
+const scenario = {
+  description: 'Open Help, then return to the board.',
+  observableOutcome: 'The Help overlay disappears and the board reappears.',
+};
+const game = {
+  gameUrl: 'http://localhost:4173/game',
+  limits: { scoredAttempts: 1 },
+};
+
+function reply(output: unknown, source: 'device' | 'cloud' = 'device'): InferenceReply {
+  return { output, trace: { route: 'device-preferred', source, durationMs: 25 } };
+}
+
+function createHarness(
+  play: (request: PlayRequest, signal?: AbortSignal) => InferenceReply | Promise<InferenceReply>,
+  hooks: {
+    prepareDevice?: InferenceAdapter['prepareDevice'];
+    onOpen?: (input: OpenAttempt) => void | Promise<void>;
+    onExecute?: (input: ExecuteAction, defaultExecution: ActionExecution) => ActionExecution | Promise<ActionExecution>;
+    onClose?: (attemptId: AttemptId, video: Video) => Video | null | Promise<Video | null>;
+  } = {},
+) {
+  const opens: OpenAttempt[] = [];
+  const actions: ExecuteAction[] = [];
+  const closes: AttemptId[] = [];
+  const snapshots: RunRecord[] = [];
+  let active: AttemptId | undefined;
+  let frameSequence = 0;
+  let boardState = 'board';
+
+  const runner: BrowserRunner = {
+    async openAttempt(input) {
+      assert.equal(active, undefined, 'each context must close before the next context opens');
+      active = input.attemptId;
+      opens.push(input);
+      boardState = 'board';
+      await hooks.onOpen?.(input);
+    },
+    async capture(attemptId) {
+      assert.equal(active, attemptId);
+      const suffix = ++frameSequence;
+      const evidence = { id: `evidence_${suffix}`, attemptId, kind: 'frame', mimeType: 'image/png' } as const;
+      return {
+        observation: {
+          id: `observation_${suffix}`, frameId: evidence.id, capturedAt: at, width: 640, height: 480,
+        },
+        evidence,
+        image: { mimeType: 'image/png', base64: Buffer.from(boardState).toString('base64') },
+      };
+    },
+    async execute(input) {
+      assert.equal(active, input.attemptId);
+      actions.push(input);
+      const defaultExecution: ActionExecution = {
+        actionId: input.actionId, startedAt: at, videoOffsetMs: 225, observationToInputMs: 30, result: 'applied',
+      };
+      const execution = hooks.onExecute ? await hooks.onExecute(input, defaultExecution) : defaultExecution;
+      if (execution.result === 'applied' && input.action.type === 'click') {
+        boardState = boardState === 'board' ? 'help' : 'board';
+      }
+      return execution;
+    },
+    async closeAttempt(attemptId) {
+      assert.equal(active, attemptId);
+      closes.push(attemptId);
+      const video = { id: `evidence_video_${opens.length}`, kind: 'video', mimeType: 'video/webm', attemptId } as const;
+      const evidence = hooks.onClose ? await hooks.onClose(attemptId, video) : video;
+      active = undefined;
+      return evidence;
+    },
+  };
+
+  const inference: InferenceAdapter = {
+    prepareDevice: hooks.prepareDevice ?? (async (onStatus) => {
+      const status = { state: 'ready' } as const;
+      onStatus(status);
+      return status;
+    }),
+    async generate(request, signal) {
+      if (request.purpose === 'plan') {
+        assert.equal(request.input.count, 1);
+        return reply([scenario]);
+      }
+      if (request.purpose === 'discovery') {
+        return reply({ controls: ['Click Help or Close.'], objectives: [], triedPaths: [], limitations: [] });
+      }
+      assert.equal(request.purpose, 'play', 'the campaign leaves cloud investigation to its caller');
+      if (request.input.scenario.description === scenario.description ||
+          request.input.scenario.description === 'Retry closing Help.') return play(request, signal);
+      return reply({ type: 'finish', outcome: 'completed', detail: 'The board and Help button are visible.' });
+    },
+  };
+
+  const store: RunStore = {
+    async listRuns() {
+      const latest = snapshots.at(-1);
+      return latest ? [structuredClone(latest)] : [];
+    },
+    async loadRun(runId) {
+      return structuredClone(snapshots.findLast(({ id }) => id === runId) ?? null);
+    },
+    async saveRun(run, previousRevision) {
+      assert.equal(previousRevision, snapshots.at(-1)?.revision ?? null);
+      assert.equal(run.revision, previousRevision === null ? 0 : previousRevision + 1);
+      snapshots.push(structuredClone(run));
+    },
+  };
+
+  return { campaign: createCampaign({ runner, inference, store }), opens, actions, closes, snapshots, store };
+}
+
+function scoredAttempt(run: RunRecord) {
+  const scored = run.scenarios.find(({ kind }) => kind === 'scored');
+  assert.ok(scored);
+  const attempt = run.attempts.find(({ scenarioId }) => scenarioId === scored.id);
+  assert.ok(attempt);
+  return attempt;
+}
+
+test('uses the captured result to recover from a failed action and saves actual provenance', async () => {
+  const seen: Array<{ image: string; results: string[] }> = [];
+  const { campaign, actions, opens, closes } = createHarness(
+    ({ input }) => {
+      seen.push({
+        image: Buffer.from(input.image.base64, 'base64').toString(),
+        results: input.history.map(({ result }) => result),
+      });
+      switch (input.history.length) {
+        case 0:
+          return reply({ type: 'act', action: { type: 'key', key: 'Enter' }, expectedChange: 'Help opens.' }, 'cloud');
+        case 1:
+          return reply({
+            type: 'act', action: { type: 'click', x: 0.9, y: 0.1 }, expectedChange: 'Help opens.',
+            previousObservedChange: 'Enter failed and the board stayed visible.',
+          });
+        case 2:
+          return reply({
+            type: 'act', action: { type: 'click', x: 0.8, y: 0.2 }, expectedChange: 'Help closes.',
+            previousObservedChange: 'Clicking Help opened the overlay.',
+          });
+        default:
+          return reply({
+            type: 'finish', outcome: 'completed', detail: 'The board appeared after Close.',
+            previousObservedChange: 'The overlay disappeared.',
+          });
+      }
+    },
+    {
+      onExecute({ action }, execution) {
+        return action.type === 'key' ? { ...execution, result: 'failed', detail: 'The window lost focus.' } : execution;
+      },
+    },
+  );
+  const run = await campaign.start({ ...game, allowCloudFrames: true }, { signal: new AbortController().signal });
+  const attempt = scoredAttempt(run);
+  assert.equal(run.phase, 'investigating');
+  assert.deepEqual(seen, [
+    { image: 'board', results: [] },
+    { image: 'board', results: ['failed'] },
+    { image: 'help', results: ['failed', 'applied'] },
+    { image: 'board', results: ['failed', 'applied', 'applied'] },
+  ]);
+  assert.deepEqual(actions.map(({ action }) => action.type), ['key', 'click', 'click']);
+  assert.deepEqual(closes, opens.map(({ attemptId }) => attemptId));
+  assert.equal(attempt.decisions, 4);
+  assert.equal(attempt.outcome?.stopReason, 'completed');
+  assert.equal(attempt.outcome?.observedOutcome, 'The board appeared after Close.');
+  assert.deepEqual(attempt.events.map(({ result, inference, observedChange }) => ({
+    result, source: inference.source, observedChange,
+  })), [
+    { result: 'failed', source: 'cloud', observedChange: 'Enter failed and the board stayed visible.' },
+    { result: 'applied', source: 'device', observedChange: 'Clicking Help opened the overlay.' },
+    { result: 'applied', source: 'device', observedChange: 'The overlay disappeared.' },
+  ]);
+  assert.equal(attempt.lastInference?.source, 'device');
+  const lastAction = attempt.events.at(-1);
+  assert.ok(lastAction);
+  const replay = resolveReplayEvidence(run, lastAction.id);
+  assert.equal(replay?.event.expectedChange, 'Help closes.');
+  assert.equal(replay?.event.videoOffsetMs, 225);
+  assert.equal(replay?.event.observationToInputMs, 30);
+  assert.equal(replay?.video.attemptId, attempt.id);
+  assert.ok(replay?.before.id);
+  assert.ok(replay?.after.id);
+});
+
+test('rejects invalid actions and bounds retries, even if the model keeps proposing them', async () => {
+  let calls = 0;
+  const { campaign, actions } = createHarness(() => {
+    calls++;
+    return reply({ type: 'act', action: { type: 'key', key: 'Control+L' }, expectedChange: 'Focus address bar.' });
+  });
+  const run = await campaign.start(game, { signal: new AbortController().signal });
+  const attempt = scoredAttempt(run);
+  assert.equal(run.phase, 'investigating');
+  assert.equal(calls, 2);
+  assert.equal(attempt.decisions, 2);
+  assert.equal(attempt.outcome?.stopReason, 'model-error');
+  assert.equal(actions.length, 0);
+  assert.deepEqual(attempt.events, []);
+});
+
+test('checkpoints a transport failure as a model error without inventing an action', async () => {
+  let calls = 0;
+  const { campaign, actions, snapshots } = createHarness(() => {
+    calls++;
+    throw new Error('The player connection was interrupted.');
+  });
+  const run = await campaign.start(game, { signal: new AbortController().signal });
+  const attempt = scoredAttempt(run);
+  assert.equal(calls, 1);
+  assert.equal(actions.length, 0);
+  assert.equal(attempt.outcome?.stopReason, 'model-error');
+  assert.ok(attempt.evidence.some(({ kind }) => kind === 'video'));
+  assert.deepEqual(snapshots.at(-1), run);
+});
+
+test('never applies a cloud decision based on a restricted frame', async () => {
+  const sources: string[] = [];
+  const permissions: boolean[] = [];
+  const { campaign, actions } = createHarness((request) => {
+    permissions.push(request.allowCloudFrames);
+    return reply({ type: 'act', action: { type: 'click', x: 0.9, y: 0.1 }, expectedChange: 'Help opens.' }, 'cloud');
+  });
+  const run = await campaign.start(game, {
+    signal: new AbortController().signal,
+    onProgress: ({ inference }) => { if (inference) sources.push(inference.source); },
+  });
+  const attempt = scoredAttempt(run);
+  assert.equal(run.input.allowCloudFrames, false);
+  assert.deepEqual(permissions, [false]);
+  assert.equal(attempt.outcome?.stopReason, 'model-error');
+  assert.equal(actions.length, 0);
+  assert.notEqual(attempt.lastInference?.source, 'cloud');
+  assert.ok(sources.length > 0 && sources.every((source) => source === 'device'));
+});
+
+test('surfaces device unavailability and records authorized cloud fallback within the attempt budget', async () => {
+  const statuses: DeviceStatus[] = [];
+  let calls = 0;
+  const { campaign, actions } = createHarness((request) => {
+    assert.equal(request.allowCloudFrames, true);
+    calls++;
+    return reply({ type: 'act', action: { type: 'wait', durationMs: 1 }, expectedChange: 'The title stays visible.' }, 'cloud');
+  }, {
+    async prepareDevice(onStatus) {
+      onStatus({ state: 'checking' });
+      return { state: 'unavailable' };
+    },
+  });
+  const run = await campaign.start({
+    ...game, allowCloudFrames: true, limits: { ...game.limits, maxDecisionsPerAttempt: 1 },
+  }, {
+    signal: new AbortController().signal,
+    onProgress: ({ device }) => { if (device) statuses.push(device); },
+  });
+  const attempt = scoredAttempt(run);
+  assert.deepEqual(statuses, [{ state: 'checking' }, { state: 'unavailable' }]);
+  assert.equal(calls, 1);
+  assert.equal(actions.length, 1);
+  assert.equal(attempt.outcome?.stopReason, 'decision-limit');
+  assert.deepEqual(attempt.lastInference, { route: 'device-preferred', source: 'cloud', durationMs: 25 });
+  assert.equal(attempt.events[0]?.inference.source, 'cloud');
+});
+
+test('stops at the configured decision limit and retains the last action and screenshot', async () => {
+  let calls = 0;
+  const { campaign, actions } = createHarness(() => {
+    calls++;
+    return reply({ type: 'act', action: { type: 'wait', durationMs: 1 }, expectedChange: 'A tile appears.' });
+  });
+  const run = await campaign.start(game, { signal: new AbortController().signal });
+  const attempt = scoredAttempt(run);
+  assert.equal(calls, 20);
+  assert.equal(actions.length, 20);
+  assert.equal(attempt.decisions, 20);
+  assert.equal(attempt.outcome?.stopReason, 'decision-limit');
+  const finalEvent = attempt.events.at(-1);
+  assert.ok(finalEvent?.afterObservationId);
+  assert.ok(finalEvent.observedChange);
+  assert.ok(resolveReplayEvidence(run, finalEvent.id));
+});
+
+test('times out while waiting for an unresponsive player and flushes the recording', { timeout: 2_000 }, async () => {
+  let playerSignal: AbortSignal | undefined;
+  const late = Promise.withResolvers<InferenceReply>();
+  const { campaign, actions, closes, opens } = createHarness((_, signal) => {
+    playerSignal = signal;
+    return late.promise;
+  });
+  const keepAlive = new AbortController();
+  const timer = delay(1_500, undefined, { signal: keepAlive.signal }).catch(() => {});
+  try {
+    const run = await campaign.start({ ...game, limits: { ...game.limits, maxAttemptMs: 100 } }, {
+      signal: new AbortController().signal,
+    });
+    const attempt = scoredAttempt(run);
+    assert.equal(playerSignal?.aborted, true);
+    assert.equal(attempt.outcome?.stopReason, 'time-limit');
+    assert.ok(attempt.evidence.some(({ kind }) => kind === 'video'));
+    assert.deepEqual(closes, opens.map(({ attemptId }) => attemptId));
+    late.resolve(reply({ type: 'act', action: { type: 'key', key: 'Enter' }, expectedChange: 'Help opens.' }));
+    await delay(0);
+    assert.equal(actions.length, 0);
+  } finally {
+    keepAlive.abort();
+    await timer;
+  }
+});
+
+test('Stop discards a late decision and checkpoints paired frames after the recording flush', { timeout: 2_000 }, async () => {
+  const waitingForModel = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<InferenceReply>();
+  const flushing = Promise.withResolvers<void>();
+  const flushed = Promise.withResolvers<void>();
+  const abort = new AbortController();
+  let activeScoredId: AttemptId | undefined;
+  const { campaign, snapshots, actions } = createHarness(
+    ({ input }) => {
+      if (input.history.length === 0) {
+        return reply({ type: 'act', action: { type: 'click', x: 0.9, y: 0.1 }, expectedChange: 'Help opens.' });
+      }
+      waitingForModel.resolve();
+      return late.promise;
+    },
+    {
+      onOpen({ attemptId }) {
+        activeScoredId = attemptId;
+      },
+      async onClose(attemptId, video) {
+        if (abort.signal.aborted && attemptId === activeScoredId) {
+          flushing.resolve();
+          await flushed.promise;
+        }
+        return video;
+      },
+    },
+  );
+  const execution = campaign.start(game, { signal: abort.signal });
+  await waitingForModel.promise;
+  abort.abort();
+  await flushing.promise;
+  assert.ok(!snapshots.some(({ phase }) => phase === 'stopped'));
+  late.resolve(reply({ type: 'act', action: { type: 'key', key: 'Enter' }, expectedChange: 'Help closes.' }));
+  flushed.resolve();
+  const run = await execution;
+  const attempt = scoredAttempt(run);
+  assert.equal(run.phase, 'stopped');
+  assert.equal(attempt.outcome?.stopReason, 'cancelled');
+  assert.equal(actions.length, 1);
+  const event = attempt.events[0];
+  assert.ok(event);
+  assert.equal(resolveReplayEvidence(run, event.id)?.video.attemptId, attempt.id);
+  assert.deepEqual(snapshots.at(-1), run);
+});
+
+test('Stop closes a context even when its open call has not completed', { timeout: 2_000 }, async () => {
+  const opening = Promise.withResolvers<void>();
+  const opened = Promise.withResolvers<void>();
+  const abort = new AbortController();
+  const { campaign, opens, actions, closes } = createHarness(
+    () => { throw new Error('Stop during open must not reach the scored player.'); },
+    {
+      onOpen() {
+        opening.resolve();
+        return opened.promise;
+      },
+      onClose() {
+        opened.resolve();
+        return null;
+      },
+    },
+  );
+  const execution = campaign.start(game, { signal: abort.signal });
+  await opening.promise;
+  abort.abort();
+  const run = await execution;
+  assert.equal(run.phase, 'stopped');
+  assert.equal(run.attempts.length, 1);
+  assert.equal(run.attempts[0]?.outcome?.stopReason, 'cancelled');
+  assert.deepEqual(closes, opens.map(({ attemptId }) => attemptId));
+  assert.equal(actions.length, 0);
+});
+
+test('Stop preserves a cancelled input and its before frame while the runner closes', { timeout: 2_000 }, async () => {
+  const executing = Promise.withResolvers<ActionExecution>();
+  const finished = Promise.withResolvers<ActionExecution>();
+  const abort = new AbortController();
+  const { campaign, actions } = createHarness(
+    () => reply({ type: 'act', action: { type: 'key', key: 'Enter', holdMs: 750 }, expectedChange: 'Help opens.' }),
+    {
+      onExecute(_, execution) {
+        executing.resolve(execution);
+        return finished.promise;
+      },
+      async onClose(_, video) {
+        if (abort.signal.aborted) {
+          const execution = await executing.promise;
+          finished.resolve({ ...execution, result: 'cancelled', detail: 'Released the key on Stop.' });
+          await finished.promise;
+        }
+        return video;
+      },
+    },
+  );
+  const running = campaign.start(game, { signal: abort.signal });
+  const execution = await executing.promise;
+  abort.abort();
+  const run = await running;
+  const attempt = scoredAttempt(run);
+  const event = attempt.events[0];
+  assert.ok(event);
+  assert.equal(run.phase, 'stopped');
+  assert.equal(actions.length, 1);
+  assert.equal(attempt.outcome?.stopReason, 'cancelled');
+  assert.equal(event.result, 'cancelled');
+  assert.equal(event.actionId, execution.actionId);
+  assert.equal(event.beforeObservationId, attempt.observations[0]?.id);
+  assert.equal(event.afterObservationId, undefined);
+  assert.ok(attempt.evidence.some(({ kind }) => kind === 'video'));
+  assert.equal(resolveReplayEvidence(run, event.id), null);
+});
+
+test('runs a saved follow-up with its reserved IDs and checkpoints its terminal outcome', async () => {
+  const { campaign, store, opens, closes } = createHarness(() =>
+    reply({ type: 'finish', outcome: 'loss', detail: 'The game displayed its ordinary loss screen.' }),
+  );
+  const options = { signal: new AbortController().signal };
+  const run = await campaign.start(game, options);
+  const request: FollowUpRequest = {
+    scenario: {
+      id: 'scenario_retry_help', kind: 'follow-up', description: 'Retry closing Help.',
+      observableOutcome: 'Close removes the overlay.',
+    },
+    attemptId: 'attempt_retry_help',
+    rationale: 'Check if the result repeats from a fresh board.',
+    inference: { route: 'cloud-only', source: 'cloud', durationMs: 500 },
+  };
+  const reserved: RunRecord = {
+    ...run, revision: run.revision + 1, phase: 'follow-up',
+    scenarios: [...run.scenarios, request.scenario], followUp: { status: 'requested', request },
+  };
+  await store.saveRun(reserved, run.revision);
+  assert.equal(getReportNextStep(reserved), 'run-follow-up');
+  const played = await campaign.playFollowUp(reserved, options);
+  assert.equal(played.attempts.length, run.attempts.length + 1);
+  const attempt = played.attempts.at(-1);
+  assert.equal(attempt?.id, request.attemptId);
+  assert.equal(attempt?.scenarioId, request.scenario.id);
+  assert.equal(attempt?.outcome?.stopReason, 'loss');
+  assert.equal(getReportNextStep(played), 'synthesize');
+  assert.equal(opens.at(-1)?.attemptId, request.attemptId);
+  assert.equal(closes.at(-1), request.attemptId);
+  assert.deepEqual(await store.loadRun(run.id), played);
+  const launches = opens.length;
+  assert.deepEqual(await campaign.playFollowUp(played, options), played);
+  assert.equal(opens.length, launches, 'retry must reuse the saved attempt');
+});
+
+test('delayed startup waits within the attempt budget before loss, operates visible start controls, and reaches gameplay in fresh contexts with frame privacy', async () => {
+  type Stage = 'loading-0' | 'loading-50' | 'title-start' | 'live-street' | 'live-moved';
+  let stage: Stage = 'loading-0';
+  let waitCountInAttempt = 0;
+
+  const opens: OpenAttempt[] = [];
+  const closes: AttemptId[] = [];
+  const executed: ExecuteAction[] = [];
+  const snapshots: RunRecord[] = [];
+  let active: AttemptId | undefined;
+  let frameSeq = 0;
+
+  const runner: BrowserRunner = {
+    async openAttempt(input) {
+      assert.equal(active, undefined, 'previous context must close before opening next');
+      active = input.attemptId;
+      stage = 'loading-0';
+      waitCountInAttempt = 0;
+      opens.push(input);
+    },
+    async capture(attemptId) {
+      assert.equal(active, attemptId);
+      const id = ++frameSeq;
+      const evidence = { id: `evidence_delayed_${id}`, attemptId, kind: 'frame', mimeType: 'image/png' } as const;
+      const diagnostics: StartupDiagnostics = {
+        elapsedMs: waitCountInAttempt * 2_000 + 180,
+        pendingAssets: stage === 'loading-0' ? 2 : 0,
+        failedAssetCount: 0,
+        pageErrorCount: 0,
+        webglAvailable: true,
+      };
+      return {
+        observation: { id: `observation_delayed_${id}`, frameId: evidence.id, capturedAt: at, width: 960, height: 640 },
+        evidence,
+        image: { mimeType: 'image/png', base64: Buffer.from(stage).toString('base64') },
+        diagnostics,
+      };
+    },
+    async execute(input) {
+      assert.equal(active, input.attemptId);
+      executed.push(input);
+      if (input.action.type === 'wait') {
+        waitCountInAttempt++;
+        if (stage === 'loading-0') stage = 'loading-50';
+        else if (stage === 'loading-50') stage = 'title-start';
+      } else if (input.action.type === 'click' && stage === 'title-start') {
+        stage = 'live-street';
+      } else if (input.action.type === 'key' && stage === 'live-street') {
+        stage = 'live-moved';
+      }
+      return {
+        actionId: input.actionId,
+        startedAt: at,
+        videoOffsetMs: 300 + executed.length * 100,
+        observationToInputMs: 20,
+        result: 'applied',
+      };
+    },
+    async closeAttempt(attemptId) {
+      assert.equal(active, attemptId);
+      closes.push(attemptId);
+      active = undefined;
+      return { id: `evidence_delayed_video_${closes.length}`, kind: 'video', mimeType: 'video/webm', attemptId };
+    },
+  };
+
+  const store: RunStore = {
+    async listRuns() { return snapshots.length ? [structuredClone(snapshots.at(-1)!)] : []; },
+    async loadRun(id) { return structuredClone(snapshots.findLast((r) => r.id === id) ?? null); },
+    async saveRun(run, prev) {
+      assert.equal(prev, snapshots.at(-1)?.revision ?? null);
+      snapshots.push(structuredClone(run));
+    },
+  };
+
+  const inference: InferenceAdapter = {
+    async prepareDevice(onStatus) {
+      const ready = { state: 'ready' } as const;
+      onStatus(ready);
+      return ready;
+    },
+    async generate(request) {
+      if (request.purpose === 'discovery') {
+        return reply({
+          controls: ['Click Start button, then press ArrowRight to steer.'],
+          objectives: ['Advance down the street.'],
+          triedPaths: ['Waited for loading, clicked Start, steered right.'],
+          limitations: ['Frame sharing disabled.'],
+        });
+      }
+      if (request.purpose === 'plan') {
+        return reply([{
+          description: 'Start a run after loading and steer right.',
+          observableOutcome: 'The player moves right in live gameplay.',
+        }]);
+      }
+      assert.equal(request.purpose, 'play');
+      assert.equal(request.allowCloudFrames, false, 'frame privacy must stay enforced');
+      const visible = Buffer.from(request.input.image.base64, 'base64').toString();
+      if (visible === 'loading-0') {
+        // Simulate Revision 56 premature Nano loss output on Frame 0 before waiting.
+        return reply({ type: 'finish', outcome: 'loss', detail: 'Loading Paris...' });
+      }
+      if (visible === 'loading-50') {
+        // Model chooses explicit startup wait while loading progresses.
+        return reply({
+          type: 'act',
+          action: { type: 'wait', durationMs: 50 },
+          expectedChange: 'The game finishes loading and shows its start screen.',
+        });
+      }
+      if (visible === 'title-start') {
+        return reply({
+          type: 'act',
+          action: { type: 'click', x: 0.25, y: 0.58 },
+          expectedChange: 'Clicking Start enters live street gameplay.',
+          previousObservedChange: 'Loading completed and the Start screen appeared.',
+        });
+      }
+      if (visible === 'live-street') {
+        return reply({
+          type: 'act',
+          action: { type: 'key', key: 'ArrowRight', holdMs: 350 },
+          expectedChange: 'The character steers right.',
+          previousObservedChange: 'Live gameplay appeared after clicking Start.',
+        });
+      }
+      return reply({
+        type: 'finish',
+        outcome: 'completed',
+        detail: 'Observed lateral movement in live gameplay.',
+        previousObservedChange: 'The character steered right.',
+      });
+    },
+  };
+
+  const campaign = createCampaign({ runner, inference, store });
+  const run = await campaign.start(
+    { gameUrl: 'http://127.0.0.1:4173/delayed', allowCloudFrames: false, limits: { scoredAttempts: 1 } },
+    { signal: new AbortController().signal },
+  );
+
+  assert.equal(run.phase, 'investigating');
+  assert.equal(opens.length, 3, '2 discovery + 1 scored in separate fresh contexts');
+  assert.deepEqual(closes, opens.map((o) => o.attemptId));
+  for (const attempt of run.attempts) {
+    assert.equal(attempt.outcome?.stopReason, 'completed');
+    assert.deepEqual(
+      attempt.events.map((e) => e.action.type),
+      ['wait', 'wait', 'click', 'key'],
+      'waited twice through loading, operated Start control, then applied gameplay key',
+    );
+    assert.ok(attempt.events.every((e) => e.inference.source === 'device'));
+  }
+  const scored = scoredAttempt(run);
+  const gameplayEvent = scored.events.at(-1)!;
+  assert.ok(resolveReplayEvidence(run, gameplayEvent.id), 'gameplay action has replayable paired frames and video');
+});
+
+test('persistent failed startup records blocked stopReason and surfaces tester limitations in discovery and cloud report', async () => {
+  const opens: OpenAttempt[] = [];
+  const snapshots: RunRecord[] = [];
+  let active: AttemptId | undefined;
+  let frameSeq = 0;
+
+  const runner: BrowserRunner = {
+    async openAttempt(input) {
+      assert.equal(active, undefined);
+      active = input.attemptId;
+      opens.push(input);
+    },
+    async capture(attemptId) {
+      assert.equal(active, attemptId);
+      const id = ++frameSeq;
+      const evidence = { id: `evidence_fail_${id}`, attemptId, kind: 'frame', mimeType: 'image/png' } as const;
+      return {
+        observation: { id: `observation_fail_${id}`, frameId: evidence.id, capturedAt: at, width: 960, height: 640 },
+        evidence,
+        image: { mimeType: 'image/png', base64: Buffer.from('stuck-loading-screen').toString('base64') },
+        diagnostics: {
+          elapsedMs: 1_200,
+          pendingAssets: 0,
+          failedAssetCount: 1,
+          pageErrorCount: 1,
+          webglAvailable: false,
+        },
+      };
+    },
+    async execute(input) {
+      assert.equal(active, input.attemptId);
+      return {
+        actionId: input.actionId,
+        startedAt: at,
+        videoOffsetMs: 200,
+        observationToInputMs: 15,
+        result: 'applied',
+      };
+    },
+    async closeAttempt(attemptId) {
+      assert.equal(active, attemptId);
+      active = undefined;
+      return { id: `evidence_fail_video_${opens.length}`, kind: 'video', mimeType: 'video/webm', attemptId };
+    },
+  };
+
+  const store: RunStore = {
+    async listRuns() { return snapshots.length ? [structuredClone(snapshots.at(-1)!)] : []; },
+    async loadRun(id) { return structuredClone(snapshots.findLast((r) => r.id === id) ?? null); },
+    async saveRun(run, prev) {
+      assert.equal(prev, snapshots.at(-1)?.revision ?? null);
+      snapshots.push(structuredClone(run));
+    },
+  };
+
+  const inference: InferenceAdapter = {
+    async prepareDevice(onStatus) {
+      const ready = { state: 'ready' } as const;
+      onStatus(ready);
+      return ready;
+    },
+    async generate(request) {
+      if (request.purpose === 'discovery') {
+        return reply({ controls: [], objectives: [], triedPaths: [], limitations: [] });
+      }
+      if (request.purpose === 'plan') {
+        return reply([{
+          description: 'Attempt to enter gameplay from the opening screen.',
+          observableOutcome: 'Gameplay HUD appears or startup failure is confirmed.',
+        }]);
+      }
+      if (request.purpose === 'play') {
+        return reply({ type: 'finish', outcome: 'loss', detail: 'Game failed to load.' });
+      }
+      if (request.purpose === 'follow-up') {
+        return {
+          output: null,
+          trace: { route: 'cloud-only', source: 'cloud', durationMs: 120, model: 'gemini-3.5-flash-lite' },
+        };
+      }
+      return {
+        output: {
+          summary: 'Startup never reached interactive gameplay.',
+          findings: [],
+          leads: [],
+          limitations: [],
+        },
+        trace: { route: 'cloud-only', source: 'cloud', durationMs: 140, model: 'gemini-3.5-flash-lite' },
+      };
+    },
+  };
+
+  const campaign = createCampaign({ runner, inference, store });
+  const played = await campaign.start(
+    { gameUrl: 'http://127.0.0.1:4173/broken-load', allowCloudFrames: false, limits: { scoredAttempts: 1, maxAttemptMs: 400 } },
+    { signal: new AbortController().signal },
+  );
+
+  assert.equal(played.phase, 'investigating');
+  assert.equal(played.attempts.length, 3);
+  for (const attempt of played.attempts) {
+    assert.equal(attempt.outcome?.stopReason, 'blocked', 'persistent startup failure must record blocked, never loss');
+    assert.match(attempt.outcome?.observedOutcome ?? '', /Tester limitation:.*WebGL unavailable.*1 failed asset request.*1 uncaught page error/);
+    assert.equal(attempt.events.length, 1, 'confirmed once with a bounded wait before stopping blocked');
+    assert.equal(attempt.events[0]?.action.type, 'wait');
+  }
+  assert.ok(
+    played.knowledge?.limitations.some((item) => /Tester limitation:.*startup/i.test(item)),
+    'discovery knowledge records persistent startup failure as a tester limitation',
+  );
+
+  const investigator = createCloudInvestigator({ inference, store });
+  const completed = await investigator.investigate(played, { signal: new AbortController().signal });
+  assert.equal(completed.phase, 'completed');
+  assert.deepEqual(getReportCoverage(completed).stopReasons, { blocked: 3 });
+  assert.ok(
+    completed.report?.limitations.some((item) => /Tester limitation:.*startup failed or never became playable/i.test(item)),
+    'cloud report records persistent startup failure as a tester limitation',
+  );
+});
+
+test('preserves ordinary gameplay loss after interactive play and cancels cleanly during a startup wait', { timeout: 2_000 }, async () => {
+  const { campaign: lossCampaign } = createHarness(({ input }) => {
+    if (input.history.length === 0) {
+      return reply({ type: 'act', action: { type: 'click', x: 0.5, y: 0.5 }, expectedChange: 'Reveal hazard tile.' });
+    }
+    return reply({
+      type: 'finish',
+      outcome: 'loss',
+      detail: 'Game over — no turns left; click Reset to start again.',
+      previousObservedChange: 'Revealed a miss and exhausted turns.',
+    });
+  });
+  const lossRun = await lossCampaign.start(game, { signal: new AbortController().signal });
+  const lossAttempt = scoredAttempt(lossRun);
+  assert.equal(lossAttempt.outcome?.stopReason, 'loss');
+  assert.match(lossAttempt.outcome?.observedOutcome ?? '', /Game over/);
+
+  const abort = new AbortController();
+  const waitStarted = Promise.withResolvers<void>();
+  const { campaign: stopCampaign, closes, opens } = createHarness(
+    () => reply({ type: 'finish', outcome: 'loss', detail: 'Loading level...' }),
+    {
+      async onExecute(input, execution) {
+        if (input.action.type === 'wait') {
+          waitStarted.resolve();
+          await delay(500, undefined, { signal: abort.signal }).catch(() => {});
+          return { ...execution, result: 'cancelled', detail: 'Stopped during startup wait.' };
+        }
+        return execution;
+      },
+    },
+  );
+  const running = stopCampaign.start(game, { signal: abort.signal });
+  await waitStarted.promise;
+  abort.abort();
+  const stoppedRun = await running;
+  assert.equal(stoppedRun.phase, 'stopped');
+  assert.equal(stoppedRun.attempts.at(-1)?.outcome?.stopReason, 'cancelled');
+  assert.deepEqual(closes, opens.map((o) => o.attemptId));
+});

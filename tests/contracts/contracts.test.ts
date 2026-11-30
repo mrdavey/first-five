@@ -1,0 +1,211 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  CONTROLLER_BRIDGE_VERSION, DEFAULT_RUN_LIMITS, INPUT_LIMITS, assertCloudFramePolicy, createId,
+  gameActionSchema, getReportCoverage, getReportNextStep, isRecordId, modelOutputSchemas, normalizeRunInput,
+  parseModelOutput, parseReportCorrection, requiresDeviceOnly, resolveReplayEvidence, validateReportDraft,
+  validateScenarioBatch,
+} from '../../src/contracts/index.ts';
+import type { BridgeRequest, EventId, InferenceRequest, ReportCorrectionFeedback } from '../../src/contracts/index.ts';
+import { RUN_EXAMPLES } from '../../src/contracts/examples.ts';
+import { z } from 'zod';
+
+test('accepts URL-only localhost and public games, with configurable attempt budgets', () => {
+  assert.deepEqual(normalizeRunInput({ gameUrl: ' http://localhost:4173 ' }), {
+    input: { gameUrl: 'http://localhost:4173/', allowCloudFrames: false },
+    limits: DEFAULT_RUN_LIMITS,
+  });
+  assert.deepEqual(normalizeRunInput({
+    gameUrl: 'https://games.example/play?mode=two#game',
+    instructions: ' Arrow keys to move ',
+    allowCloudFrames: true,
+    limits: { scoredAttempts: 400 },
+  }), {
+    input: {
+      gameUrl: 'https://games.example/play?mode=two#game',
+      instructions: 'Arrow keys to move',
+      allowCloudFrames: true,
+    },
+    limits: { ...DEFAULT_RUN_LIMITS, scoredAttempts: 400 },
+  });
+  for (const gameUrl of ['/game', 'http:game', 'file:///tmp/game.html', 'https://me:secret@example.com']) {
+    assert.throws(() => normalizeRunInput({ gameUrl }));
+  }
+  for (const scoredAttempts of [0, 1_001, 2.5]) {
+    assert.throws(() => normalizeRunInput({ gameUrl: 'https://games.example/', limits: { scoredAttempts } }));
+  }
+});
+
+test('IDs carry their record kind and do not change across serialization', () => {
+  const kinds = ['run', 'scenario', 'attempt', 'action', 'event', 'observation', 'evidence'] as const;
+  for (const kind of kinds) {
+    const id = createId(kind);
+    assert.match(id, new RegExp(`^${kind}_[a-f0-9-]{36}$`));
+    assert.equal(isRecordId(kind, id), true);
+    assert.notEqual(id, createId(kind));
+  }
+  assert.equal(isRecordId('evidence', 'evidence_../video'), false);
+  assert.equal(isRecordId('evidence', 'event_help_close'), false);
+  const request: BridgeRequest = {
+    version: CONTROLLER_BRIDGE_VERSION,
+    method: 'closeAttempt',
+    args: ['attempt_example'],
+  };
+  assert.deepEqual(JSON.parse(JSON.stringify(request)), request);
+  assert.deepEqual(JSON.parse(JSON.stringify(RUN_EXAMPLES.completed)), RUN_EXAMPLES.completed);
+});
+
+test('accepts bounded input and rejects browser commands or over-budget actions', () => {
+  for (const action of [
+    { type: 'key', key: 'ArrowRight', holdMs: INPUT_LIMITS.holdMs },
+    { type: 'click', x: 0, y: 1, button: 'right' },
+    { type: 'scroll', x: 0.5, y: 0.5, deltaX: -INPUT_LIMITS.scrollPx, deltaY: 0 },
+    { type: 'wait', durationMs: INPUT_LIMITS.waitMs },
+  ]) {
+    assert.deepEqual(gameActionSchema.parse(action), action);
+  }
+  for (const action of [
+    { type: 'key', key: 'Control+L' },
+    { type: 'key', key: 'ArrowRight', holdMs: 1_000 },
+    { type: 'click', x: -0.01, y: Infinity },
+    { type: 'scroll', x: 0, y: 0, deltaX: 0, deltaY: 1_201 },
+    { type: 'wait', durationMs: 2_001 },
+    { type: 'goto', url: 'https://example.org' },
+    { type: 'click', x: 0.3, y: 0.4, selector: '#close' },
+  ]) {
+    assert.throws(() => gameActionSchema.parse(action));
+  }
+});
+
+test('checks game decisions and distinct scored plans from untrusted model output', () => {
+  const decision = {
+    type: 'act', action: { type: 'key', key: 'a' },
+    expectedChange: 'Move left', previousObservedChange: 'The board opened.',
+  };
+  assert.deepEqual(parseModelOutput('play', decision), decision);
+  assert.throws(() => parseModelOutput('play', { ...decision, expectedChange: ' ' }));
+  assert.deepEqual(parseModelOutput('play', { type: 'finish', outcome: 'loss', detail: 'Game over.' }),
+    { type: 'finish', outcome: 'loss', detail: 'Game over.' });
+  assert.equal(parseModelOutput('follow-up', null), null);
+
+  const drafts = [
+    { description: 'Open   Help', observableOutcome: 'Help is visible.' },
+    { description: 'Close Help', observableOutcome: 'The board is visible.' },
+  ];
+  assert.deepEqual(validateScenarioBatch(drafts, 2), drafts);
+  assert.throws(() => validateScenarioBatch(drafts, 20), /Expected 20/);
+  assert.throws(() => validateScenarioBatch([...drafts, {
+    description: ' open help ', observableOutcome: 'Visible instructions.',
+  }], 3), /must be distinct/);
+  for (const schema of Object.values(modelOutputSchemas)) {
+    assert.doesNotThrow(() => z.toJSONSchema(schema));
+  }
+});
+
+test('only sends image inputs through an authorized cloud route', () => {
+  const image = { mimeType: 'image/png', base64: 'YWJj' } as const;
+  const knowledge = RUN_EXAMPLES.planning.knowledge!;
+  const play: InferenceRequest = {
+    purpose: 'play', route: 'device-preferred', allowCloudFrames: false,
+    input: {
+      scenario: { description: 'Click Help', observableOutcome: 'Help opens' },
+      image, history: [],
+    },
+  };
+  assert.equal(requiresDeviceOnly(play), true);
+  assert.equal(requiresDeviceOnly({ ...play, allowCloudFrames: true }), false);
+  const report: InferenceRequest = {
+    purpose: 'report', route: 'cloud-only', allowCloudFrames: false,
+    input: {
+      knowledge, coverage: getReportCoverage(RUN_EXAMPLES.reporting), attempts: [],
+      frames: [{ eventId: 'event_help_close', when: 'before', image }],
+    },
+  };
+  assert.throws(() => assertCloudFramePolicy(report), /not authorized/);
+  assert.doesNotThrow(() => assertCloudFramePolicy({ ...report, allowCloudFrames: true }));
+  assert.doesNotThrow(() => assertCloudFramePolicy({ ...report, input: { ...report.input, frames: [] } }));
+});
+
+test('resolves action citations to paired frames and the same attempt video', () => {
+  const run = RUN_EXAMPLES.completed;
+  const replay = resolveReplayEvidence(run, 'event_help_close');
+  assert.equal(replay?.event.videoOffsetMs, 1_000);
+  assert.equal(replay?.before.id, 'evidence_help_before');
+  assert.equal(replay?.after.id, 'evidence_help_after');
+  assert.equal(replay?.video.id, 'evidence_help_video');
+  assert.equal(resolveReplayEvidence(run, 'event_unknown'), null);
+  const incomplete = structuredClone(run);
+  const attempt = incomplete.attempts.find(({ id }) => id === 'attempt_help')!;
+  attempt.evidence = attempt.evidence.filter(({ id }) => id !== 'evidence_help_after');
+  assert.equal(resolveReplayEvidence(incomplete, 'event_help_close'), null);
+
+  const { summary, findings, leads, limitations } = run.report!;
+  const draft = { summary, findings, leads, limitations };
+  assert.deepEqual(validateReportDraft(run, draft), draft);
+  assert.throws(() => validateReportDraft(incomplete, draft), /no replay evidence/);
+  for (const eventIds of [['event_missing'], ['event_help_close', 'event_help_close']] satisfies EventId[][]) {
+    assert.throws(() => validateReportDraft(run, { ...draft, findings: [{ ...findings[0], eventIds }] }));
+  }
+  assert.throws(() => validateReportDraft(run, { ...draft, findings: Array(4).fill(findings[0]) }));
+  assert.deepEqual(validateReportDraft(run, { ...draft, findings: [] }).findings, []);
+});
+
+test('publishes consistent phase snapshots and counts recorded outcomes separately', () => {
+  for (const [phase, record] of Object.entries(RUN_EXAMPLES)) assert.equal(record.phase, phase);
+  assert.deepEqual(getReportCoverage(RUN_EXAMPLES.completed), {
+    discoveryAttempts: 2, scoredAttempts: 2, followUpAttempts: 1, stopReasons: { completed: 4, loss: 1 },
+  });
+  assert.deepEqual(getReportCoverage(RUN_EXAMPLES.stopped), {
+    discoveryAttempts: 2, scoredAttempts: 1, followUpAttempts: 0, stopReasons: { completed: 2, cancelled: 1 },
+  });
+});
+
+test('report retries resume from saved investigation checkpoints without replaying games', () => {
+  assert.equal(getReportNextStep(RUN_EXAMPLES.scored), null);
+  assert.equal(getReportNextStep(RUN_EXAMPLES.stopped), null);
+  assert.equal(getReportNextStep(RUN_EXAMPLES.investigating), 'request-follow-up');
+  assert.equal(getReportNextStep(RUN_EXAMPLES['follow-up']), 'run-follow-up');
+  assert.equal(getReportNextStep(RUN_EXAMPLES.reporting), 'synthesize');
+  assert.equal(getReportNextStep(RUN_EXAMPLES.failed), 'synthesize');
+  assert.equal(getReportNextStep(RUN_EXAMPLES.completed), 'done');
+
+  const skipped = { ...RUN_EXAMPLES.investigating, followUp: { status: 'skipped', reason: 'No lead.' } } as const;
+  assert.equal(getReportNextStep(skipped), 'synthesize');
+
+  const followUp = RUN_EXAMPLES['follow-up'].followUp;
+  const attempts = RUN_EXAMPLES.reporting.attempts;
+  assert.equal(getReportNextStep({ ...RUN_EXAMPLES.reporting, followUp }), 'synthesize');
+  assert.equal(getReportNextStep({ ...RUN_EXAMPLES.reporting, attempts: attempts.slice(0, -1) }), null);
+  assert.equal(getReportNextStep({ ...RUN_EXAMPLES.reporting, followUp: { status: 'pending' } }), null);
+  assert.equal(getReportNextStep({ ...RUN_EXAMPLES.investigating, attempts: attempts.slice(1, -1) }), null);
+  const partial = { ...attempts.at(-1)!, outcome: undefined };
+  assert.equal(getReportNextStep({
+    ...RUN_EXAMPLES.reporting, followUp, attempts: [...attempts.slice(0, -1), partial],
+  }), null);
+});
+
+test('validates shared report correction feedback and rejects untyped or out-of-range retries', () => {
+  const valid: ReportCorrectionFeedback = {
+    attempt: 1,
+    maxAttempts: 2,
+    error: 'Previous report reply failed validation: Report event has no replay evidence: event_missing.',
+    rejectedEventIds: ['attempt_help', 'event_missing'],
+    eligibleEventIds: ['event_help_close', 'event_help_repeat_close'],
+  };
+  assert.deepEqual(parseReportCorrection(valid), valid);
+  assert.deepEqual(parseReportCorrection({ ...valid, rejectedEventIds: [], eligibleEventIds: [] }), {
+    ...valid,
+    rejectedEventIds: [],
+    eligibleEventIds: [],
+  });
+
+  for (const invalid of [
+    'invalid-citations',
+    { ...valid, attempt: 0 },
+    { ...valid, attempt: 3, maxAttempts: 2 },
+    { ...valid, error: '   ' },
+    { ...valid, eligibleEventIds: ['attempt_help'] },
+  ]) {
+    assert.throws(() => parseReportCorrection(invalid));
+  }
+});

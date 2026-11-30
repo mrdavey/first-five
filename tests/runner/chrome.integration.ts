@@ -1,0 +1,561 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { RequestListener } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright';
+import type { BrowserContext, Page } from 'playwright';
+import { createServer as createViteServer } from 'vite';
+import { createId } from '../../src/contracts/index.ts';
+import type {
+  AttemptId, BridgeRequest, CapturedObservation, ControllerBridge, GameAction,
+} from '../../src/contracts/index.ts';
+import {
+  CHROME_MODEL_SERVICE_FEATURE,
+  RETAINED_CHROME_DISABLED_FEATURES,
+} from '../../src/runner/chrome-args.ts';
+import { launchController } from '../../src/runner/launcher.ts';
+import { probeLaunchOptions } from '../../tools/hybrid-probe/launch.ts';
+
+async function serve(t: TestContext, handler: RequestListener): Promise<string> {
+  const server = createServer(handler);
+  const ready = once(server, 'listening');
+  server.listen(0, '127.0.0.1');
+  await ready;
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  });
+  return 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+}
+
+type Method = BridgeRequest['method'];
+function call<M extends Method>(
+  page: Page, method: M, ...args: Parameters<ControllerBridge[M]>
+): Promise<Awaited<ReturnType<ControllerBridge[M]>>> {
+  return page.evaluate(({ method, args }) => {
+    const bridge = Reflect.get(window, '__firstFiveBridge');
+    return bridge({ version: 1, method, args });
+  }, { method, args });
+}
+
+async function pixel(page: Page, imageUrl: string): Promise<number[]> {
+  return page.evaluate(async url => {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(img, 0, 0, 1, 1);
+    return Array.from(ctx.getImageData(0, 0, 1, 1).data).slice(0, 3);
+  }, imageUrl);
+}
+
+const colors = {
+  fresh: [224, 16, 16],
+  key: [16, 224, 16],
+  click: [16, 16, 224],
+  wheel: [224, 224, 16],
+  released: [16, 224, 224],
+};
+
+// A previously used origin or a controller binding in the game changes its initial color.
+const game = `<!doctype html><html><body><script>
+const paint = rgb => document.documentElement.style.backgroundColor = 'rgb(' + rgb + ')';
+const used = localStorage.visited || document.cookie || typeof window.__firstFiveBridge !== 'undefined';
+paint(used ? '0,0,0' : '224,16,16');
+localStorage.visited = '1';
+document.cookie = 'visited=1; SameSite=Strict';
+addEventListener('keydown', event => {
+  if (event.key === 'ArrowRight') paint('16,224,16');
+  if (event.key === 'ArrowLeft') navigator.sendBeacon('/held');
+});
+addEventListener('keyup', event => { if (event.key === 'ArrowLeft') paint('16,224,224'); });
+addEventListener('click', event => {
+  if (Math.abs(event.clientX / innerWidth - .8) < .02 &&
+      Math.abs(event.clientY / innerHeight - .75) < .02) paint('16,16,224');
+});
+addEventListener('wheel', event => { if (event.deltaY > 0) paint('224,224,16'); });
+</script></body></html>`;
+
+function looksLike(actual: number[], expected: number[]) {
+  // VP9/RGB-YUV conversion on installed Chrome shifts saturated channels by up to
+  // about 32 values while preserving each color's normalized channel signature.
+  // Compare signatures: the measured codec drift stays under 0.2 L1, while two
+  // different fixture colors are at least 0.8 apart.
+  const signature = (rgb: number[]) => {
+    const total = rgb.reduce((sum, channel) => sum + channel, 0);
+    assert.ok(total > 120, 'expected a visible frame, got RGB ' + rgb);
+    return rgb.map(channel => channel / total);
+  };
+  const actualSignature = signature(actual);
+  const expectedSignature = signature(expected);
+  const distance = actualSignature.reduce((sum, share, index) =>
+    sum + Math.abs(share - expectedSignature[index]!), 0);
+  assert.ok(distance <= 0.22,
+    'expected RGB ' + expected + ', got ' + actual + ' (signature distance ' + distance.toFixed(3) + ')');
+}
+
+async function seekPixel(page: Page, url: string, seconds: number): Promise<number[]> {
+  return page.evaluate(async ({ url, seconds }) => {
+    const video = document.createElement('video');
+    video.muted = true;
+    video.preload = 'auto';
+    const waitFor = (event: string) => new Promise<void>((resolve, reject) => {
+      const timeout = window.setTimeout(() => reject(Error('Video timed out waiting for ' + event)), 5_000);
+      video.addEventListener(event, () => {
+        clearTimeout(timeout);
+        resolve();
+      }, { once: true });
+      video.addEventListener('error', () => {
+        clearTimeout(timeout);
+        reject(Error(video.error?.message));
+      }, { once: true });
+    });
+    const loaded = waitFor('loadeddata');
+    video.src = url;
+    document.body.append(video);
+    try {
+      await loaded;
+      const seeked = waitFor('seeked');
+      video.currentTime = seconds;
+      await seeked;
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(video, 0, 0, 1, 1);
+      return Array.from(ctx.getImageData(0, 0, 1, 1).data).slice(0, 3);
+    } finally {
+      video.removeAttribute('src');
+      video.load();
+      video.remove();
+    }
+  }, { url, seconds });
+}
+
+test('installed Chrome isolates attempts, applies inputs and seeks stopped evidence', {
+  timeout: 60_000,
+}, async t => {
+  const held = Promise.withResolvers<void>();
+  const gameUrl = await serve(t, (request, response) => {
+    if (request.url === '/held') {
+      held.resolve();
+      response.writeHead(204).end();
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'text/html' }).end(game);
+  });
+  const controllerUrl = await serve(t, (request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end(request.url === '/' ? '<iframe src="/child"></iframe>' : '<title>Child</title>');
+  });
+  const root = await mkdtemp(join(tmpdir(), 'first-five-chrome-'));
+  try {
+    const session = await launchController({ controllerUrl, root, headless: true });
+    try {
+      const { page } = session;
+      await page.waitForLoadState('load');
+      const child = page.frame({ url: controllerUrl + '/child' });
+      assert.ok(child, 'controller subframe loaded');
+      assert.equal(await child.evaluate(async () => {
+        try {
+          await Reflect.get(window, '__firstFiveBridge')({ version: 1, method: 'listRuns', args: [] });
+          return true;
+        } catch { return false; }
+      }), false, 'only the top-level controller can call the bridge');
+      assert.deepEqual(await call(page, 'listRuns'), []);
+      const runId = createId('run');
+      const first = createId('attempt');
+      await call(page, 'openAttempt', { runId, attemptId: first, gameUrl });
+      const capture = async (id: AttemptId, expected: number[]) => {
+        const frame = await call(page, 'capture', id);
+        const url = await call(page, 'evidenceUrl', runId, frame.evidence.id);
+        looksLike(await pixel(page, url), expected);
+        return frame;
+      };
+      const execute = (frame: CapturedObservation, action: GameAction) => call(page, 'execute', {
+        attemptId: frame.evidence.attemptId, actionId: createId('action'),
+        beforeObservationId: frame.observation.id, action,
+      });
+      const initial = await capture(first, colors.fresh);
+      assert.equal(typeof initial.diagnostics?.elapsedMs, 'number');
+      assert.equal(initial.diagnostics?.failedAssetCount, 0);
+      assert.equal(initial.diagnostics?.pageErrorCount, 0);
+      assert.equal(typeof initial.diagnostics?.webglAvailable, 'boolean');
+      await assert.rejects(execute(initial, { type: 'click', x: 1.01, y: .75 }));
+      // Keep several encoded frames on either side of each cited input.
+      await delay(400);
+      const key = await execute(initial, { type: 'key', key: 'ArrowRight' });
+      assert.equal(key.result, 'applied');
+      assert.ok(key.observationToInputMs >= 350);
+      const green = await capture(first, colors.key);
+      const wait = await execute(green, { type: 'wait', durationMs: 450 });
+      assert.equal(wait.result, 'applied');
+      const afterWait = await capture(first, colors.key);
+      const click = await execute(afterWait, { type: 'click', x: .8, y: .75 });
+      assert.equal(click.result, 'applied');
+      assert.ok(click.videoOffsetMs > key.videoOffsetMs);
+      const blue = await capture(first, colors.click);
+      await delay(450);
+      const wheel = await execute(blue, { type: 'scroll', x: .8, y: .75, deltaX: 0, deltaY: 120 });
+      assert.equal(wheel.result, 'applied');
+      await delay(100); // Chrome may deliver wheel input on the next animation frame.
+      const yellow = await capture(first, colors.wheel);
+      const pending = execute(yellow, { type: 'key', key: 'ArrowLeft', holdMs: 750 });
+      await Promise.race([held.promise, delay(4_000, null, { ref: false }).then(() => {
+        throw Error('Game did not observe ArrowLeft keydown.');
+      })]);
+      const [cancelled, video] = await Promise.all([pending, call(page, 'closeAttempt', first)]);
+      assert.equal(cancelled.result, 'cancelled');
+      assert.ok(video);
+      await call(page, 'closeAttempt', first);
+      await assert.rejects(call(page, 'capture', first));
+      const url = await call(page, 'evidenceUrl', runId, video.id);
+      const journal = (await readFile(join(root, 'runs', runId, first + '.jsonl'), 'utf8'))
+        .trimEnd().split('\n').map(line => JSON.parse(line));
+      const stopped = journal.find(event => event.type === 'action' && event.actionId === cancelled.actionId);
+      assert.equal(stopped?.result, 'cancelled');
+      assert.equal(stopped?.beforeObservationId, yellow.observation.id);
+      const released = journal.find(event => event.type === 'frame' && event.afterActionId === cancelled.actionId);
+      assert.ok(released, 'Stop saved the frame following key release');
+      const afterUrl = await call(page, 'evidenceUrl', runId, released.evidence.id);
+      looksLike(await pixel(page, afterUrl), colors.released);
+      assert.equal(await child.evaluate(async url => (await fetch(url)).status, afterUrl), 403);
+      const range = await page.evaluate(async (url: string) => {
+        const response = await fetch(url, { headers: { Range: 'bytes=0-3' } });
+        return [response.status, ...new Uint8Array(await response.arrayBuffer())];
+      }, url);
+      assert.deepEqual(range, [206, 0x1a, 0x45, 0xdf, 0xa3]); // WebM header
+      looksLike(await seekPixel(page, url, (click.videoOffsetMs - 180) / 1000), colors.key);
+      looksLike(await seekPixel(page, url, (click.videoOffsetMs + 180) / 1000), colors.click);
+      const second = createId('attempt');
+      await call(page, 'openAttempt', { runId, attemptId: second, gameUrl });
+      await capture(second, colors.fresh);
+      await call(page, 'closeAttempt', second);
+      await page.evaluate(() => localStorage.setItem('profile-marker', 'first-launch'));
+    } finally {
+      await session.close();
+    }
+    const reopened = await launchController({ controllerUrl, root, headless: true });
+    try {
+      assert.equal(await reopened.page.evaluate(() => localStorage.getItem('profile-marker')), 'first-launch');
+    } finally {
+      await reopened.close();
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+async function assertModelCommandLine(context: BrowserContext): Promise<void> {
+  const versionPage = await context.newPage();
+  try {
+    await versionPage.goto('chrome://version');
+    const commandLine = await versionPage.locator('#command_line').innerText();
+    assert.equal(/--disable-component-update(?:\s|$)/.test(commandLine), false,
+      'component updates must remain enabled for OptimizationGuideModelsManifest');
+    assert.equal(/--disable-background-networking(?:\s|$)/.test(commandLine), false,
+      'background networking must remain enabled for model manifest and weight downloads');
+    assert.equal(/--no-sandbox(?:\s|$)/.test(commandLine), false,
+      'Chrome sandbox must remain enabled');
+
+    assert.match(commandLine, /AIApiFoundationalModel:model_version\/v4\b/,
+      'the model-capable profile must request the v4 foundation model');
+
+    const matches = [...commandLine.matchAll(/--disable-features=([^\s]+)/g)];
+    assert.equal(matches.length, 1,
+      'ignoreDefaultArgs must strip Playwright default --disable-features before adding the filtered list');
+    const disabled = matches[0]![1]!.split(',');
+    assert.equal(disabled.includes(CHROME_MODEL_SERVICE_FEATURE), false,
+      'OptimizationHints must not be disabled on model-capable Chrome profiles');
+    for (const feature of RETAINED_CHROME_DISABLED_FEATURES) {
+      assert.ok(disabled.includes(feature), `expected "${feature}" to remain disabled`);
+    }
+  } finally {
+    await versionPage.close();
+  }
+}
+
+test('controller launcher and hybrid probe preserve unrelated disabled features while enabling model startup flags', {
+  timeout: 60_000,
+}, async t => {
+  const controllerUrl = await serve(t, (_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html' }).end('<title>Controller</title>');
+  });
+  const root = await mkdtemp(join(tmpdir(), 'first-five-flags-controller-'));
+  const probeProfile = await mkdtemp(join(tmpdir(), 'first-five-flags-probe-'));
+  try {
+    const session = await launchController({ controllerUrl, root, headless: true });
+    try {
+      await assertModelCommandLine(session.page.context());
+    } finally {
+      await session.close();
+    }
+
+    const probeContext = await chromium.launchPersistentContext(
+      probeProfile,
+      probeLaunchOptions({ headless: true }),
+    );
+    try {
+      await assertModelCommandLine(probeContext);
+    } finally {
+      await probeContext.close();
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(probeProfile, { recursive: true, force: true });
+  }
+});
+
+const headlessLinuxWithoutDisplay =
+  process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
+
+test('headed controller launcher starts Chrome on-device model service for production text-and-image inputs from a user gesture', {
+  timeout: 60_000,
+  skip: headlessLinuxWithoutDisplay,
+}, async t => {
+  const repoRoot = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+  const gameUrl = await serve(t, (_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html' }).end(game);
+  });
+
+  const root = await mkdtemp(join(tmpdir(), 'first-five-headed-model-'));
+  let vite: Awaited<ReturnType<typeof createViteServer>> | undefined;
+  try {
+    // Keep Vite's plugin signature identical to the other browser suites so parallel
+    // verification never invalidates node_modules/.vite mid-run.
+    vite = await createViteServer({
+      configFile: join(repoRoot, 'vite.config.ts'),
+      root: repoRoot,
+      server: {
+        host: '127.0.0.1',
+        port: 0,
+        strictPort: false,
+        watch: { ignored: ['**/.first-five/**'] },
+      },
+    });
+    await vite.listen();
+    const vitePort = (vite.httpServer?.address() as AddressInfo).port;
+    const controllerUrl = `http://127.0.0.1:${vitePort}/tools/hybrid-probe/probe.html`;
+
+    const session = await launchController({ controllerUrl, root, headless: false });
+    try {
+      const { page } = session;
+      await page.waitForLoadState('load');
+      await page.evaluate(async ({ inferenceUrl, targetGameUrl, runId, attemptId, actionId }) => {
+        const { FirebaseInferenceAdapter, buildInferencePrompt } =
+          await import(inferenceUrl) as typeof import('../../src/inference/index.ts');
+        const button = document.createElement('button');
+        button.id = 'launcher-gesture-check';
+        button.type = 'button';
+        button.textContent = 'Check launcher gesture';
+        document.body.append(button);
+
+        button.addEventListener('click', async () => {
+          const userActivation = navigator.userActivation.isActive;
+
+          const calls: Array<{
+            method: string;
+            options?: unknown;
+            value?: string;
+            expectedInputs?: unknown;
+            expectedOutputs?: unknown;
+            hasMonitor?: boolean;
+            serviceError?: string | null;
+          }> = [];
+          const lm = Reflect.get(globalThis, 'LanguageModel') as {
+            availability(options?: unknown): Promise<string>;
+            create(options?: Record<string, unknown>): Promise<{ destroy?: () => void }>;
+          } | undefined;
+          const prepareAbort = new AbortController();
+
+          if (lm) {
+            const origAvail = lm.availability.bind(lm);
+            const origCreate = lm.create.bind(lm);
+            lm.availability = async (options?: unknown) => {
+              const entry: (typeof calls)[number] = { method: 'availability', options };
+              calls.push(entry);
+              const raced = await Promise.race([
+                origAvail(options),
+                new Promise<'pending-manifest'>((resolveRace) =>
+                  setTimeout(() => resolveRace('pending-manifest'), 10_000)),
+              ]);
+              entry.value = raced;
+              // Returning 'downloadable' when manifest fetch is still in flight lets
+              // FirebaseInferenceAdapter exercise LanguageModel.create immediately so
+              // we still verify Chrome's on-device service is running without stalling.
+              return raced === 'pending-manifest' ? 'downloadable' : raced;
+            };
+            lm.create = async (options?: Record<string, unknown>) => {
+              const entry: (typeof calls)[number] = {
+                method: 'create',
+                expectedInputs: options?.expectedInputs,
+                expectedOutputs: options?.expectedOutputs,
+                hasMonitor: typeof options?.monitor === 'function',
+                serviceError: null,
+              };
+              calls.push(entry);
+              const createAbort = new AbortController();
+              const stopTimer = setTimeout(() => createAbort.abort(), 400);
+              try {
+                const created = await origCreate({ ...options, signal: createAbort.signal });
+                created?.destroy?.();
+              } catch (error) {
+                const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+                if (/service is not running/i.test(text)) {
+                  entry.serviceError = text;
+                }
+              } finally {
+                clearTimeout(stopTimer);
+              }
+              prepareAbort.abort();
+              throw new DOMException('Inference was cancelled.', 'AbortError');
+            };
+          }
+
+          const adapter = new FirebaseInferenceAdapter({
+            config: {
+              apiKey: 'placeholder-public-api-key',
+              authDomain: 'demo-first-five.firebaseapp.com',
+              projectId: 'demo-first-five',
+              appId: '1:1234567890:web:abcdef123456',
+            },
+          });
+          const statuses: unknown[] = [];
+          const deviceStatus = await adapter.prepareDevice(
+            (status) => statuses.push(status),
+            prepareAbort.signal,
+          );
+
+          const bridge = Reflect.get(window, '__firstFiveBridge');
+          await bridge({
+            version: 1,
+            method: 'openAttempt',
+            args: [{ runId, attemptId, gameUrl: targetGameUrl }],
+          });
+          const initial = await bridge({ version: 1, method: 'capture', args: [attemptId] });
+          const parts = buildInferencePrompt({
+            purpose: 'play',
+            route: 'device-preferred',
+            allowCloudFrames: false,
+            input: {
+              scenario: { description: 'Press ArrowRight', observableOutcome: 'Viewport turns green' },
+              image: initial.image,
+              history: [],
+            },
+          });
+          const inline = parts[1]?.inlineData;
+          if (!inline) throw new Error('Missing inline screenshot part.');
+          const blob = await (await fetch(`data:${inline.mimeType};base64,${inline.data}`)).blob();
+          const bitmap = await createImageBitmap(blob);
+          const bitmapSize = { width: bitmap.width, height: bitmap.height };
+          bitmap.close();
+
+          await bridge({
+            version: 1,
+            method: 'execute',
+            args: [{
+              attemptId,
+              actionId,
+              beforeObservationId: initial.observation.id,
+              action: { type: 'key', key: 'ArrowRight' },
+            }],
+          });
+          const after = await bridge({ version: 1, method: 'capture', args: [attemptId] });
+          const video = await bridge({ version: 1, method: 'closeAttempt', args: [attemptId] });
+
+          Reflect.set(window, '__gestureCheck', {
+            hasLanguageModel: Boolean(lm),
+            userActivation,
+            deviceStatus,
+            statuses,
+            calls,
+            partCount: parts.length,
+            bitmapSize,
+            runId,
+            initialEvidenceId: initial.evidence.id,
+            afterEvidenceId: after.evidence.id,
+            videoId: video?.id ?? null,
+          });
+        });
+      }, {
+        inferenceUrl: '/src/inference/index.ts',
+        targetGameUrl: gameUrl,
+        runId: createId('run'),
+        attemptId: createId('attempt'),
+        actionId: createId('action'),
+      });
+
+      await page.click('#launcher-gesture-check');
+      await page.waitForFunction(() => Reflect.get(window, '__gestureCheck') !== undefined, null, {
+        timeout: 30_000,
+      });
+      const check = await page.evaluate(() => Reflect.get(window, '__gestureCheck') as {
+        hasLanguageModel: boolean;
+        userActivation: boolean;
+        calls: Array<{
+          method: string;
+          options?: { expectedInputs?: unknown; expectedOutputs?: unknown };
+          value?: string;
+          expectedInputs?: unknown;
+          expectedOutputs?: unknown;
+          hasMonitor?: boolean;
+          serviceError?: string | null;
+        }>;
+        partCount: number;
+        bitmapSize: { width: number; height: number };
+        runId: `run_${string}`;
+        initialEvidenceId: `evidence_${string}`;
+        afterEvidenceId: `evidence_${string}`;
+        videoId: `evidence_${string}` | null;
+      });
+
+      assert.equal(check.hasLanguageModel, true, 'headed Chrome exposes LanguageModel');
+      assert.equal(check.userActivation, true, 'click carries transient user activation');
+      assert.equal(check.partCount, 2);
+      assert.deepEqual(check.bitmapSize, { width: 960, height: 640 });
+      assert.ok(check.videoId, 'attempt recording flushed while model startup flags were active');
+
+      const initialUrl = await call(page, 'evidenceUrl', check.runId, check.initialEvidenceId);
+      const afterUrl = await call(page, 'evidenceUrl', check.runId, check.afterEvidenceId);
+      const videoUrl = await call(page, 'evidenceUrl', check.runId, check.videoId);
+      looksLike(await pixel(page, initialUrl), colors.fresh);
+      looksLike(await pixel(page, afterUrl), colors.key);
+      const header = await page.evaluate(async (url: string) => {
+        const response = await fetch(url, { headers: { Range: 'bytes=0-3' } });
+        return [response.status, ...new Uint8Array(await response.arrayBuffer())];
+      }, videoUrl);
+      assert.deepEqual(header, [206, 0x1a, 0x45, 0xdf, 0xa3]);
+
+      const expectedModalities = {
+        expectedInputs: [{ type: 'text', languages: ['en'] }, { type: 'image' }],
+        expectedOutputs: [{ type: 'text', languages: ['en'] }],
+      };
+      const availCall = check.calls.find((entry) => entry.method === 'availability');
+      assert.ok(availCall, 'FirebaseInferenceAdapter queried LanguageModel.availability');
+      assert.deepEqual(availCall.options, expectedModalities);
+      assert.notEqual(availCall.value, 'unavailable',
+        'Chrome on-device model service must not report unavailable when OptimizationHints is enabled');
+
+      const createCall = check.calls.find((entry) => entry.method === 'create');
+      if (createCall) {
+        assert.deepEqual(createCall.expectedInputs, expectedModalities.expectedInputs);
+        assert.deepEqual(createCall.expectedOutputs, expectedModalities.expectedOutputs);
+        assert.equal(createCall.hasMonitor, true);
+        assert.equal(createCall.serviceError, null,
+          'LanguageModel.create must not fail with "service is not running"');
+      }
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await vite?.close().catch(() => {});
+    await rm(root, { recursive: true, force: true });
+  }
+});

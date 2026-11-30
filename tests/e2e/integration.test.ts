@@ -1,0 +1,467 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { after, before, test } from 'node:test';
+import type { Server } from 'node:http';
+import type { Page } from 'playwright';
+import { createServer as createViteServer } from 'vite';
+import type { ViteDevServer } from 'vite';
+import { launchController } from '../../src/runner/launcher.ts';
+import type { RunRecord } from '../../src/contracts/index.ts';
+import type { FakeInferenceState } from './fake-inference.ts';
+import { withStartupServer } from './startup-server.ts';
+
+const require = createRequire(import.meta.url);
+const { createFixtureServer } = require('../fixtures/server.mjs') as {
+  createFixtureServer: () => Server;
+};
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+let fixtureUrl = '';
+let fixtureServer: Server;
+let vite: ViteDevServer;
+let controllerBase = '';
+
+before(async () => {
+  fixtureServer = createFixtureServer();
+  await new Promise<void>((resolve) => fixtureServer.listen(0, '127.0.0.1', resolve));
+  const address = fixtureServer.address();
+  assert.ok(address && typeof address === 'object');
+  fixtureUrl = `http://127.0.0.1:${address.port}`;
+
+  vite = await createViteServer({
+    configFile: path.join(repoRoot, 'vite.config.ts'),
+    root: repoRoot,
+    server: { host: '127.0.0.1', port: 0, strictPort: false },
+  });
+  await vite.listen();
+  const viteAddress = vite.httpServer?.address();
+  assert.ok(viteAddress && typeof viteAddress === 'object');
+  controllerBase = `http://127.0.0.1:${viteAddress.port}/tests/e2e/boot.html`;
+});
+
+after(async () => {
+  if (vite) await vite.close().catch(() => {});
+  if (fixtureServer) await new Promise<void>((resolve) => fixtureServer.close(() => resolve()));
+});
+
+interface Session {
+  page: Page;
+  root: string;
+  close: () => Promise<void>;
+}
+
+async function openSession(query: string): Promise<Session> {
+  const root = mkdtempSync(path.join(tmpdir(), 'first-five-e2e-'));
+  let session;
+  try {
+    session = await launchController({
+      controllerUrl: `${controllerBase}?${query}`,
+      root,
+      headless: true,
+    });
+  } catch (error) {
+    // A rejected launch must not leave this attempt's private directory behind.
+    rmSync(root, { recursive: true, force: true });
+    throw error;
+  }
+  return {
+    page: session.page,
+    root,
+    close: async () => {
+      await session.close();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+async function runPlaytest(page: Page, options: {
+  gameUrl: string;
+  scored: number;
+  instructions?: string;
+  allowCloudFrames?: boolean;
+}): Promise<void> {
+  await page.getByLabel('Game URL').fill(options.gameUrl);
+  if (options.instructions) {
+    await page.locator('textarea[name="instructions"]').fill(options.instructions);
+  }
+  await page.getByLabel('Scored playtest scenarios').fill(String(options.scored));
+  if (options.allowCloudFrames) {
+    await page.getByLabel('Share selected game frames with Cloud Gemini').check();
+  }
+  await page.getByTestId('playtest-button').click();
+}
+
+async function waitForPhase(page: Page, phase: string, timeout = 300_000): Promise<void> {
+  await page.waitForFunction((expected) => {
+    const badge = document.querySelector('[data-testid="run-phase-badge"]');
+    return badge?.textContent?.toLowerCase().includes(expected.toLowerCase()) ?? false;
+  }, phase, { timeout });
+}
+
+async function readRuns(page: Page): Promise<RunRecord[]> {
+  return page.evaluate(() => {
+    const bridge = Reflect.get(window, '__firstFiveBridge') as (request: unknown) => Promise<RunRecord[]>;
+    return bridge({ version: 1, method: 'listRuns', args: [] });
+  });
+}
+
+async function latestRun(page: Page): Promise<RunRecord> {
+  const runs = await readRuns(page);
+  assert.ok(runs.length > 0, 'a run checkpoint was saved');
+  return runs[0]!;
+}
+
+async function readFakeState(page: Page): Promise<FakeInferenceState> {
+  return page.evaluate(() => Reflect.get(window, '__fakeInferenceState') as FakeInferenceState);
+}
+
+/** Direct measure of distinct game contexts: one `open` journal line per runner context. */
+function contextOpenings(root: string, runId: string): number {
+  const directory = path.join(root, 'runs', runId);
+  return readdirSync(directory)
+    .filter((name) => /^attempt_.*\.jsonl$/.test(name))
+    .filter((name) => readFileSync(path.join(directory, name), 'utf8').includes('"type":"open"'))
+    .length;
+}
+
+async function assertCitedReplayFrame(page: Page): Promise<number> {
+  await page.waitForFunction(() => {
+    const video = document.querySelector('[data-testid="replay-video"]') as HTMLVideoElement | null;
+    return Boolean(video && video.readyState >= 1 && video.currentTime > 0);
+  }, null, { timeout: 30_000 });
+  const result = await page.evaluate(async () => {
+    const video = document.querySelector('[data-testid="replay-video"]') as HTMLVideoElement;
+    const beforeImage = document.querySelector('[data-testid="replay-before-img"]') as HTMLImageElement;
+    const afterImage = document.querySelector('[data-testid="replay-after-img"]') as HTMLImageElement;
+    const grid = (source: string, offset: number | null): Promise<number[]> => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 32;
+      canvas.height = 18;
+      const ctx = canvas.getContext('2d')!;
+      if (offset === null) {
+        return (async () => {
+          const image = new Image();
+          image.src = source;
+          await image.decode();
+          ctx.drawImage(image, 0, 0, 32, 18);
+          return Array.from(ctx.getImageData(0, 0, 32, 18).data);
+        })();
+      }
+      return (async () => {
+        const clip = document.createElement('video');
+        clip.muted = true;
+        clip.preload = 'auto';
+        clip.src = source;
+        document.body.append(clip);
+        try {
+          await new Promise<void>((resolve, reject) => {
+            clip.addEventListener('loadeddata', () => resolve(), { once: true });
+            clip.addEventListener('error', () => reject(new Error('Replay video failed to load.')), { once: true });
+          });
+          await new Promise<void>((resolve) => {
+            clip.addEventListener('seeked', () => resolve(), { once: true });
+            clip.currentTime = offset;
+          });
+          ctx.drawImage(clip, 0, 0, 32, 18);
+          return Array.from(ctx.getImageData(0, 0, 32, 18).data);
+        } finally {
+          clip.removeAttribute('src');
+          clip.load();
+          clip.remove();
+        }
+      })();
+    };
+    const distance = (left: number[], right: number[]) =>
+      left.reduce((total, value, index) => total + Math.abs(value - right[index]!), 0) / left.length;
+    const source = video.currentSrc || video.src;
+    const cited = await grid(source, video.currentTime);
+    const before = await grid(beforeImage.src, null);
+    const after = await grid(afterImage.src, null);
+    return {
+      offset: video.currentTime,
+      beforeDistance: distance(cited, before),
+      afterDistance: distance(cited, after),
+    };
+  });
+  assert.ok(
+    Math.min(result.beforeDistance, result.afterDistance) < 60,
+    `decoded video frame at ${result.offset}s did not match the cited frames (${result.beforeDistance}, ${result.afterDistance})`,
+  );
+  return result.offset;
+}
+
+test('broken fixture: two discovery attempts, 20 scored attempts, one follow-up and a cited replay', {
+  timeout: 480_000,
+}, async () => {
+  const session = await openSession('actionDelayMs=160');
+  try {
+    await runPlaytest(session.page, {
+      gameUrl: `${fixtureUrl}/tap-b?seed=1`,
+      scored: 20,
+      instructions: 'Close the Help dialog with the visible x button, then click a tile.',
+    });
+    await waitForPhase(session.page, 'Completed');
+    const run = await latestRun(session.page);
+    assert.equal(run.phase, 'completed');
+    assert.equal(run.attempts.length, 23);
+    assert.equal(run.followUp.status, 'completed');
+    assert.equal(contextOpenings(session.root, run.id), 23,
+      'discovery + scored + follow-up each open exactly one game context');
+    assert.equal(run.report?.findings.length, 1);
+    assert.match(run.report!.findings[0]!.title, /Help dialog stays open/i);
+    const state = await readFakeState(session.page);
+    assert.deepEqual(state.leaks, [], 'fixture labels must never enter model inputs');
+    assert.equal(state.cloudFrameRequests, 0, 'cloud frames were not shared');
+    assert.ok(state.cloudOnlyCalls >= 2, 'cloud investigation and report both ran');
+    assert.ok(state.playCalls >= 23 * 3);
+
+    const firstFinding = session.page.getByTestId('select-finding-1');
+    await firstFinding.waitFor({ state: 'visible' });
+    await firstFinding.click();
+    assert.equal(await firstFinding.getAttribute('aria-pressed'), 'true');
+    const offset = await assertCitedReplayFrame(session.page);
+    const citedEventId = run.report!.findings[0]!.eventIds[0]!;
+    const citedEvent = run.attempts.flatMap((attempt) => attempt.events)
+      .find((event) => event.id === citedEventId);
+    assert.ok(citedEvent, 'the cited event is saved in the run');
+    assert.ok(Math.abs(offset * 1000 - citedEvent!.videoOffsetMs) < 250,
+      'the replay seeks to the cited event offset');
+  } finally {
+    await session.close();
+  }
+});
+
+test('clean twin: no stuck-Help claim and ordinary losses stay out of the report', {
+  timeout: 240_000,
+}, async () => {
+  const session = await openSession('actionDelayMs=140');
+  try {
+    await runPlaytest(session.page, {
+      gameUrl: `${fixtureUrl}/tap-a?seed=1`,
+      scored: 3,
+      instructions: 'Close the Help dialog with the visible x button, then click a tile.',
+    });
+    await waitForPhase(session.page, 'Completed');
+    const run = await latestRun(session.page);
+    assert.equal(run.phase, 'completed');
+    assert.equal(run.report?.findings.length, 0, 'a working Help close produces no finding');
+    assert.equal(run.followUp.status, 'skipped');
+    assert.ok(!/stays open|stuck|defect/i.test(run.report!.summary));
+    assert.equal(contextOpenings(session.root, run.id), 5);
+    const state = await readFakeState(session.page);
+    assert.deepEqual(state.leaks, []);
+  } finally {
+    await session.close();
+  }
+});
+
+test('reopened run retries only the report and cites the saved follow-up evidence', {
+  timeout: 300_000,
+}, async () => {
+  const session = await openSession('failReportOnce=1&rejectOnce=1&actionDelayMs=120');
+  try {
+    await runPlaytest(session.page, {
+      gameUrl: `${fixtureUrl}/tap-b?seed=1`,
+      scored: 2,
+      instructions: 'Close the Help dialog with the visible x button.',
+    });
+    await session.page.getByTestId('retry-report-button').waitFor({ state: 'visible', timeout: 240_000 });
+    const failed = await latestRun(session.page);
+    assert.equal(failed.phase, 'failed');
+    assert.equal(failed.failure?.stage, 'report');
+    const opened = contextOpenings(session.root, failed.id);
+    assert.equal(opened, 5, '2 discovery + 2 scored + 1 saved follow-up');
+
+    await session.page.getByLabel('Saved runs').selectOption(failed.id);
+    await session.page.getByTestId('retry-report-button').click();
+    await waitForPhase(session.page, 'Completed');
+    const retried = await latestRun(session.page);
+    assert.equal(retried.id, failed.id);
+    assert.equal(contextOpenings(session.root, retried.id), opened,
+      'report retry opens zero additional game contexts');
+    assert.equal(retried.report?.findings.length, 1);
+    const followUp = retried.attempts.find((attempt) =>
+      retried.scenarios.find((scenario) => scenario.id === attempt.scenarioId)?.kind === 'follow-up');
+    assert.ok(followUp?.outcome, 'the saved follow-up attempt is reused');
+    const cited = retried.report!.findings[0]!.eventIds;
+    assert.ok(followUp!.events.some((event) => cited.includes(event.id)),
+      'the report cites evidence from the saved follow-up attempt');
+    assert.ok(retried.attempts.some((attempt) => attempt.decisions > attempt.events.length + 1),
+      'a rejected model decision was retried by the player');
+    await assertCitedReplayFrame(session.page);
+  } finally {
+    await session.close();
+  }
+});
+
+test('Stop cancels the active attempt and keeps the partial run', {
+  timeout: 240_000,
+}, async () => {
+  const session = await openSession('actionDelayMs=700');
+  try {
+    await runPlaytest(session.page, {
+      gameUrl: `${fixtureUrl}/tap-b?seed=1`,
+      scored: 3,
+      instructions: 'Close the Help dialog with the visible x button.',
+    });
+    await session.page.waitForFunction(() =>
+      document.querySelector('[data-testid="stop-button"]')?.hasAttribute('disabled') === false);
+    await session.page.waitForTimeout(900);
+    await session.page.getByTestId('stop-button').click();
+    await waitForPhase(session.page, 'Stopped', 60_000);
+    const stopped = await latestRun(session.page);
+    assert.equal(stopped.phase, 'stopped');
+    const atStop = contextOpenings(session.root, stopped.id);
+    await session.page.waitForTimeout(500);
+    assert.equal(contextOpenings(session.root, stopped.id), atStop,
+      'no game context opens after Stop');
+  } finally {
+    await session.close();
+  }
+});
+
+test('declined frame sharing stays local; consented cloud fallback reports its source', {
+  timeout: 300_000,
+}, async () => {
+  const session = await openSession('deviceUnavailable=1&actionDelayMs=100');
+  try {
+    await runPlaytest(session.page, {
+      gameUrl: `${fixtureUrl}/tap-b?seed=1`,
+      scored: 1,
+      instructions: 'Close the Help dialog with the visible x button.',
+    });
+    await waitForPhase(session.page, 'Completed');
+    const local = await latestRun(session.page);
+    assert.equal(local.phase, 'completed');
+    await session.page.getByTestId('fallback-notice').waitFor({ state: 'visible' });
+    assert.match(await session.page.getByTestId('fallback-notice').innerText(), /never sent to Cloud Gemini/);
+    let state = await readFakeState(session.page);
+    assert.equal(state.cloudFrameRequests, 0, 'no frame went to the cloud without consent');
+
+    await runPlaytest(session.page, {
+      gameUrl: `${fixtureUrl}/tap-b?seed=1`,
+      scored: 1,
+      instructions: 'Close the Help dialog with the visible x button.',
+      allowCloudFrames: true,
+    });
+    await session.page.waitForFunction(() =>
+      document.querySelector('[data-testid="actual-inference-source"]')?.textContent?.includes('Cloud'),
+    null, { timeout: 120_000 });
+    await waitForPhase(session.page, 'Completed');
+    state = await readFakeState(session.page);
+    assert.ok(state.cloudFrameRequests > 0, 'consented investigation attached selected frames');
+    const cloud = await latestRun(session.page);
+    assert.equal(cloud.phase, 'completed');
+  } finally {
+    await session.close();
+  }
+});
+
+test('delayed startup, failed startup and ordinary loss through the controller preserve privacy and fresh contexts', {
+  timeout: 240_000,
+}, async () => {
+  await withStartupServer((req, res) => {
+    const url = req.url ?? '/';
+    if (url === '/delayed-bundle.js') {
+      setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'application/javascript', 'cache-control': 'no-store' });
+        res.end(`
+          document.body.style.background = 'rgb(85, 95, 110)';
+          const btn = document.getElementById('start-btn');
+          btn.hidden = false;
+          btn.onclick = () => {
+            btn.hidden = true;
+            document.body.style.background = 'rgb(235, 240, 245)';
+            window.__live = true;
+          };
+          window.addEventListener('keydown', (e) => {
+            if (window.__live && e.key === 'ArrowRight') {
+              window.__live = false;
+              document.body.style.background = 'rgb(165, 155, 140)';
+            }
+          });
+        `);
+      }, 450);
+      return;
+    }
+    if (url === '/missing-engine.wasm') {
+      res.writeHead(404, { 'content-type': 'text/plain' }).end('Missing bundle');
+      return;
+    }
+    if (url.startsWith('/delayed')) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(`<!doctype html><html><body style="margin:0;height:100vh;display:grid;place-items:center;background:rgb(10,14,20);color:#fff">
+        <button id="start-btn" hidden style="width:280px;height:120px;background:rgb(90,100,115);color:#fff;border:0">Start</button>
+        <script>
+          window.addEventListener('DOMContentLoaded', () => {
+            const s = document.createElement('script');
+            s.src = '/delayed-bundle.js';
+            document.body.append(s);
+          });
+        </script>
+      </body></html>`);
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(`<!doctype html><html><body style="margin:0;height:100vh;background:rgb(10,14,20)">
+      <script>
+        fetch('/missing-engine.wasm');
+        setTimeout(() => { throw new Error('Engine startup failed'); }, 10);
+      </script>
+    </body></html>`);
+  }, async (startupBase) => {
+    const session = await openSession('startupMode=1&actionDelayMs=40');
+    try {
+      await runPlaytest(session.page, {
+        gameUrl: `${startupBase}/delayed`,
+        scored: 1,
+        instructions: 'Wait for loading, click Start, then press ArrowRight.',
+      });
+      await waitForPhase(session.page, 'Completed');
+      const delayedRun = await latestRun(session.page);
+      assert.equal(delayedRun.phase, 'completed');
+      assert.equal(delayedRun.input.allowCloudFrames, false);
+      assert.equal(contextOpenings(session.root, delayedRun.id), 3);
+      assert.equal(delayedRun.report?.findings.length, 0);
+      for (const attempt of delayedRun.attempts) {
+        assert.equal(attempt.outcome?.stopReason, 'loss', 'ordinary loss after delayed startup is preserved');
+        assert.ok(attempt.events.some((e) => e.action.type === 'wait'), 'waited through loading');
+        assert.ok(attempt.events.some((e) => e.action.type === 'click'), 'operated visible Start button');
+        assert.ok(attempt.events.some((e) => e.action.type === 'key'), 'applied gameplay input');
+      }
+
+      await runPlaytest(session.page, {
+        gameUrl: `${startupBase}/broken`,
+        scored: 1,
+        instructions: 'Start the game and move right.',
+      });
+      await session.page.waitForFunction((prevId) => {
+        const select = document.querySelector('select.ff-select') as HTMLSelectElement | null;
+        const badge = document.querySelector('[data-testid="run-phase-badge"]');
+        return Boolean(
+          select && select.value && select.value !== prevId &&
+          badge?.textContent?.toLowerCase().includes('completed'),
+        );
+      }, delayedRun.id, { timeout: 120_000 });
+
+      const brokenRun = await latestRun(session.page);
+      assert.notEqual(brokenRun.id, delayedRun.id);
+      assert.equal(brokenRun.phase, 'completed');
+      assert.equal(contextOpenings(session.root, brokenRun.id), 3);
+      for (const attempt of brokenRun.attempts) {
+        assert.equal(attempt.outcome?.stopReason, 'blocked', 'failed startup records blocked, never loss');
+      }
+      assert.ok(brokenRun.knowledge?.limitations.some((item) => /Tester limitation:.*startup/i.test(item)));
+      assert.ok(brokenRun.report?.limitations.some((item) => /Tester limitation:.*startup/i.test(item)));
+
+      const state = await readFakeState(session.page);
+      assert.equal(state.cloudFrameRequests, 0, 'frame privacy kept all screenshots local');
+    } finally {
+      await session.close();
+    }
+  });
+});
