@@ -1,5 +1,7 @@
 # First Five
 
+<img src="docs/submission/first-five-logo.png" alt="First Five logo" width="480">
+
 First Five playtests browser games using Gemini Nano 4 in desktop Chrome and Cloud Gemini through Firebase AI Logic. Paste a playable game URL, choose **Demonstrate play**, and play in the First Five window. Select **Finished demonstrating** to see what the model learned. Choose **Keep demonstrating** for another fresh round or **Start playtest** to hand over. First Five checks the demonstrated controls, plays 20 scenarios by default, and records what happens. Choose **View evidence** beneath a finding to replay the cited action and compare its before and after screenshots.
 
 Open **Test settings** and select **Play for progression across attempts** to keep playing beyond individual scenario goals. Each fresh attempt receives earlier checkpoint and route notes. Nano can choose a short sequence of inputs per decision. The attempt history shows how it ended, the game’s visible final score when available, the player's checkpoint, and any invalid replies it recovered from.
