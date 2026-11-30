@@ -10,11 +10,9 @@ Use it on a local build before you hand it to players. Can a newcomer get from t
 
 Watch the backpack and the café table as the game clock advances. In this playtest, the player tried **D**, **A**, and **Right Arrow**. At 0:11, 1:36, and 4:39, the character is still in the same corner between the table and the wall.
 
-<p>
-  <a href="docs/excuse-me-corner-0011.png"><img src="docs/excuse-me-corner-0011.png" width="270" alt="At 0:11, the character with the orange backpack stands between a café table and the red wall."></a>
-  <a href="docs/excuse-me-corner-0136.png"><img src="docs/excuse-me-corner-0136.png" width="270" alt="At 1:36, the backpack is still beside the seated café patron."></a>
-  <a href="docs/excuse-me-corner-0439.png"><img src="docs/excuse-me-corner-0439.png" width="270" alt="At 4:39, the character remains against the same wall beside the table."></a>
-</p>
+| 0:11 | 1:36 | 4:39 |
+| --- | --- | --- |
+| [![At 0:11, the character with the orange backpack stands between a café table and the red wall.](docs/excuse-me-corner-0011.png)](docs/excuse-me-corner-0011.png) | [![At 1:36, the backpack is still beside the seated café patron.](docs/excuse-me-corner-0136.png)](docs/excuse-me-corner-0136.png) | [![At 4:39, the character remains against the same wall beside the table.](docs/excuse-me-corner-0439.png)](docs/excuse-me-corner-0439.png) |
 
 First Five recorded **65 movement inputs in 4 minutes 28 seconds** during this attempt and flagged the episode as **“Possible movement obstruction”**. The report cites similar delays in five sessions. Choose **View evidence** to replay the inputs and judge what blocked the route. [Play *Excuse Me*](https://excuse-me-4c134.web.app/)
 
@@ -41,24 +39,18 @@ You'll need desktop Chrome 158 or later, Node.js 24.x (24.7 or later), and a Fir
 
 Once configured, run `npm start`. In the Chrome window that opens, paste the URL of your local or hosted game. For a short run, open **Test settings**, set **Scenarios** to **1** and **Maximum follow-ups** to **0**, then choose **Start playtest**.
 
-<details>
-<summary>Start with a coding agent</summary>
+### Start with a coding agent
 
 Give an agent with access to this checkout the following prompt.
 
 > Follow `docs/agent-setup.md` and start First Five on my computer. Use the included sample game unless I give you a game URL.
 
-</details>
-
-<details>
-<summary>Guide a run or revisit a report</summary>
+### Guide a run or revisit a report
 
 - Add **Control hints** to focus discovery, or use **Demonstrate play** to show a move. Review the learned controls before starting.
 - To run short, preplanned checks, clear **Play for progression across attempts**. **Concurrent plays** defaults to **Auto** and adjusts to your machine's capacity.
 - Choose **Finish and report** to review the evidence collected so far. Open **Recent runs** to revisit it later. If cloud reporting fails, **Retry report** reuses the saved play.
 - Open **Metrics** for run time, CPU and memory use, and local and cloud requests. To inspect a saved run from the terminal, use `node bin/audit-run.ts <run-id>`. Add `--stalls` to check recorded frames for movement stalls.
-
-</details>
 
 ## Development
 
