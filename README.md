@@ -8,13 +8,14 @@ Use it on a local build before you hand it to players. Can a newcomer get from t
 
 ## Where the player got stuck in *Excuse Me*
 
-Watch the backpack and the café table as the game clock advances. In this playtest, the player tried **D**, **A**, and **Right Arrow**. At 0:11, 1:36, and 4:39, the character is still in the same corner between the table and the wall.
+*Excuse Me* is a web game in development. In three separate sessions, the AI player got stuck between a café table and a striped wall. Look for the orange backpack in each screenshot. The chair can be empty, a traveler can pass, or a pedestrian can stop to talk. The player keeps trying to move past the same table.
 
-| 0:11 | 1:36 | 4:39 |
+| Empty café chair | Traveler passing | Pedestrian asking for help |
 | --- | --- | --- |
-| [![At 0:11, the character with the orange backpack stands between a café table and the red wall.](docs/excuse-me-corner-0011.png)](docs/excuse-me-corner-0011.png) | [![At 1:36, the backpack is still beside the seated café patron.](docs/excuse-me-corner-0136.png)](docs/excuse-me-corner-0136.png) | [![At 4:39, the character remains against the same wall beside the table.](docs/excuse-me-corner-0439.png)](docs/excuse-me-corner-0439.png) |
+| [![The backpacked player stands between the empty café chair and the striped wall.](docs/excuse-me-corner-empty-chair.png)](docs/excuse-me-corner-empty-chair.png) | [![A traveler with a suitcase passes a seated patron while the player faces the same corner.](docs/excuse-me-corner-passing-traveler.png)](docs/excuse-me-corner-passing-traveler.png) | [![A pedestrian asks for help beside the occupied café table. The player is still against the wall.](docs/excuse-me-corner-request-for-help.png)](docs/excuse-me-corner-request-for-help.png) |
+| 18 movement inputs in 1:31 | 76 movement inputs in 4:05 | 48 movement inputs in 2:58 |
 
-First Five recorded **65 movement inputs in 4 minutes 28 seconds** during this attempt and flagged the episode as **“Possible movement obstruction”**. The report cites similar delays in five sessions. Choose **View evidence** to replay the inputs and judge what blocked the route. [Play *Excuse Me*](https://excuse-me-4c134.web.app/)
+First Five flagged a **possible movement obstruction** across five sessions. In the report, **View evidence** jumps to the recorded input so the developer can watch what happened at that corner.
 
 ## How a playtest works
 
