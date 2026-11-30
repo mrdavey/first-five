@@ -105,7 +105,7 @@ const setup: RunRecord = {
   schemaVersion: RUN_SCHEMA_VERSION, id: 'run_example', revision: 0, phase: 'setup',
   createdAt: at(0), updatedAt: at(0),
   input: { gameUrl: 'http://localhost:4173/game.html', instructions: 'Use the arrow keys.', allowCloudFrames: true },
-  limits: { scoredAttempts: 2, maxDecisionsPerAttempt: 20, maxAttemptMs: 120_000 },
+  limits: { concurrency: 'auto', scoredAttempts: 2, maxDecisionsPerAttempt: 20, maxAttemptMs: 120_000 },
   scenarios: [], attempts: [], followUp: { status: 'pending' },
 };
 const discovered: RunRecord = {

@@ -12,7 +12,7 @@ import { RUN_EXAMPLES } from '../../src/contracts/examples.ts';
 import { launchController } from '../../src/runner/launcher.ts';
 import { LocalRunStore } from '../../src/runner/storage.ts';
 import type { FakeInferenceState } from '../e2e/fake-inference.ts';
-import type { RunRecord } from '../../src/contracts/index.ts';
+import type { AttemptRecord, RunRecord, ScenarioId } from '../../src/contracts/index.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -213,6 +213,45 @@ after(async () => {
   if (tempDir) rmSync(tempDir, { recursive: true, force: true });
 });
 
+test('overlapping Firebase prompts keep independent Chrome model sessions', { timeout: 20_000 }, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(controllerBaseUrl);
+    const results = await page.evaluate(async (bindingUrl) => {
+      const bothStarted = Promise.withResolvers<void>();
+      let active = 0;
+      Object.defineProperty(window, 'LanguageModel', { configurable: true, value: {
+        availability: async () => 'available',
+        async create() {
+          let destroyed = false;
+          return {
+            destroy() { destroyed = true; },
+            async prompt() {
+              if (++active === 2) bothStarted.resolve();
+              await bothStarted.promise;
+              if (destroyed) throw new Error('Sibling destroyed my session');
+              return 'ready';
+            },
+          };
+        },
+      } });
+      const { firebaseAIBinding: binding } = await import(bindingUrl) as typeof import('../../src/inference/binding.ts');
+      const app = binding.initializeApp({
+        apiKey: 'placeholder', projectId: 'demo', appId: 'demo', authDomain: 'demo.firebaseapp.com',
+      }, 'parallel-sdk-test');
+      const ai = binding.createAI(app);
+      const model = binding.createModel(ai, { mode: binding.modes.ONLY_ON_DEVICE });
+      return Promise.all([1, 2].map(async () => {
+        const { response } = await model.generateContent([{ text: 'Ready?' }]);
+        return [response.text(), response.inferenceSource];
+      }));
+    }, '/src/inference/binding.ts');
+    assert.deepEqual(results, [['ready', 'on_device'], ['ready', 'on_device']]);
+  } finally {
+    await page.close();
+  }
+});
+
 function buildMultiFindingCompletedRun(): RunRecord {
   const cloned = structuredClone(RUN_EXAMPLES.completed);
   const firstAttempt = cloned.attempts.find((a) => a.id === 'attempt_help');
@@ -257,6 +296,7 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
   const context = await browser.newContext({
     viewport: { width: 1280, height: 840 },
     acceptDownloads: true,
+    hasTouch: true,
   });
 
   try {
@@ -318,7 +358,23 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
                   allowCloudFrames: Boolean(input.allowCloudFrames),
                 },
               };
+              const scored = sample.scenarios.filter(s => s.kind === 'scored');
+              const more = Array.from({ length: 5 }, (_, i) => ({
+                ...scored[0]!, id: ('scenario_extra_' + i) as ScenarioId, description: 'Explore another path ' + i,
+              }));
+              inFlight.scenarios = [...scored, ...more];
+              inFlight.limits = { ...sample.limits, scoredAttempts: 9 };
+              inFlight.attempts = inFlight.scenarios.map((s, index) => ({
+                id: index === 1 ? 'attempt_help' : ('attempt_live_' + index) as AttemptRecord['id'],
+                scenarioId: s.id, startedAt: inFlight.createdAt,
+                observations: [], events: [], evidence: [], decisions: 0,
+              }));
               options.onCheckpoint?.(inFlight);
+              Reflect.set(window, '__completeHelp', () => options.onCheckpoint?.({
+                ...inFlight, attempts: inFlight.attempts.map(a => a.id === 'attempt_help'
+                  ? { ...a, outcome: { stopReason: 'completed', observedOutcome: 'Help closed.', endedAt: inFlight.updatedAt } }
+                  : a),
+              }));
               await new Promise<void>(resolve => { Reflect.set(window, '__finishPlaytest', resolve); });
 
               const finalRun: RunRecord = {
@@ -369,6 +425,17 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       await page.keyboard.press('Enter');
       const scenarios = page.getByLabel('Scenarios', { exact: true });
       await scenarios.fill('4');
+      const concurrency = page.getByLabel('Concurrent plays', { exact: true });
+      assert.equal(await concurrency.inputValue(), 'auto');
+      await concurrency.selectOption('manual');
+      const limit = page.getByLabel('Maximum concurrent plays');
+      assert.equal(await limit.inputValue(), '5');
+      await limit.fill('0');
+      await page.getByTestId('playtest-button').click();
+      assert.match(await page.getByRole('alert').first().innerText(), /positive whole number/);
+      await limit.fill('7');
+      await concurrency.selectOption('auto');
+      assert.equal(await limit.count(), 0);
       const hints = page.getByLabel('Control hints (optional)');
       await hints.fill('Arrow keys move tile.');
       await hints.press('Tab');
@@ -382,7 +449,28 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       assert.match(await page.getByTestId('cloud-frame-disclosure').innerText(), /may receive text and game frames/);
       await share.press('Space');
       await page.getByTestId('playtest-button').press('Enter');
-      await page.getByTestId('latest-game-frame-img').waitFor();
+      const sessions = page.getByRole('region', { name: 'Live sessions' });
+      const help = sessions.getByRole('button', { name: /View scenario 2:/ });
+      await help.locator('img').waitFor();
+      assert.match(await page.getByTestId('progress-panel').innerText(), /7 active · 2 queued/);
+      assert.equal(await sessions.getByRole('button', { name: /View scenario/ }).count(), 6);
+      await sessions.getByRole('button', { name: 'Next sessions' }).click();
+      await sessions.getByRole('button', { name: /View scenario 7:/ }).waitFor();
+      await sessions.getByRole('button', { name: 'Previous sessions' }).click();
+      await help.press('Enter');
+      assert.equal(await page.getByRole('dialog').getByRole('img').getAttribute('src'),
+        await help.locator('img').getAttribute('src'));
+      await page.keyboard.press('Escape');
+      assert.equal(await help.evaluate(el => el === document.activeElement), true);
+      await page.setViewportSize({ width: 375, height: 812 });
+      await help.tap();
+      assert.equal(await page.getByRole('dialog').isVisible(), true);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, 'session-mobile.png') });
+      await page.evaluate(() => Reflect.get(window, '__completeHelp')());
+      await page.getByRole('dialog').waitFor({ state: 'hidden' });
+      assert.equal(await help.count(), 0);
+      await page.setViewportSize({ width: 1280, height: 840 });
       assert.equal(await urlInput.count(), 0);
       assert.equal(await page.getByTestId('stop-button').isVisible(), true);
       if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, 'live.png') });

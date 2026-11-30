@@ -64,6 +64,12 @@ function moveDefinitionSchema(candidates: MoveCandidate[]) {
 
 const MAX_PROMPT_CHARS = 14_000;
 
+function priorPlayHints(input: Extract<InferenceRequest, { purpose: 'play' }>['input']) {
+  if (!input.priorPlays?.length) return '';
+  const hints = input.priorPlays.map(({ scenario, observed, action, change }) => ({ scenario, observed, action, change }));
+  return `Earlier plays of this game. Use as hints and verify against the current frame.\n${compact(hints)}\n`;
+}
+
 function compact(value: unknown, max = MAX_PROMPT_CHARS): string {
   const text = JSON.stringify(value);
   return text.length > max ? `${text.slice(0, max)}... [truncated]` : text;
@@ -152,6 +158,7 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
           + 'what is visible in the AFTER image. If the same control is still visible after a click, say so. '
           + 'An issued input alone is never evidence of success.\n'
           + `Scenario: ${compact(scenario)}\nInstructions: ${instructions ?? ''}\nControls: ${compact(knowledge?.controls ?? [])}\n`
+          + priorPlayHints(request.input)
           + `Recent inputs: ${compact(history.slice(-3).map(event => event.action))}\n`
           + `Last input: ${compact(last.action)}\nBefore:` },
         imagePart(request.input.beforeFixedMove),
@@ -160,6 +167,7 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
     }
     parts.push({ text: `${rules}\nInstructions: ${instructions ?? 'None supplied.'}\n`
       + `Scenario: ${compact(scenario)}\nRelevant controls: ${compact(knowledge ?? {})} ${request.input.correction ?? ''}\n`
+      + priorPlayHints(request.input)
       + `Recent actions: ${compact(history.slice(-8))}\n`
       + 'The next part is the current visible game frame. Every action reply MUST have top-level "type":"act" with an "action" object and "expectedChange" string (never put wait/key/click/scroll at the top level, and never output a key named observedChange). '
       + 'Use a key action with the learned key name and optional holdMs, or a click or scroll action at the '
@@ -463,6 +471,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
       + 'be reached, the game is over, loading, stuck, unclear, or needs a different input. '
       + 'Choose a fixed click only if its target is visible at those coordinates.\n'
       + `Goal: ${compact(scenario)}\nInstructions: ${instructions ?? ''}\nRecent: ${compact(recent)}\n`
+      + priorPlayHints(request.input)
       + `Moves: ${compact(moves.map(({ label, action }) => ({ label, action })))}`;
     const parts = [{ text: prompt }, imagePart(image)];
     let result;

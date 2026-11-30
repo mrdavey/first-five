@@ -30,13 +30,14 @@ function fixture(
   learnOverride?: () => unknown,
 ) {
   let saved: RunRecord | undefined;
-  let active: {
+  const sessions = new Map<AttemptId, {
     id: AttemptId;
     beforeObservationId?: ObservationId;
     selected?: number | 'advanced';
-  } | undefined;
+  }>();
   let draftsGenerated = 0;
   const calls = {
+    peak: 0,
     prepare: 0,
     learn: [] as Array<Extract<InferenceRequest, { purpose: 'learn-moves' }>>,
     open: [] as OpenAttempt[],
@@ -47,7 +48,6 @@ function fixture(
     checkpointsOnOpen: [] as Array<{ planned: number; terminal: number }>,
     knowledgeOnPlan: [] as Array<DiscoveryKnowledge | undefined>,
   };
-  const captureState = () => Buffer.from(String(active?.selected ?? 'opening board')).toString('base64');
 
   const store: RunStore = {
     async listRuns() { return saved ? [structuredClone(saved)] : []; },
@@ -60,27 +60,30 @@ function fixture(
   };
   const runner: BrowserRunner = {
     async openAttempt(input) {
-      assert.equal(active, undefined);
+      assert.equal(sessions.has(input.attemptId), false);
       assert.equal(input.runId, saved?.id);
       calls.open.push(input);
       const planned = saved?.scenarios.filter(({ kind }) => kind === 'scored').length ?? 0;
       const terminal = saved?.attempts.filter(({ outcome }) => outcome).length ?? 0;
       calls.checkpointsOnOpen.push({ planned, terminal });
-      active = { id: input.attemptId };
+      sessions.set(input.attemptId, { id: input.attemptId });
+      calls.peak = Math.max(calls.peak, sessions.size);
     },
     async capture(attemptId) {
-      assert.ok(active?.id === attemptId);
+      const active = sessions.get(attemptId);
+      assert.ok(active);
       const id = createId('observation');
       const frameId = createId('evidence');
       active.beforeObservationId = id;
       return {
         observation: { id, frameId, capturedAt: new Date().toISOString(), width: 1_000, height: 600 },
         evidence: { id: frameId, attemptId, kind: 'frame', mimeType: 'image/png' },
-        image: { mimeType: 'image/png', base64: captureState() },
+        image: { mimeType: 'image/png', base64: Buffer.from(String(active.selected ?? 'opening board')).toString('base64') },
       };
     },
     async execute({ attemptId, actionId, beforeObservationId, action }) {
-      assert.ok(active?.id === attemptId);
+      const active = sessions.get(attemptId);
+      assert.ok(active);
       assert.equal(beforeObservationId, active.beforeObservationId);
       if (action.type === 'click') active.selected = Math.round(action.x * 1_000);
       else {
@@ -93,9 +96,8 @@ function fixture(
       };
     },
     async closeAttempt(attemptId) {
-      if (active?.id !== attemptId) return null;
+      if (!sessions.delete(attemptId)) return null;
       calls.close.push(attemptId);
-      active = undefined;
       return { id: createId('evidence'), attemptId, kind: 'video', mimeType: 'video/webm' };
     },
   };
@@ -130,14 +132,14 @@ function fixture(
       }
       assert.equal(request.purpose, 'play');
       calls.play.push(request);
-      assert.equal(request.input.image.base64, captureState());
+      const board = Buffer.from(request.input.image.base64, 'base64').toString();
       if (request.input.history.length) {
-        assert.equal(active?.selected === undefined, false);
-        const detail = typeof active?.selected === 'number'
-          ? `Tile ${active.selected} is highlighted.` : 'The board advanced.';
+        assert.notEqual(board, 'opening board');
+        const detail = board !== 'advanced'
+          ? `Tile ${board} is highlighted.` : 'The board advanced.';
         return { trace, output: { type: 'finish', outcome: 'completed', detail, previousObservedChange: detail } };
       }
-      assert.equal(active?.selected, undefined);
+      assert.equal(board, 'opening board');
       const tile = request.input.scenario.description.match(/^Select tile (\d+) on the opening board\.$/)?.[1];
       if (!tile && request.input.knowledge?.triedPaths.length !== 1) {
         return { trace, output: { type: 'act', action: { type: 'key', key: 'ArrowRight' }, expectedChange: 'The board advances.' } };
@@ -194,9 +196,15 @@ test('discovers the game twice, saves learned controls, then plays and checkpoin
     discoveryAttempts: 2, scoredAttempts: 20, followUpAttempts: 0, stopReasons: { completed: 22 },
   });
   assert.equal(new Set(calls.open.map(({ attemptId }) => attemptId)).size, 22);
-  assert.deepEqual(calls.open.map(({ attemptId }) => attemptId), calls.close);
-  assert.deepEqual(calls.checkpointsOnOpen.slice(2),
-    Array.from({ length: 20 }, (_, index) => ({ planned: 20, terminal: index + 2 })));
+  assert.deepEqual(new Set(calls.open.map(({ attemptId }) => attemptId)), new Set(calls.close));
+  assert.ok(calls.peak >= 2, 'Auto opens overlapping scenarios');
+  assert.ok(calls.checkpointsOnOpen.slice(2).every(item => item.planned === 20 && item.terminal >= 2));
+  const later = calls.play.filter(request => request.input.scenario.description === tileScenario(2).description);
+  assert.ok(later.length);
+  assert.ok(later.every(request => request.input.priorPlays?.some(lesson => lesson.observed === 'Tile 1 is highlighted.')));
+  const [first, second] = run.attempts.slice(2);
+  assert.ok(second?.learnedFrom?.includes(first!.id));
+  assert.ok(durable.every((record, index) => record.revision === index));
   assert.deepEqual(durable.at(-1), await store.loadRun(run.id));
   for (const [index, attempt] of run.attempts.slice(2).entries()) {
     assert.equal(attempt.scenarioId, scored[index]?.id);
@@ -216,7 +224,7 @@ test('discovers the game twice, saves learned controls, then plays and checkpoin
 test('generates a configured 205-scenario batch in bounded groups before any scoring', async () => {
   const { campaign, calls, store } = fixture();
   const count = 205;
-  const run = await campaign.start({ gameUrl: 'https://game.example/', limits: { scoredAttempts: count } }, {
+  const run = await campaign.start({ gameUrl: 'https://game.example/', limits: { scoredAttempts: count, concurrency: 1 } }, {
     signal: new AbortController().signal,
   });
 
@@ -233,7 +241,7 @@ test('generates a configured 205-scenario batch in bounded groups before any sco
   assert.deepEqual(calls.checkpointsOnOpen[2], { planned: count, terminal: 2 });
   assert.deepEqual(calls.checkpointsOnOpen.at(-1), { planned: count, terminal: count + 1 });
   assert.equal(calls.open.length, count + 2);
-  assert.deepEqual(calls.open.map(({ attemptId }) => attemptId), calls.close);
+  assert.deepEqual(new Set(calls.open.map(({ attemptId }) => attemptId)), new Set(calls.close));
   assert.deepEqual(await store.loadRun(run.id), run);
 });
 

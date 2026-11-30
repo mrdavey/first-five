@@ -3,6 +3,7 @@ export const DISCOVERY_ATTEMPT_COUNT = 2;
 export const MAX_FOLLOW_UP_ATTEMPTS = 1;
 
 export const DEFAULT_RUN_LIMITS = {
+  concurrency: 'auto',
   scoredAttempts: 20,
   maxDecisionsPerAttempt: 20,
   maxAttemptMs: 120_000,
@@ -34,7 +35,12 @@ export function isRecordId<Kind extends IdKind>(kind: Kind, value: unknown): val
     /^[A-Za-z0-9_-]{1,96}$/.test(value.slice(prefix.length));
 }
 
+export const DEFAULT_MANUAL_CONCURRENCY = 5;
+export type PlayConcurrency = 'auto' | number;
+
 export interface RunLimits {
+  /** Absent on older checkpoints. New runs default to Auto. */
+  concurrency?: PlayConcurrency;
   scoredAttempts: number;
   maxDecisionsPerAttempt: number;
   maxAttemptMs: number;

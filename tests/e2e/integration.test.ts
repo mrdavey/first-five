@@ -81,6 +81,7 @@ async function openSession(query: string): Promise<Session> {
 async function runPlaytest(page: Page, options: {
   gameUrl: string;
   scored: number;
+  concurrency?: number;
   instructions?: string;
   allowCloudFrames?: boolean;
 }): Promise<void> {
@@ -88,6 +89,10 @@ async function runPlaytest(page: Page, options: {
   if (await next.isVisible()) await next.click();
   await page.getByLabel('Game URL').fill(options.gameUrl);
   await page.locator('summary').filter({ hasText: 'Test settings' }).click();
+  if (options.concurrency) {
+    await page.getByLabel('Concurrent plays', { exact: true }).selectOption('manual');
+    await page.getByLabel('Maximum concurrent plays').fill(String(options.concurrency));
+  }
   if (options.instructions) {
     await page.locator('textarea[name="instructions"]').fill(options.instructions);
   }
@@ -205,13 +210,22 @@ test('broken fixture: two discovery attempts, 20 scored attempts, one follow-up 
   try {
     await runPlaytest(session.page, {
       gameUrl: `${fixtureUrl}/tap-b?seed=1`,
-      scored: 20,
+      scored: 20, concurrency: 5,
       instructions: 'Close the Help dialog with the visible x button, then click a tile.',
     });
     await waitForPhase(session.page, 'Completed');
     const run = await latestRun(session.page);
     assert.equal(run.phase, 'completed');
     assert.equal(run.attempts.length, 23);
+    assert.equal(run.limits.concurrency, 5);
+    const intervals = run.attempts.slice(2, -1).map(attempt => {
+      const lines = readFileSync(path.join(session.root, 'runs', run.id, attempt.id + '.jsonl'), 'utf8')
+        .trim().split('\n').map(line => JSON.parse(line));
+      return { firstFrame: lines.find(item => item.type === 'frame').at, close: lines.at(-1).at };
+    });
+    const peak = Math.max(...intervals.map(({ firstFrame }) =>
+      intervals.filter(other => other.firstFrame <= firstFrame && other.close > firstFrame).length));
+    assert.equal(peak, 5, 'five recording contexts were simultaneously playing');
     assert.equal(run.followUp.status, 'completed');
     assert.equal(contextOpenings(session.root, run.id), 23,
       'discovery + scored + follow-up each open exactly one game context');
@@ -303,23 +317,26 @@ test('reopened run retries only the report and cites the saved follow-up evidenc
   }
 });
 
-test('Stop cancels the active attempt and keeps the partial run', {
+test('Stop cancels concurrent attempts and saves their partial recordings', {
   timeout: 240_000,
 }, async () => {
   const session = await openSession('actionDelayMs=700');
   try {
     await runPlaytest(session.page, {
       gameUrl: `${fixtureUrl}/tap-b?seed=1`,
-      scored: 3,
+      scored: 8, concurrency: 3,
       instructions: 'Close the Help dialog with the visible x button.',
     });
-    await session.page.waitForFunction(() =>
-      document.querySelector('[data-testid="stop-button"]')?.hasAttribute('disabled') === false);
-    await session.page.waitForTimeout(900);
+    await session.page.waitForFunction(() => document.querySelectorAll('.ff-session img').length === 3);
     await session.page.getByTestId('stop-button').click();
     await waitForPhase(session.page, 'Stopped', 60_000);
     const stopped = await latestRun(session.page);
     assert.equal(stopped.phase, 'stopped');
+    assert.equal(stopped.attempts.length, 5);
+    for (const attempt of stopped.attempts.slice(2)) {
+      assert.equal(attempt.outcome?.stopReason, 'cancelled');
+      assert.ok(attempt.evidence.some(item => item.kind === 'video'));
+    }
     const atStop = contextOpenings(session.root, stopped.id);
     await session.page.waitForTimeout(500);
     assert.equal(contextOpenings(session.root, stopped.id), atStop,

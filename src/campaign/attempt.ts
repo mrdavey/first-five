@@ -4,6 +4,7 @@ import type {
   CapturedObservation, GameAction, InferenceAdapter, InferenceRequest, RunLimits, RunOptions, RunRecord, Scenario,
 } from '../contracts/index.ts';
 import { checkInferenceTrace, errorMessage, isModelDecodeError, untilAborted } from './model.ts';
+import { priorPlays } from './lessons.ts';
 import { createStartupTracker, isStartupWaitDecision } from './startup.ts';
 
 import { confirmResult, compactRoute, holdEscapeKey, recordCheckpoint, controlList, frameDifference, frameSample, lessons, MenuMemory, ProgressWatch, parseProgression, screenKey } from './progression.ts';
@@ -52,6 +53,8 @@ export async function playAttempt(
 
   const progression = run.input.mode === 'progression' && scenario.kind !== 'follow-up';
   const memory = progression ? lessons(run) : undefined;
+  const hints = progression ? [] : priorPlays(run, scenario);
+  if (hints.length) attempt.learnedFrom = hints.map(hint => hint.attemptId);
   const controls = progression ? controlList(run) : [];
   if (memory) attempt.learnedFrom = memory.ids;
   let correction: string | undefined;
@@ -111,6 +114,7 @@ export async function playAttempt(
           instructions: run.input.instructions,
           knowledge: run.knowledge,
           ...(!progression && run.moves?.length ? { moves: run.moves } : {}),
+          ...(hints.length ? { priorPlays: hints } : {}),
           scenario: { description: scenario.description, observableOutcome: scenario.observableOutcome },
           image: frame.image, correction: correction ?? (tryEscape
             ? 'Your recent inputs left you stuck. Use a different direction or a control from the instructions to get around the obstacle.' : undefined),

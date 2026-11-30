@@ -31,6 +31,12 @@ test('accepts URL-only localhost and public games, with configurable attempt bud
   for (const gameUrl of ['/game', 'http:game', 'file:///tmp/game.html', 'https://me:secret@example.com']) {
     assert.throws(() => normalizeRunInput({ gameUrl }));
   }
+  for (const concurrency of [1, 5, 30, 2000, 'auto']) {
+    assert.equal(normalizeRunInput({ gameUrl: 'https://games.example/', limits: { concurrency } }).limits.concurrency, concurrency);
+  }
+  for (const concurrency of [0, -2, 1.5, '5', null, Infinity]) {
+    assert.throws(() => normalizeRunInput({ gameUrl: 'https://games.example/', limits: { concurrency } }));
+  }
   for (const scoredAttempts of [0, 1_001, 2.5]) {
     assert.throws(() => normalizeRunInput({ gameUrl: 'https://games.example/', limits: { scoredAttempts } }));
   }

@@ -112,7 +112,8 @@ async function apply(page: Page, action: GameAction, signal: AbortSignal) {
 export class ChromeRunner implements BrowserRunner {
   private readonly browser: Browser;
   private readonly root: string;
-  private active?: Attempt;
+  private readonly active = new Map<AttemptId, Attempt>();
+  private shuttingDown = false;
   private readonly finished = new Map<AttemptId, VideoEvidence | null>();
 
   constructor(browser: Browser, root: string) {
@@ -125,10 +126,10 @@ export class ChromeRunner implements BrowserRunner {
       throw new Error('Invalid run or attempt ID.');
     }
     const url = gameUrlSchema.parse(input.gameUrl);
-    if (this.active) throw new Error('Another attempt is active.');
-    if (this.finished.has(input.attemptId)) throw new Error('Attempt ID already used.');
+    if (this.shuttingDown) throw new Error('The runner is shutting down.');
+    if (this.active.has(input.attemptId) || this.finished.has(input.attemptId)) throw new Error('Attempt ID already used.');
     const attempt = new Attempt({ ...input, gameUrl: url }, this.root);
-    this.active = attempt;
+    this.active.set(attempt.id, attempt);
     attempt.opening = this.open(attempt, url);
     try {
       await attempt.opening;
@@ -216,8 +217,8 @@ export class ChromeRunner implements BrowserRunner {
   }
 
   private withPage<T>(id: AttemptId, work: (attempt: Attempt, page: Page) => Promise<T>): Promise<T> {
-    const attempt = this.active;
-    if (attempt?.id !== id || !attempt.ready || attempt.closing) throw new Error('No active attempt for this ID.');
+    const attempt = this.active.get(id);
+    if (!attempt || !attempt.ready || attempt.closing) throw new Error('No active attempt for this ID.');
     if (attempt.pending) throw new Error('An attempt operation is in progress.');
     const page = assertGamePage(attempt);
     const pending = work(attempt, page).finally(() => { attempt.pending = undefined; });
@@ -299,11 +300,11 @@ export class ChromeRunner implements BrowserRunner {
   }
 
   async closeAttempt(id: AttemptId): Promise<VideoEvidence | null> {
-    const attempt = this.active;
-    if (!attempt || attempt.id !== id) return this.finished.get(id) ?? null;
+    const attempt = this.active.get(id);
+    if (!attempt) return this.finished.get(id) ?? null;
     if (!attempt.closing) {
       attempt.stop.abort(new Error('Attempt stopped.'));
-      attempt.closing = this.finish(attempt).finally(() => { this.active = undefined; });
+      attempt.closing = this.finish(attempt).finally(() => { this.active.delete(id); });
     }
     return attempt.closing;
   }
@@ -331,8 +332,11 @@ export class ChromeRunner implements BrowserRunner {
     return video;
   }
 
-  /** Flush the active attempt before the launcher closes the game browser. */
+  /** Flush all active attempts before the launcher closes the game browser. */
   async shutdown(): Promise<void> {
-    if (this.active) await this.closeAttempt(this.active.id);
+    this.shuttingDown = true;
+    const results = await Promise.allSettled([...this.active.keys()].map(id => this.closeAttempt(id)));
+    const failed = results.find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 }

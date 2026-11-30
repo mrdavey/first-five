@@ -8,6 +8,7 @@ import type {
 } from '../contracts/index.ts';
 import { moveCandidates, resolveMoveDefinitions } from './moves.ts';
 import { actionLabel } from './progression.ts';
+import { playScoredQueue } from './queue.ts';
 import { playAttempt, summarizeAttempt } from './attempt.ts';
 import { checkInferenceTrace, errorMessage, isModelDecodeError, untilAborted } from './model.ts';
 import { ensureDiscoveryStartupLimitation } from './startup.ts';
@@ -34,6 +35,7 @@ export interface CampaignDependencies {
   runner: BrowserRunner;
   inference: InferenceAdapter;
   store: RunStore;
+  hasComputeHeadroom?: () => Promise<boolean>;
 }
 
 export interface Campaign {
@@ -47,6 +49,7 @@ export interface Campaign {
 
 function createJournal(initial: RunRecord, store: RunStore, options: RunOptions) {
   let current = initial;
+  let pending = Promise.resolve();
   async function persist(next: RunRecord, previousRevision: number | null) {
     await store.saveRun(next, previousRevision);
     current = next;
@@ -55,17 +58,25 @@ function createJournal(initial: RunRecord, store: RunStore, options: RunOptions)
   return {
     get run() { return current; },
     initialize: () => persist(initial, null),
-    save(changes: Partial<RunRecord>) {
-      return persist({
-        ...current, ...changes, revision: current.revision + 1, updatedAt: new Date().toISOString(),
-      }, current.revision);
+    save(update: Partial<RunRecord> | ((run: RunRecord) => Partial<RunRecord>)) {
+      const saved = pending.then(() => {
+        const changes = typeof update === 'function' ? update(current) : update;
+        return persist({
+          ...current, ...changes, revision: current.revision + 1, updatedAt: new Date().toISOString(),
+        }, current.revision);
+      });
+      // Each caller receives its own failure. Siblings can still flush their evidence.
+      pending = saved.catch(() => {});
+      return saved;
     },
   };
 }
 
 type Journal = ReturnType<typeof createJournal>;
 
-export function createCampaign({ runner, inference, store }: CampaignDependencies): Campaign {
+export function createCampaign({
+  runner, inference, store, hasComputeHeadroom = async () => true,
+}: CampaignDependencies): Campaign {
   let active = false;
 
   async function prepareDevice(options: RunOptions): Promise<DeviceStatus> {
@@ -101,9 +112,9 @@ export function createCampaign({ runner, inference, store }: CampaignDependencie
       id, scenarioId: scenario.id, startedAt: new Date().toISOString(),
       observations: [], events: [], evidence: [], decisions: 0,
     };
-    await journal.save({ attempts: [...journal.run.attempts, started] });
+    await journal.save(run => ({ attempts: [...run.attempts, started] }));
     const result = await playAttempt(runner, inference, journal.run, scenario, started, limits, options);
-    await journal.save({ attempts: journal.run.attempts.map((item) => item.id === id ? result : item) });
+    await journal.save(run => ({ attempts: run.attempts.map(item => item.id === id ? result : item) }));
     return result;
   }
 
@@ -249,9 +260,9 @@ export function createCampaign({ runner, inference, store }: CampaignDependencie
           await journal.save({ phase: 'planning', ...(moves.length ? { moves } : {}) });
           const scenarios = await plan(journal.run, options);
           await journal.save({ phase: 'scored', scenarios: [...journal.run.scenarios, ...scenarios] });
-          for (const scenario of scenarios) {
-            await playScenario(journal, scenario, journal.run.limits, options);
-          }
+          await playScoredQueue(scenarios, journal.run.limits.concurrency ?? 'auto', options.signal,
+            (scenario, signal) => playScenario(journal, scenario, journal.run.limits, { ...options, signal }),
+            hasComputeHeadroom);
           options.signal.throwIfAborted();
           await journal.save({ phase: 'investigating' });
           options.signal.throwIfAborted();

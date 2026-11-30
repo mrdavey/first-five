@@ -122,6 +122,7 @@ export type InferenceRequest =
       input: { instructions?: string; knowledge: DiscoveryKnowledge; count: number; existing: ScenarioDraft[] } }
   | { purpose: 'play'; route: 'device-preferred'; allowCloudFrames: boolean;
       input: { instructions?: string; knowledge?: DiscoveryKnowledge; moves?: LearnedMove[]; scenario: ScenarioDraft;
+        priorPlays?: Array<{ attemptId: AttemptId; scenario: string; observed: string; action?: GameAction; change?: string }>;
         image: ModelImage; beforeFixedMove?: ModelImage; history: AttemptSummary['events']; correction?: string;
         progression?: { objective: string; memory: string; best: string; controls: string[] } } }
   | { purpose: 'follow-up' | 'report'; route: 'cloud-only'; allowCloudFrames: boolean;
@@ -164,6 +165,7 @@ export const CONTROLLER_BRIDGE_VERSION = 1;
 export const CONTROLLER_BRIDGE_BINDING = '__firstFiveBridge';
 
 export interface ControllerBridge extends BrowserRunner, RunStore, EvidenceReader {
+  hasComputeHeadroom(): Promise<boolean>;
   version: typeof CONTROLLER_BRIDGE_VERSION;
 }
 

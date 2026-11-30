@@ -25,4 +25,6 @@ After discovery, Nano builds a move set for the game. During play it can choose 
 
 Run `npm start` and paste a playable URL into the Chrome window it opens. Open **Test settings** and set **Scenarios** to **1** for a short first run, then click **Start playtest**.
 
+**Concurrent plays** starts on **Auto**. After discovery, First Five increases parallel play while the machine has capacity and play stays responsive. Choose **Manual limit** to set a maximum (initially 5). Each session tests the same game in a fresh context. Select its tile to follow it, or press Escape to return to the overview. Later sessions receive relevant observations from finished plays.
+
 [Sample games](docs/setup.md#try-a-sample-game) · [Verification and troubleshooting](docs/setup.md#verify-your-setup) · [Architecture](docs/architecture.md) · [Submission description](docs/submission/devpost-description.md) · [Third-party notices](docs/submission/third-party-notices.md)

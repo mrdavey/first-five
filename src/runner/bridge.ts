@@ -1,3 +1,4 @@
+import { cpus, freemem } from 'node:os';
 import type { Page } from 'playwright';
 import { z } from 'zod';
 import {
@@ -19,9 +20,36 @@ const snapshot = z.custom<RunRecord>(value => typeof value === 'object' && value
   'revision' in value && Number.isSafeInteger(value.revision) &&
   'attempts' in value && Array.isArray(value.attempts) && 'scenarios' in value && Array.isArray(value.scenarios));
 
-export function dispatchCommand(raw: unknown, runner: BrowserRunner, store: RunStore & EvidenceReader) {
+function cpuTimes() {
+  return cpus().reduce((sum, { times }) => ({
+    idle: sum.idle + times.idle,
+    total: sum.total + Object.values(times).reduce((a, b) => a + b, 0),
+  }), { idle: 0, total: 0 });
+}
+
+// Sample the interval between admissions, keeping host telemetry out of model inputs.
+function createCapacityProbe() {
+  let previous = cpuTimes();
+  let idleFraction = 1;
+  return () => {
+    const current = cpuTimes();
+    const elapsed = current.total - previous.total;
+    if (elapsed > 0) {
+      idleFraction = (current.idle - previous.idle) / elapsed;
+      previous = current;
+    }
+    const available = process.availableMemory() || freemem();
+    return available >= 512 * 1024 * 1024 && idleFraction >= 0.1;
+  };
+}
+
+export function dispatchCommand(raw: unknown, runner: BrowserRunner, store: RunStore & EvidenceReader,
+  hasComputeHeadroom = createCapacityProbe()) {
   const { method, args } = envelope.parse(raw);
   switch (method) {
+    case 'hasComputeHeadroom':
+      z.tuple([]).parse(args);
+      return hasComputeHeadroom();
     case 'openAttempt': return runner.openAttempt(...z.tuple([open]).parse(args));
     case 'capture': return runner.capture(...z.tuple([attemptId]).parse(args));
     case 'execute': return runner.execute(...z.tuple([execute]).parse(args));
@@ -37,10 +65,11 @@ export function dispatchCommand(raw: unknown, runner: BrowserRunner, store: RunS
 }
 
 export async function installControllerBinding(page: Page, url: URL, runner: BrowserRunner, store: RunStore & EvidenceReader) {
+  const hasComputeHeadroom = createCapacityProbe();
   await page.exposeBinding(CONTROLLER_BRIDGE_BINDING, (source, raw: unknown) => {
     const caller = URL.parse(source.frame.url());
     if (source.page !== page || source.frame !== page.mainFrame() || caller?.origin !== url.origin ||
         caller.pathname !== url.pathname) throw new Error('Only the top-level controller can use the bridge.');
-    return dispatchCommand(raw, runner, store);
+    return dispatchCommand(raw, runner, store, hasComputeHeadroom);
   });
 }

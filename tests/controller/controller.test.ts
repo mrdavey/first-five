@@ -26,6 +26,7 @@ import {
   describeDeviceStatus,
   deriveAttemptRows,
   deriveInferenceSummary,
+  deriveLatestStoredFrame,
   deriveRetryState,
   deriveRunProgress,
   deriveSelectableFindings,
@@ -221,9 +222,18 @@ function reportOnlyBridge(run: RunRecord): ControllerBridge {
     ...createMemoryRunStore([run]),
     version: CONTROLLER_BRIDGE_VERSION,
     openAttempt: unexpected, capture: unexpected, execute: unexpected,
-    closeAttempt: unexpected, evidenceUrl: unexpected,
+    hasComputeHeadroom: unexpected, closeAttempt: unexpected, evidenceUrl: unexpected,
   };
 }
+
+test('review picks the newest recorded frame when a later session finishes first', () => {
+  const run = structuredClone(RUN_EXAMPLES.completed);
+  const earlier = run.attempts.find(attempt => attempt.id === 'attempt_help')!;
+  earlier.observations.at(-1)!.capturedAt = '2030-01-01T00:00:00.000Z';
+  const latest = deriveLatestStoredFrame(run);
+  assert.equal(latest?.attemptId, earlier.id);
+  assert.equal(latest?.latestEvent?.afterObservationId, latest?.observation.id);
+});
 
 test('a private follow-up retains its reservation and displays the device preparation error', async () => {
   const original = RUN_EXAMPLES['follow-up'];

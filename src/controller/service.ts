@@ -37,7 +37,7 @@ export function createPlaytestService(
   bridge: ControllerBridge,
   inference: InferenceAdapter,
 ): ControllerPlaytestService {
-  const campaign = createCampaign({ runner: bridge, inference, store: bridge });
+  const campaign = createCampaign({ runner: bridge, inference, store: bridge, hasComputeHeadroom: bridge.hasComputeHeadroom });
   function createInvestigator(prepareForRetry?: () => Promise<DeviceStatus>) {
     return createCloudInvestigator({
       inference,

@@ -586,23 +586,17 @@ export function deriveInferenceSummary(
 
 export function deriveLatestStoredFrame(run: RunRecord | null): LatestStoredFrame | null {
   if (!run) return null;
-  for (let i = run.attempts.length - 1; i >= 0; i--) {
-    const attempt = run.attempts[i];
-    if (!attempt) continue;
+  let latest: LatestStoredFrame | null = null;
+  for (const attempt of run.attempts) {
     const observation = attempt.observations.at(-1);
-    if (!observation) continue;
-    const hasFrameEvidence = attempt.evidence.some(
-      (file) => file.id === observation.frameId && file.kind === 'frame',
-    );
-    if (!hasFrameEvidence) continue;
-    return {
-      attemptId: attempt.id,
-      observation,
-      frameId: observation.frameId,
-      latestEvent: attempt.events.at(-1) ?? null,
+    if (!observation || (latest && observation.capturedAt < latest.observation.capturedAt)) continue;
+    if (!attempt.evidence.some(file => file.id === observation.frameId && file.kind === 'frame')) continue;
+    latest = {
+      attemptId: attempt.id, observation, frameId: observation.frameId,
+      latestEvent: attempt.events.findLast(event => event.afterObservationId === observation.id) ?? null,
     };
   }
-  return null;
+  return latest;
 }
 
 export function deriveSelectableFindings(run: RunRecord | null): SelectableFindingView[] {

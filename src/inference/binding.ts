@@ -92,8 +92,25 @@ export const firebaseAIBinding: FirebaseAIBinding = {
     return getAI(app, { backend: new GoogleAIBackend() });
   },
   createModel(ai, params) {
-    const model = getGenerativeModel(ai as AI, params as unknown as HybridParams);
-    return model as unknown as GenerativeModelLike;
+    const create = () => getGenerativeModel(ai as AI, params as unknown as HybridParams) as unknown as GenerativeModelLike;
+    const primary = create();
+    if (params.mode === InferenceMode.ONLY_IN_CLOUD) return primary;
+    // The pinned SDK destroys a handle's preceding Nano session on each prompt.
+    // Lease a separate handle until its prompt settles, including after Stop.
+    const idle = [new WeakRef(primary)];
+    return {
+      initializeDeviceModel: onProgress => primary.initializeDeviceModel(onProgress),
+      async generateContent(parts, options) {
+        let model: GenerativeModelLike | undefined;
+        while (!model && idle.length) model = idle.pop()?.deref();
+        model ??= create();
+        try {
+          return await model.generateContent(parts, options);
+        } finally {
+          idle.push(new WeakRef(model));
+        }
+      },
+    };
   },
   modes: {
     PREFER_ON_DEVICE: InferenceMode.PREFER_ON_DEVICE,

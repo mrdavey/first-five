@@ -40,7 +40,7 @@ If your team already registered a reCAPTCHA Enterprise key, use its public site 
 
 1. Start your game with its usual development command. Open its URL in a fresh Chrome window and check that you can play without signing in. A local URL such as `http://localhost:5173/` works, as does a public HTTPS URL. Keep the game running and reserve port `4173` for First Five.
 2. In the First Five repository, run `npm start`. The launcher opens the controller in its own Chrome window at `http://127.0.0.1:4173/`. Use that window to start the test.
-3. Paste your **Game URL**, open **Test settings**, optionally add **Control hints**, and set **Scenarios** to **1** for a short first run (the default is 20). Leave **Frame sharing** off to keep screenshots local. Cloud Gemini still receives text summaries.
+3. Paste your **Game URL**, open **Test settings**, optionally add **Control hints**, and set **Scenarios** to **1** for a short first run (the default is 20). For parallel scenarios, leave **Concurrent plays** on **Auto** or choose **Manual limit** and enter a positive whole number (initially 5). Leave **Frame sharing** off to keep screenshots local. Cloud Gemini still receives text summaries.
 4. Click **Start playtest**. On first use, [check the Gemini Nano download](#download-and-check-gemini-nano). Watch the latest game frame during play. When the **Playtest report** appears, choose **View evidence** beneath a finding to see its recording and paired screenshots. Expand **Recorded attempts** for individual outcomes or **Run details** for model information and the JSON download.
 
 For the next game, choose **New playtest**, paste its URL and click **Start playtest** again. If you closed First Five, reopen it with `npm start`. Restart it after editing `.env`.

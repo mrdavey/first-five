@@ -91,8 +91,12 @@ export function recordCheckpoint(
   if (route.length) attempt.checkpoint = { scene: plan.seen, observationId, route };
 }
 
+function finishedInOrder(run: RunRecord) {
+  return run.attempts.filter(a => a.outcome).sort((a, b) => a.outcome!.endedAt.localeCompare(b.outcome!.endedAt));
+}
+
 export function lessons(run: RunRecord) {
-  const completed = run.attempts.filter(a => a.outcome);
+  const completed = finishedInOrder(run);
   const scored = completed.filter(a => a.checkpoint?.score !== undefined);
   const best = scored.reduce<AttemptRecord | undefined>((top, a) =>
     !top || a.checkpoint!.score! >= top.checkpoint!.score! ? a : top, undefined) ?? completed.findLast(a => a.checkpoint);
@@ -156,7 +160,7 @@ export class MenuMemory {
   private pending?: NonNullable<AttemptRecord['menuRoutes']>[number];
   private used = new Set<string>();
   constructor(run: RunRecord) {
-    this.prior = run.attempts.slice(-6).flatMap(a => a.menuRoutes ?? []).reverse();
+    this.prior = finishedInOrder(run).slice(-6).flatMap(a => a.menuRoutes ?? []).reverse();
   }
   resolve(attempt: AttemptRecord, state: string, key: string | undefined) {
     if (this.pending && state === 'playing' && key && !matchingScreen(key, this.pending.screen)) {

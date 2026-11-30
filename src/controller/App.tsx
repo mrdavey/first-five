@@ -1,11 +1,13 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
+  DEFAULT_MANUAL_CONCURRENCY,
   DEFAULT_RUN_LIMITS,
   MAX_RUN_LIMITS,
   normalizeRunInput,
 } from '../contracts/index.ts';
 import type {
+  AttemptId,
   CapturedObservation,
   DeviceStatus,
   EvidenceReader,
@@ -26,6 +28,7 @@ import {
   formatStopReason,
 } from './view-model.ts';
 import type { ControllerPlaytestService } from './service.ts';
+import { LiveSessions } from './LiveSessions.tsx';
 import { Findings, RecordedAttempts } from './RunEvidence.tsx';
 
 export interface ControllerAppProps {
@@ -66,6 +69,11 @@ export function ControllerApp({
     () => String(initialRun?.limits.scoredAttempts ?? DEFAULT_RUN_LIMITS.scoredAttempts),
   );
 
+  const [autoConcurrency, setAutoConcurrency] = useState(typeof initialRun?.limits.concurrency !== 'number');
+  const [manualLimit, setManualLimit] = useState(String(
+    typeof initialRun?.limits.concurrency === 'number' ? initialRun.limits.concurrency : DEFAULT_MANUAL_CONCURRENCY,
+  ));
+
   const [run, setRun] = useState<RunRecord | null>(initialRun);
   const [savedRuns, setSavedRuns] = useState<RunRecord[]>(() => (initialRun ? [initialRun] : []));
   const [isRunning, setIsRunning] = useState<boolean>(false);
@@ -75,6 +83,7 @@ export function ControllerApp({
 
   const [deviceStatus, setDeviceStatus] = useState<DeviceStatus | null>(null);
   const [liveFrame, setLiveFrame] = useState<CapturedObservation | null>(null);
+  const [sessionFrames, setSessionFrames] = useState(new Map<AttemptId, CapturedObservation>());
   const [liveTrace, setLiveTrace] = useState<InferenceTrace | null>(null);
   const [storedFrameUrl, setStoredFrameUrl] = useState<string | null>(null);
 
@@ -135,6 +144,9 @@ export function ControllerApp({
     setInstructions(loaded.input.instructions ?? '');
     setAllowCloudFrames(loaded.input.allowCloudFrames);
     setScoredAttemptsInput(String(loaded.limits.scoredAttempts));
+    setAutoConcurrency(typeof loaded.limits.concurrency !== 'number');
+    setManualLimit(String(typeof loaded.limits.concurrency === 'number'
+      ? loaded.limits.concurrency : DEFAULT_MANUAL_CONCURRENCY));
     setLiveFrame(null);
     setLiveTrace(null);
     setFormError(null);
@@ -176,6 +188,18 @@ export function ControllerApp({
     };
   }, [liveFrame, run, latestStoredFrame, evidence]);
 
+  function recordCheckpoint(checkpoint: RunRecord) {
+    setRun(checkpoint);
+    setSavedRuns(prev => upsertSavedRun(prev, checkpoint));
+    const active = new Set(checkpoint.attempts.filter(attempt => !attempt.outcome).map(attempt => attempt.id));
+    setSessionFrames(prev => new Map([...prev].filter(([id]) => active.has(id))));
+  }
+
+  function recordFrame(frame: CapturedObservation) {
+    setLiveFrame(frame);
+    setSessionFrames(prev => new Map(prev).set(frame.evidence.attemptId, frame));
+  }
+
   function handleStartPlaytest(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     if (isRunning) return;
@@ -190,6 +214,13 @@ export function ControllerApp({
       return;
     }
 
+    const concurrency = autoConcurrency ? 'auto' : Number(manualLimit);
+    if (typeof concurrency === 'number' && (!Number.isSafeInteger(concurrency) || concurrency < 1)) {
+      if (settingsRef.current) settingsRef.current.open = true;
+      setFormError('Maximum concurrent plays must be a positive whole number.');
+      return;
+    }
+
     let normalized: ReturnType<typeof normalizeRunInput>;
     try {
       normalized = normalizeRunInput({
@@ -197,7 +228,7 @@ export function ControllerApp({
         ...(instructions.trim() ? { instructions } : {}),
         allowCloudFrames,
         ...(progression ? { mode: 'progression' } : {}),
-        limits: { scoredAttempts: parsedBudget },
+        limits: { scoredAttempts: parsedBudget, concurrency },
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Enter a valid HTTP or HTTPS game URL.';
@@ -213,6 +244,7 @@ export function ControllerApp({
       return;
     }
 
+    setSessionFrames(new Map());
     const controller = new AbortController();
     abortRef.current = controller;
     setIsRunning(true);
@@ -233,13 +265,10 @@ export function ControllerApp({
       },
       {
         signal: controller.signal,
-        onCheckpoint: (checkpoint) => {
-          setRun(checkpoint);
-          setSavedRuns((prev) => upsertSavedRun(prev, checkpoint));
-        },
+        onCheckpoint: recordCheckpoint,
         onProgress: (update) => {
           if (update.device) setDeviceStatus(update.device);
-          if (update.latestFrame) setLiveFrame(update.latestFrame);
+          if (update.latestFrame) recordFrame(update.latestFrame);
           if (update.inference) setLiveTrace(update.inference);
         },
       },
@@ -290,6 +319,7 @@ export function ControllerApp({
     }
 
     setActionError(null);
+    setSessionFrames(new Map());
     const controller = new AbortController();
     abortRef.current = controller;
     setIsRunning(true);
@@ -298,13 +328,10 @@ export function ControllerApp({
     void service
       .retryReport(run.id, {
         signal: controller.signal,
-        onCheckpoint: (checkpoint) => {
-          setRun(checkpoint);
-          setSavedRuns((prev) => upsertSavedRun(prev, checkpoint));
-        },
+        onCheckpoint: recordCheckpoint,
         onProgress: (update) => {
           if (update.device) setDeviceStatus(update.device);
-          if (update.latestFrame) setLiveFrame(update.latestFrame);
+          if (update.latestFrame) recordFrame(update.latestFrame);
           if (update.inference) setLiveTrace(update.inference);
         },
       }, run)
@@ -379,7 +406,12 @@ export function ControllerApp({
     ? `data:${liveFrame.image.mimeType};base64,${liveFrame.image.base64}`
     : storedFrameUrl;
   const activeObservation = liveFrame?.observation ?? latestStoredFrame?.observation ?? null;
-  const latestActionEvent = run?.attempts.at(-1)?.events.at(-1) ?? latestStoredFrame?.latestEvent ?? null;
+  const frameAttemptId = liveFrame?.evidence.attemptId ?? latestStoredFrame?.attemptId;
+  const frameAttempt = run?.attempts.find(attempt => attempt.id === frameAttemptId);
+  const latestActionEvent = frameAttempt?.events.findLast(event => event.afterObservationId === activeObservation?.id);
+  const activeCount = run?.attempts.filter(attempt => !attempt.outcome).length ?? 0;
+  const scoredQueue = run?.phase === 'scored';
+  const queued = Math.max(0, progress.scoredTarget - progress.scoredCompleted - activeCount);
 
   const scenario = progress.activeScenario;
   const playing = run?.phase === 'discovery' || run?.phase === 'scored' || run?.phase === 'follow-up';
@@ -392,7 +424,7 @@ export function ControllerApp({
     stopped: 'Stopping the playtest', failed: 'Resuming the playtest',
   };
   const title = screen === 'setup' ? 'Start a playtest'
-    : screen === 'live' ? (playing && scenario?.isLive ? scenario.scenario.description : liveTitles[run?.phase ?? 'setup'])
+    : screen === 'live' ? (playing && scenario?.isLive && !scoredQueue ? scenario.scenario.description : liveTitles[run?.phase ?? 'setup'])
     : run?.report ? 'Playtest report'
     : run?.phase === 'stopped' ? 'Playtest stopped'
     : run?.phase === 'failed' ? (retryState.canRetry ? 'Report interrupted' : 'Playtest failed')
@@ -430,7 +462,7 @@ export function ControllerApp({
           <span>{game}</span>
         </div>}
         <div className="ff-title-row">
-          <h1 ref={headingRef} tabIndex={-1} data-testid={isRunning && scenario?.isLive ? 'current-scenario-description' : undefined}>{title}</h1>
+          <h1 ref={headingRef} tabIndex={-1} data-testid={isRunning && scenario?.isLive && !scoredQueue ? 'current-scenario-description' : undefined}>{title}</h1>
           {isRunning && <button type="button" className="ff-stop" disabled={isStopping}
             onClick={handleStop} data-testid="stop-button">{isStopping ? 'Stopping…' : 'Stop'}</button>}
         </div>
@@ -452,6 +484,21 @@ export function ControllerApp({
                     <input type="number" name="scoredAttempts" min={1} max={MAX_RUN_LIMITS.scoredAttempts} step={1}
                       value={scoredAttemptsInput} onChange={e => setScoredAttemptsInput(e.target.value)} />
                   </label>
+                  <div className="ff-field">
+                    <label htmlFor={formIdPrefix + '-concurrency'}>Concurrent plays</label>
+                    <span className="ff-select-wrap">
+                      <select className="ff-select" id={formIdPrefix + '-concurrency'} value={autoConcurrency ? 'auto' : 'manual'}
+                        onChange={e => setAutoConcurrency(e.target.value === 'auto')}>
+                        <option value="auto">Auto</option>
+                        <option value="manual">Manual limit</option>
+                      </select>
+                      <span className="ff-select-arrow" aria-hidden="true" />
+                    </span>
+                  </div>
+                  {!autoConcurrency && <label className="ff-field">Maximum concurrent plays
+                    <input type="number" min={1} step={1} value={manualLimit}
+                      onChange={e => setManualLimit(e.target.value)} />
+                  </label>}
                   <label className="ff-field">Control hints (optional)
                     <textarea name="instructions" rows={2} value={instructions} onChange={e => setInstructions(e.target.value)} />
                   </label>
@@ -489,16 +536,18 @@ export function ControllerApp({
         {screen === 'live' && (
           <section className="ff-stack" aria-label="Live playtest" data-testid="progress-panel">
             <p className="ff-accent" role="status">
-              {playing && scenario?.isLive
+              {scoredQueue
+                ? `${activeCount} active · ${queued} queued · ${progress.scoredCompleted} of ${progress.scoredTarget} completed`
+                : playing && scenario?.isLive
                 ? `${scenario.scenario.kind === 'scored' ? 'Scenario' : progress.phase.label} ${scenario.kindIndex} of ${scenario.kindTotal}`
-                : run?.phase === 'scored' ? `${progress.scoredCompleted} of ${progress.scoredTarget} scenarios completed`
                 : run?.phase === 'discovery' ? `${progress.discoveryCompleted} of ${progress.discoveryTarget} discovery attempts completed`
                 : null}
             </p>
             {deviceStatus?.state === 'downloading'
               ? <><p role="status">{deviceView.label}</p><progress value={deviceView.progress ?? 0} max={1} aria-label="On-device model download progress" /></>
               : <progress value={run ? progress.fraction : undefined} max={1} aria-label="Overall playtest progress" />}
-            {liveFrameSrc && <figure className="ff-stage" data-testid="latest-frame-panel">
+            {scoredQueue && run && activeCount > 0 && <LiveSessions run={run} frames={sessionFrames} />}
+            {!scoredQueue && liveFrameSrc && <figure className="ff-stage" data-testid="latest-frame-panel">
               <img src={liveFrameSrc} alt="Latest captured game frame" data-testid="latest-game-frame-img" />
               {latestActionEvent && <figcaption>Latest action · {formatGameAction(latestActionEvent.action)}</figcaption>}
             </figure>}

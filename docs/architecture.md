@@ -1,6 +1,6 @@
 # Architecture
 
-First Five runs a React controller in a dedicated desktop Chrome profile. The Node launcher builds the Vite client, serves it on loopback, and gives the trusted controller page a Playwright bridge. A separate Chrome process opens each game attempt in a fresh context. The game receives ordinary keyboard and mouse input.
+First Five runs a React controller in a dedicated desktop Chrome profile. The Node launcher builds the Vite client, serves it on loopback, and gives the trusted controller page a Playwright bridge. A separate Chrome process hosts a fresh browser context for each game attempt. The game receives ordinary keyboard and mouse input.
 
 | Component | Responsibility |
 | --- | --- |
@@ -18,6 +18,12 @@ Discovery records each game's control descriptions and individual keyboard bindi
 After both discovery attempts, Nano uses the learned controls and applied inputs to create a fixed set of named moves. Each move refers to an available key, observed hold, wait, or recorded pointer target. The campaign saves the validated set in the planning checkpoint and reuses it for scored and follow-up attempts. Runs with no usable move set use the full player.
 
 For routine play, the adapter asks the on-device model to choose a move or `review` with a Firebase response constraint. A selected move goes through the same browser input and evidence path as a full decision. The full player handles new targets, unclear frames, and terminal outcomes. It also checks the result of fixed pointer actions, failed inputs, unchanged frames, and repeated moves. The full player compares the before and after frames when reviewing a fixed move. For a fixed click, the adapter records how many pixels changed and where. If the only change is near the pointer, a completed attempt records that observation so a hover highlight cannot serve as evidence of a larger transition. Action traces identify fixed choices and reviews. Selection and fallback share one attempt deadline, and frame-to-input timing includes both calls.
+
+The two discovery plays run in sequence. Once planning finishes, a queue admits scored scenarios for that game. Auto starts with one and probes one additional slot after a group of responsive plays at the current width. It checks available memory, CPU idle time, frame-to-input latency, and estimated plays per second. Resource pressure, timeouts, or browser or model failures reduce admissions. A throughput plateau also reduces the target, and Auto can probe again after recovery. The scenario budget bounds the queue. A manual positive integer selects a fixed maximum. Active plays finish when the target drops.
+
+Each attempt keeps its own input, frame history, and recording. Overlapping local model calls use separate Firebase model handles because the SDK replaces a handle’s previous Chrome model session when it starts another prompt. A single writer merges starts and finishes into the latest checkpoint. Stop closes active contexts and waits for their evidence before publishing the stopped run. Live tiles show one recent frame per active attempt. Larger groups are paged and a selected tile can be enlarged.
+
+In scenario mode and during follow-up, when a play starts, it reads up to three distinct text hints from finished plays in the same checkpoint. Shared words in the scenario and observed outcome determine relevance, with recency breaking ties. Hints can include an applied action and its observed change. The player checks them against its own frames. Reports still cite the original attempt evidence.
 
 The bridge checks the calling page, top-level frame, origin and path. Stopping a run releases held input and saves partial evidence. Reports link findings to recorded events and their paired frames. **Retry report** resumes from the last saved checkpoint.
 

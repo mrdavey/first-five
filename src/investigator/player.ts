@@ -6,6 +6,7 @@ import type {
   EvidenceId, GameAction, InferenceAdapter, InferenceRequest, InferenceTrace, ModelImage, Observation,
 } from '../contracts/index.ts';
 import { isModelDecodeError } from '../campaign/model.ts';
+import { priorPlays } from '../campaign/lessons.ts';
 import { createStartupTracker, isStartupWaitDecision } from '../campaign/startup.ts';
 import type { FollowUpPlayer, PlayFollowUpInput } from './types.ts';
 
@@ -60,6 +61,7 @@ export function createBrowserFollowUpPlayer(config: BrowserFollowUpPlayerOptions
 
   return async ({ run, scenario, attemptId, options }: PlayFollowUpInput): Promise<AttemptRecord> => {
     const startedAt = now().toISOString();
+    const lessons = priorPlays(run, scenario);
     const attemptStartMs = monotonicNow();
     const observations: Observation[] = [];
     const events: ActionEvent[] = [];
@@ -136,6 +138,7 @@ export function createBrowserFollowUpPlayer(config: BrowserFollowUpPlayerOptions
               input: {
                 ...(run.input.instructions ? { instructions: run.input.instructions } : {}),
                 ...(run.knowledge ? { knowledge: run.knowledge } : {}),
+                ...(lessons.length ? { priorPlays: lessons } : {}),
                 ...(run.moves?.length ? { moves: run.moves } : {}),
                 scenario: {
                   description: scenario.description,
@@ -349,6 +352,7 @@ export function createBrowserFollowUpPlayer(config: BrowserFollowUpPlayerOptions
 
     return {
       id: attemptId,
+      ...(lessons.length ? { learnedFrom: lessons.map(hint => hint.attemptId) } : {}),
       scenarioId: scenario.id,
       startedAt,
       observations,

@@ -85,7 +85,7 @@ test('Stop during navigation closes the context and preserves the partial record
 test('Stop releases a held key and flushes its frame pair, execution and recording in order', async t => {
   const { runner, input, calls, root, journal, keyPressed, recordingStart } = await fixture(t);
   await runner.openAttempt(input);
-  await assert.rejects(runner.openAttempt({ ...input, attemptId: createId('attempt') }), /another attempt/i);
+  await assert.rejects(runner.openAttempt(input), /already used/i);
   const stale = await runner.capture(input.attemptId);
   const before = await runner.capture(input.attemptId);
   const action = {

@@ -42,6 +42,7 @@ const runInputSchema: z.ZodType<RunInput> = z.strictObject({
   instructions: z.string().trim().max(8_000).optional(),
   allowCloudFrames: z.boolean().optional(),
   limits: z.strictObject({
+    concurrency: z.union([z.literal('auto'), z.number().int().positive()]).optional(),
     scoredAttempts: z.number().int().min(1).max(MAX_RUN_LIMITS.scoredAttempts).optional(),
     maxDecisionsPerAttempt: z.number().int().min(1).max(MAX_RUN_LIMITS.maxDecisionsPerAttempt).optional(),
     maxAttemptMs: z.number().int().min(1).max(MAX_RUN_LIMITS.maxAttemptMs).optional(),
@@ -51,6 +52,7 @@ const runInputSchema: z.ZodType<RunInput> = z.strictObject({
 export function normalizeRunInput(value: unknown): Pick<RunRecord, 'input' | 'limits'> {
   const { gameUrl, mode, instructions, allowCloudFrames, limits } = runInputSchema.parse(value);
   const resolved: RunLimits = {
+    concurrency: limits?.concurrency ?? DEFAULT_RUN_LIMITS.concurrency,
     scoredAttempts: limits?.scoredAttempts ?? DEFAULT_RUN_LIMITS.scoredAttempts,
     maxDecisionsPerAttempt: limits?.maxDecisionsPerAttempt ?? (mode === 'progression' ? 100 : DEFAULT_RUN_LIMITS.maxDecisionsPerAttempt),
     maxAttemptMs: limits?.maxAttemptMs ?? (mode === 'progression' ? 300_000 : DEFAULT_RUN_LIMITS.maxAttemptMs),
