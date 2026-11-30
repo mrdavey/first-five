@@ -184,3 +184,11 @@ export const PROGRESSION_EXAMPLE: AttemptRecord = {
   invalidReplies: 1,
   recoveredReplies: 1,
 };
+
+/** A reviewed human demonstration. Only the learned controls and model provenance are saved. */
+export const DEMONSTRATION_EXAMPLE: NonNullable<RunRecord['demonstration']> = {
+  gameUrl: setup.input.gameUrl, rounds: 1, actions: [{ type: 'key', key: 'ArrowRight' }],
+  knowledge: { controls: ['ArrowRight moves the tile right.'], keys: ['ArrowRight'],
+    objectives: ['Reach the goal.'], triedPaths: ['Moved one tile.'], limitations: [] },
+  inference: { route: 'device-preferred', source: 'device', durationMs: 110 },
+};

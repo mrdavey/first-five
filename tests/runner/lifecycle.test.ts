@@ -21,6 +21,7 @@ async function fixture(t: TestContext, holdNavigation = false) {
   const listeners = new Map<string, Array<(...args: any[]) => void>>();
   let webglAvailable: boolean | undefined;
   const page = {
+    context: (): { on(): void } => context,
     route() {},
     on(event: string, listener: (...args: any[]) => void) {
       const list = listeners.get(event) ?? [];

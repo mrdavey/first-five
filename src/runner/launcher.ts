@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { chromium } from 'playwright';
 import type { Browser, BrowserContext, LaunchOptions } from 'playwright';
 import { installControllerBinding } from './bridge.ts';
+import { createDemoRunner } from './demonstration.ts';
 import { ChromeRunner } from './browser.ts';
 import { chromeModelLaunchArgs } from './chrome-args.ts';
 import { installEvidenceRoute, LocalRunStore } from './storage.ts';
@@ -46,11 +47,12 @@ export async function launchController({ controllerUrl, root, headless = false }
   let controller: BrowserContext | undefined;
   let games: Browser | undefined;
   let runner: ChromeRunner | undefined;
+  const demo = createDemoRunner();
   let closing: Promise<void> | undefined;
   function close() {
     closing ??= (async () => {
       try {
-        await runner?.shutdown();
+        await Promise.all([runner?.shutdown(), demo.shutdown()]);
       } finally {
         try {
           await Promise.all([games?.close(), controller?.close()]);
@@ -70,7 +72,9 @@ export async function launchController({ controllerUrl, root, headless = false }
     runner = new ChromeRunner(games, runs);
     const page = controller.pages()[0] ?? await controller.newPage();
     await installEvidenceRoute(page, store, url.href);
-    await installControllerBinding(page, url, runner, store);
+    page.on('framenavigated', frame => { if (frame === page.mainFrame()) void demo.shutdown().catch(() => {}); });
+    page.on('close', () => void demo.shutdown().catch(() => {}));
+    await installControllerBinding(page, url, runner, store, demo);
     const response = await page.goto(url.href, { waitUntil: 'domcontentloaded' });
     const loaded = new URL(page.url());
     if (!response?.ok() || loaded.origin !== url.origin || loaded.pathname !== url.pathname) {

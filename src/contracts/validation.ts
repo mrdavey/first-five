@@ -87,6 +87,7 @@ export function parseReportCorrection(value: unknown): ReportCorrectionFeedback 
 }
 
 export const modelOutputSchemas: { [Purpose in keyof InferenceOutputs]: z.ZodType<InferenceOutputs[Purpose]> } = {
+  demonstration: z.strictObject({ observed: z.boolean(), effect: text }),
   discovery: z.strictObject({
     controls: z.array(text),
     keys: z.array(text).optional(),
@@ -136,7 +137,8 @@ export function validateScenarioBatch(value: unknown, count: number) {
 
 /** The adapter must prevent automatic cloud fallback when it would upload a restricted frame. */
 export function requiresDeviceOnly(request: InferenceRequest): boolean {
-  return request.purpose === 'learn-moves' || (request.purpose === 'play' && !request.allowCloudFrames);
+  return request.purpose === 'learn-moves' || (!request.allowCloudFrames && (request.purpose === 'play' ||
+    (request.purpose === 'demonstration' && Boolean(request.input.frames))));
 }
 
 export function assertCloudFramePolicy(request: InferenceRequest): void {
@@ -215,7 +217,7 @@ export function getReportNextStep(run: RunRecord): ReportNextStep | null {
   if (!['investigating', 'follow-up', 'reporting', 'failed'].includes(run.phase)) return null;
 
   const coverage = getReportCoverage(run);
-  if (!run.knowledge || coverage.discoveryAttempts !== DISCOVERY_ATTEMPT_COUNT ||
+  if (!run.knowledge || coverage.discoveryAttempts !== (run.demonstration ? 1 : DISCOVERY_ATTEMPT_COUNT) ||
       coverage.scoredAttempts !== run.limits.scoredAttempts) return null;
   const planned = run.scenarios.filter(({ kind }) => kind === 'scored').map(({ id }) => id);
   const finished = new Set(run.attempts.filter(({ outcome }) => outcome).map(({ scenarioId }) => scenarioId));

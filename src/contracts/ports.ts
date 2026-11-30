@@ -5,6 +5,8 @@ import type {
   RunId, RunInput, RunRecord, ScenarioDraft, ScenarioId,
 } from './records.ts';
 
+import type { DemoCapture, DemoRunner, Demonstration } from './demonstration.ts';
+
 export interface ModelImage {
   mimeType: ImageMimeType;
   base64: string;
@@ -115,6 +117,8 @@ export interface MoveDefinition {
 
 /** Each call is single-turn. Images are inline and full recordings stay local. */
 export type InferenceRequest =
+  | { purpose: 'demonstration'; route: 'device-preferred'; allowCloudFrames: boolean;
+      input: { action: GameAction; measuredMotion?: string; frames?: { before: ModelImage; after: ModelImage } } }
   | { purpose: 'discovery'; route: 'device-preferred'; allowCloudFrames: boolean;
       input: { instructions?: string; attempts: AttemptSummary[] } }
   | { purpose: 'learn-moves'; route: 'device-preferred'; allowCloudFrames: boolean;
@@ -130,6 +134,7 @@ export type InferenceRequest =
       input: InvestigationInput };
 
 export interface InferenceOutputs {
+  demonstration: { observed: boolean; effect: string };
   discovery: DiscoveryKnowledge;
   'learn-moves': MoveDefinition[];
   plan: ScenarioDraft[];
@@ -165,7 +170,7 @@ export interface EvidenceReader {
 export const CONTROLLER_BRIDGE_VERSION = 1;
 export const CONTROLLER_BRIDGE_BINDING = '__firstFiveBridge';
 
-export interface ControllerBridge extends BrowserRunner, RunStore, EvidenceReader {
+export interface ControllerBridge extends BrowserRunner, RunStore, EvidenceReader, DemoRunner {
   hasComputeHeadroom(): Promise<boolean>;
   version: typeof CONTROLLER_BRIDGE_VERSION;
 }
@@ -189,12 +194,18 @@ export interface BridgeBinding {
 }
 
 /** The controller orchestration port can be backed by real or deterministic models. */
+export interface DemonstrationService extends DemoRunner {
+  learn(capture: Promise<DemoCapture>, input: RunInput, previous?: Demonstration, options?: Pick<RunOptions, 'signal' | 'onProgress'>): Promise<Demonstration>;
+}
+
 export interface PlaytestService {
+  teaching?: DemonstrationService;
   start(input: RunInput, options: RunOptions): Promise<RunRecord>;
   retryReport(runId: RunId, options: RunOptions): Promise<RunRecord>;
 }
 
 export interface RunOptions {
+  demonstration?: Demonstration;
   signal: AbortSignal;
   /** Called after the checkpoint is durable. */
   onCheckpoint?: (run: RunRecord) => void;

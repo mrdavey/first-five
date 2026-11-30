@@ -3,9 +3,12 @@ import { createCloudInvestigator } from '../investigator/index.ts';
 import {
   appCheckFromEnv, FirebaseInferenceAdapter, firebaseConfigFromEnv,
 } from '../inference/index.ts';
-import { getReportNextStep } from '../contracts/index.ts';
+import { measureDemoMotion } from '../inference/frame-change.ts';
+import { formatGameAction } from './view-model.ts';
+import { checkInferenceTrace } from '../campaign/model.ts';
+import { getReportNextStep, gameUrlSchema, parseModelOutput } from '../contracts/index.ts';
 import type {
-  ControllerBridge, DeviceStatus, InferenceAdapter, PlaytestService, RunId, RunOptions, RunRecord,
+  ControllerBridge, DemonstrationService, InferenceRequest, DeviceStatus, InferenceAdapter, PlaytestService, RunId, RunOptions, RunRecord,
 } from '../contracts/index.ts';
 
 export interface ControllerPlaytestService extends PlaytestService {
@@ -60,8 +63,59 @@ export function createPlaytestService(
     });
   }
 
+  const teaching: DemonstrationService = {
+    openDemo: bridge.openDemo, demoFrame: bridge.demoFrame, demoInput: bridge.demoInput,
+    closeDemo: bridge.closeDemo, finishDemo: bridge.finishDemo,
+    async learn(capturing, input, previous, options) {
+      const gameUrl = gameUrlSchema.parse(input.gameUrl);
+      if (previous && previous.gameUrl !== gameUrl) throw new Error('The previous demonstration belongs to another game.');
+      const preparation = inference.prepareDevice(device => options?.onProgress?.({ device }), options?.signal);
+      const [capture, device] = await Promise.all([capturing, preparation]);
+      if (!capture.actions.length) throw new Error('Play at least one control in the game, then choose Done.');
+      options?.signal.throwIfAborted();
+      const examples = device.state === 'ready' || input.allowCloudFrames ? capture.examples : [];
+      const actions = [...new Map([...(previous?.actions ?? []), ...capture.actions].map(a => [JSON.stringify(a), a])).values()];
+      const knowledge = structuredClone(previous?.knowledge ?? { controls: [], objectives: [], limitations: [], triedPaths: [] });
+      knowledge.keys = [...new Set(actions.flatMap(a => a.type === 'key' ? [a.key] : []))];
+      let trace;
+      // Analyze one action at a time so a visual observation is bound to the actual input.
+      for (const example of examples.length ? examples : [{ action: capture.actions[0]! }]) {
+        const frames = 'before' in example ? { before: example.before, after: example.after } : undefined;
+        const measuredMotion = frames ? await measureDemoMotion(frames.before, frames.after) : undefined;
+        const request: InferenceRequest = {
+          purpose: 'demonstration', route: 'device-preferred', allowCloudFrames: Boolean(input.allowCloudFrames),
+          input: { action: example.action, frames, measuredMotion },
+        };
+        const reply = await inference.generate(request, options?.signal);
+        checkInferenceTrace(request, reply);
+        trace = reply.trace;
+        const result = parseModelOutput('demonstration', reply.output);
+        const label = formatGameAction(example.action) + ' — ';
+        if (frames && frames.before.base64 !== frames.after.base64 && (result.observed || measuredMotion)) {
+          knowledge.controls = knowledge.controls.filter(line => !line.startsWith(label));
+          knowledge.controls.push(label + (result.observed ? result.effect : measuredMotion));
+          knowledge.limitations = knowledge.limitations.filter(line => !line.startsWith(label));
+        } else if (!knowledge.controls.some(line => line.startsWith(label))) {
+          const uncertain = label + 'screen effect unconfirmed.';
+          if (!knowledge.limitations.includes(uncertain)) knowledge.limitations.push(uncertain);
+        }
+      }
+      if (!trace) throw new Error('No demonstration analysis was returned.');
+      if (!examples.length && !knowledge.limitations.includes('Screen effects were unavailable for this demonstration.')) {
+        knowledge.limitations.push('Screen effects were unavailable for this demonstration.');
+      }
+      if (!examples.length) {
+        knowledge.triedPaths = [...new Set([...knowledge.triedPaths, ...capture.actions.map(formatGameAction)])];
+      }
+      return { gameUrl, rounds: (previous?.rounds ?? 0) + 1, knowledge, actions, inference: trace };
+    },
+  };
   return {
+    teaching,
     async start(input, options) {
+      if (!options.demonstration?.actions.length || options.demonstration.gameUrl !== gameUrlSchema.parse(input.gameUrl)) {
+        throw new Error('Demonstrate this game before starting the playtest.');
+      }
       const played = await campaign.start(input, options);
       if (options.signal.aborted || played.phase === 'stopped' || played.phase === 'failed' ||
           played.phase === 'completed') {

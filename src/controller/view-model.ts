@@ -371,12 +371,12 @@ export function deriveRunProgress(run: RunRecord | null): RunProgressView {
     return {
       phase: {
         label: 'Ready',
-        detail: 'Paste a playable HTTP/HTTPS game URL and click Playtest.',
+        detail: 'Enter a game URL to demonstrate play.',
         tone: 'neutral',
         active: false,
       },
       discoveryCompleted: 0,
-      discoveryTarget: DISCOVERY_ATTEMPT_COUNT,
+      discoveryTarget: 1,
       scoredCompleted: 0,
       scoredTarget: 20,
       followUpCompleted: 0,
@@ -391,7 +391,7 @@ export function deriveRunProgress(run: RunRecord | null): RunProgressView {
   const coverage = safeCoverage(run);
   const phase = describePhase(run.phase);
   const scoredTarget = run.limits.scoredAttempts;
-  const discoveryTarget = DISCOVERY_ATTEMPT_COUNT;
+  const discoveryTarget = run.demonstration ? 1 : DISCOVERY_ATTEMPT_COUNT;
 
   // Compute progress across discovery + scored + investigation/report milestones.
   const totalSteps = discoveryTarget + scoredTarget + 2;
@@ -489,7 +489,7 @@ function buildScenarioView(
   const foundIndex = sameKindScenarios.findIndex((item) => item.id === scenario.id);
   const kindIndex = foundIndex >= 0 ? foundIndex + 1 : 1;
   const kindTotal = scenario.kind === 'discovery'
-    ? DISCOVERY_ATTEMPT_COUNT
+    ? (run.demonstration ? 1 : DISCOVERY_ATTEMPT_COUNT)
     : scenario.kind === 'scored'
       ? run.limits.scoredAttempts
       : 1;

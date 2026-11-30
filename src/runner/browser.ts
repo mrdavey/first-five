@@ -1,3 +1,4 @@
+import { gameViewport as viewport, restrictGamePage } from './game-page.ts';
 import { readStartControl, readVisibleResult } from './visible-result.ts';
 import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -11,7 +12,6 @@ import type {
   ExecuteAction, GameAction, ObservationId, OpenAttempt, StartupDiagnostics,
 } from '../contracts/index.ts';
 
-const viewport = { width: 960, height: 640 };
 const CRITICAL_RESOURCE_TYPES = new Set(['document', 'script', 'fetch', 'xhr', 'other']);
 type VideoEvidence = Extract<EvidenceFile, { kind: 'video' }>;
 
@@ -153,27 +153,13 @@ export class ChromeRunner implements BrowserRunner {
     const page = await context.newPage();
     attempt.page = page;
     signal.throwIfAborted();
-    context.on('page', popup => { if (popup !== page) void popup.close().catch(() => {}); });
     const leaveGame = () => {
       if (!signal.aborted) {
         attempt.stop.abort(new Error('The game tried to navigate outside its original origin.'));
         void this.closeAttempt(attempt.id).catch(() => {});
       }
     };
-    await page.route('**/*', async route => {
-      const request = route.request();
-      if (request.isNavigationRequest() && request.frame() === page.mainFrame() &&
-          URL.parse(request.url())?.origin !== attempt.origin) {
-        leaveGame();
-        await route.abort().catch(() => {});
-      } else {
-        await route.continue().catch(() => {});
-      }
-    });
-    // Redirects and non-network navigations can commit without a route callback.
-    page.on('framenavigated', frame => {
-      if (frame === page.mainFrame() && URL.parse(frame.url())?.origin !== attempt.origin) leaveGame();
-    });
+    await restrictGamePage(page, attempt.origin, leaveGame);
     page.on('pageerror', () => {
       if (!signal.aborted) attempt.pageErrorCount++;
     });

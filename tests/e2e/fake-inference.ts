@@ -153,6 +153,10 @@ export function createFakeInference(config: FakeInferenceConfig): {
         throw new Error('On-device model is unavailable. The screenshot was not sent to the cloud.');
       }
 
+      if (request.purpose === 'demonstration') {
+        if (!request.allowCloudFrames && !deviceReady && request.input.frames) throw new Error('Private demo frame leak.');
+        return reply(request, { observed: Boolean(request.input.frames), effect: 'The game changed color.' });
+      }
       if (request.purpose === 'discovery') {
         return reply(request, {
           controls: [

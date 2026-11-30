@@ -1,5 +1,5 @@
 import {
-  createId, DISCOVERY_ATTEMPT_COUNT, getReportNextStep, normalizeRunInput, parseModelOutput,
+  createId, mergeKnowledge, DISCOVERY_ATTEMPT_COUNT, getReportNextStep, normalizeRunInput, parseModelOutput,
   RUN_SCHEMA_VERSION, validateScenarioBatch,
 } from '../contracts/index.ts';
 import type {
@@ -124,7 +124,8 @@ export function createCampaign({
     const observed = attempts.flatMap(attempt => attempt.events
       .filter(event => event.result === 'applied')
       .map(({ action, expectedChange }) => ({ action, expectedChange })));
-    const candidates = moveCandidates(run.knowledge, observed);
+    const demonstrated = run.demonstration?.actions.map(action => ({ action, expectedChange: 'Demonstrated by the player' })) ?? [];
+    const candidates = moveCandidates(run.knowledge, [...observed, ...demonstrated]);
     if (!candidates.length) return [];
     try {
       const output = await generate({
@@ -190,6 +191,7 @@ export function createCampaign({
       const time = new Date().toISOString();
       const journal = createJournal({
         ...normalized,
+        ...(options.demonstration ? { demonstration: options.demonstration, knowledge: options.demonstration.knowledge } : {}),
         schemaVersion: RUN_SCHEMA_VERSION,
         id: createId('run'),
         revision: 0,
@@ -213,7 +215,7 @@ export function createCampaign({
             maxDecisionsPerAttempt: Math.min(journal.run.limits.maxDecisionsPerAttempt, DISCOVERY_DECISIONS),
             maxAttemptMs: Math.min(journal.run.limits.maxAttemptMs, DISCOVERY_MS),
           };
-          const discoveryScenarios: Scenario[] = discoveryDrafts.slice(0, DISCOVERY_ATTEMPT_COUNT).map(
+          const discoveryScenarios: Scenario[] = discoveryDrafts.slice(journal.run.demonstration ? 1 : 0, DISCOVERY_ATTEMPT_COUNT).map(
             (draft) => ({ ...draft, id: createId('scenario'), kind: 'discovery' }),
           );
           await journal.save({ phase: 'discovery', scenarios: discoveryScenarios });
@@ -231,7 +233,7 @@ export function createCampaign({
                 triedPaths: discoveryResults.flatMap(a => a.checkpoint ? [a.checkpoint.scene] : []),
                 limitations: discoveryResults.filter(a => a.outcome?.stopReason === 'model-error').map(a => a.outcome!.observedOutcome),
               };
-              await journal.save({ knowledge: ensureDiscoveryStartupLimitation(knowledge, discoveryResults) });
+              await journal.save({ knowledge: ensureDiscoveryStartupLimitation(mergeKnowledge(journal.run.demonstration?.knowledge, knowledge), discoveryResults) });
               continue;
             }
             let parsedKnowledge: DiscoveryKnowledge | undefined;
@@ -253,7 +255,7 @@ export function createCampaign({
               }
             }
             await journal.save({
-              knowledge: ensureDiscoveryStartupLimitation(parsedKnowledge!, discoveryResults),
+              knowledge: ensureDiscoveryStartupLimitation(mergeKnowledge(journal.run.demonstration?.knowledge, parsedKnowledge!), discoveryResults),
             });
           }
           const moves = journal.run.input.mode !== 'progression' && device.state === 'ready' ? await learnMoves(journal.run, discoveryResults, options) : [];

@@ -238,6 +238,7 @@ export interface RunRecord {
   updatedAt: string;
   input: Omit<RunInput, 'limits' | 'allowCloudFrames'> & { allowCloudFrames: boolean };
   limits: RunLimits;
+  demonstration?: import('./demonstration.ts').Demonstration;
   knowledge?: DiscoveryKnowledge;
   moves?: LearnedMove[];
   scenarios: Scenario[];

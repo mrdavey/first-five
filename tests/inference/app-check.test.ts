@@ -5,6 +5,7 @@ import type { FirebaseApp } from 'firebase/app';
 import {
   initializeAppCheck, ReCaptchaEnterpriseProvider, ReCaptchaV3Provider, setTokenAutoRefreshEnabled,
 } from 'firebase/app-check';
+import { DEMONSTRATION_EXAMPLE } from '../../src/contracts/examples.ts';
 import { createBridgeClient } from '../../src/controller/bridge.ts';
 import { createControllerService } from '../../src/controller/service.ts';
 import { FIREBASE_APP_NAME } from '../../src/inference/index.ts';
@@ -50,8 +51,8 @@ for (const { provider, Provider, debugFlag } of providerCases) {
     });
     assert.equal(error, null);
     assert.ok(service);
-    const stopped = assert.rejects(service.start({ gameUrl: 'https://example.com/' }, {
-      signal: new AbortController().signal,
+    const stopped = assert.rejects(service.start({ gameUrl: DEMONSTRATION_EXAMPLE.gameUrl }, {
+      demonstration: DEMONSTRATION_EXAMPLE, signal: new AbortController().signal,
     }), (error) => error === stopAfterInitialization);
 
     assert.equal(initialize.mock.callCount(), 1);

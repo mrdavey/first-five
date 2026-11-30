@@ -7,7 +7,7 @@ import {
   normalizeRunInput,
 } from '../contracts/index.ts';
 import type {
-  AttemptId,
+  AttemptId, Demonstration, RunInput,
   CapturedObservation,
   DeviceStatus,
   EvidenceReader,
@@ -28,6 +28,7 @@ import {
   formatStopReason,
 } from './view-model.ts';
 import type { ControllerPlaytestService } from './service.ts';
+import { DemonstrationPanel } from './Demonstration.tsx';
 import { LiveSessions } from './LiveSessions.tsx';
 import { Findings, RecordedAttempts } from './RunEvidence.tsx';
 
@@ -76,6 +77,7 @@ export function ControllerApp({
 
   const [run, setRun] = useState<RunRecord | null>(initialRun);
   const [savedRuns, setSavedRuns] = useState<RunRecord[]>(() => (initialRun ? [initialRun] : []));
+  const [teachingInput, setTeachingInput] = useState<RunInput | null>(null);
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [isStopping, setIsStopping] = useState<boolean>(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -200,7 +202,7 @@ export function ControllerApp({
     setSessionFrames(prev => new Map(prev).set(frame.evidence.attemptId, frame));
   }
 
-  function handleStartPlaytest(event: FormEvent<HTMLFormElement>): void {
+  function handleDemonstrate(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     if (isRunning) return;
 
@@ -244,6 +246,17 @@ export function ControllerApp({
       return;
     }
 
+    if (!service.teaching) {
+      setActionError('The demonstration recorder is unavailable. Restart First Five with npm start.');
+      return;
+    }
+    navigation.current++;
+    setTeachingInput({ ...normalized.input, limits: normalized.limits });
+  }
+
+  function startAfterDemo(demonstration: Demonstration) {
+    if (!service || !teachingInput) return;
+    setTeachingInput(null);
     setSessionFrames(new Map());
     const controller = new AbortController();
     abortRef.current = controller;
@@ -259,11 +272,9 @@ export function ControllerApp({
     // Invoke service.start synchronously inside the submit gesture so Chrome
     // preserves transient user activation for on-device Gemini Nano preparation.
     const runPromise = service.start(
+      teachingInput,
       {
-        ...normalized.input,
-        limits: normalized.limits,
-      },
-      {
+        demonstration,
         signal: controller.signal,
         onCheckpoint: recordCheckpoint,
         onProgress: (update) => {
@@ -437,7 +448,7 @@ export function ControllerApp({
     <div className="ff-shell">
       <header className="ff-header">
         <span className="ff-brand"><span className="ff-mark" aria-hidden="true">/////</span>First Five</span>
-        {screen !== 'live' && <div className="ff-actions">
+        {screen !== 'live' && !teachingInput && <div className="ff-actions">
           {savedRuns.length > 0 && (
             <label className="ff-history">Saved runs
               <span className="ff-select-wrap">
@@ -456,24 +467,27 @@ export function ControllerApp({
         </div>}
       </header>
 
-      <main className={`ff-focus ff-${screen}`} key={destination}>
+      <main className={`ff-focus ff-${teachingInput ? 'demonstration' : screen}`} key={destination}>
         {screen !== 'setup' && <div className="ff-context">
           <span className="ff-status" role="status" data-testid="run-phase-badge">{phaseLabel}</span>
           <span>{game}</span>
         </div>}
-        <div className="ff-title-row">
+        {!teachingInput && <div className="ff-title-row">
           <h1 ref={headingRef} tabIndex={-1} data-testid={isRunning && scenario?.isLive && !scoredQueue ? 'current-scenario-description' : undefined}>{title}</h1>
           {isRunning && <button type="button" className="ff-stop" disabled={isStopping}
             onClick={handleStop} data-testid="stop-button">{isStopping ? 'Stopping…' : 'Stop'}</button>}
-        </div>
+        </div>}
+        {teachingInput && service?.teaching && <DemonstrationPanel service={service.teaching} input={teachingInput}
+          onCancel={() => { setTeachingInput(null); requestAnimationFrame(() => urlRef.current?.focus()); }}
+          onStart={startAfterDemo} />}
 
-        {screen === 'setup' && (
-          <form onSubmit={handleStartPlaytest} noValidate className="ff-stack">
+        {screen === 'setup' && !teachingInput && (
+          <form onSubmit={handleDemonstrate} noValidate className="ff-stack">
             <label htmlFor={`${formIdPrefix}-url`}>Game URL</label>
             <div className="ff-entry">
               <input ref={urlRef} id={`${formIdPrefix}-url`} name="gameUrl" type="url" placeholder="https://your-game.example"
                 required value={gameUrl} onChange={e => setGameUrl(e.target.value)} />
-              <button className="ff-primary" data-testid="playtest-button">Start playtest</button>
+              <button className="ff-primary" data-testid="playtest-button">Demonstrate play</button>
             </div>
             {formError && <p role="alert" className="ff-error" data-testid="form-error">{formError}</p>}
             <div>

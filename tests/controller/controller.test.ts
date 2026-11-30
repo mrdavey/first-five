@@ -13,7 +13,7 @@ import {
 import type {
   BridgeBinding, BridgeRequest, ControllerBridge, DeviceStatus, InferenceAdapter, RunRecord,
 } from '../../src/contracts/index.ts';
-import { RUN_EXAMPLES } from '../../src/contracts/examples.ts';
+import { DEMONSTRATION_EXAMPLE, RUN_EXAMPLES } from '../../src/contracts/examples.ts';
 import {
   createBridgeClient,
   createMemoryRunStore,
@@ -222,6 +222,7 @@ function reportOnlyBridge(run: RunRecord): ControllerBridge {
     ...createMemoryRunStore([run]),
     version: CONTROLLER_BRIDGE_VERSION,
     openAttempt: unexpected, capture: unexpected, execute: unexpected,
+    openDemo: unexpected, demoFrame: unexpected, demoInput: unexpected, finishDemo: unexpected, closeDemo: unexpected,
     hasComputeHeadroom: unexpected, closeAttempt: unexpected, evidenceUrl: unexpected,
   };
 }
@@ -379,4 +380,15 @@ test('private report retry plays one reserved follow-up and reuses its result af
     const investigationCalls = original.followUp.status === 'pending' ? ['follow-up'] : [];
     assert.deepEqual(calls, ['prepare', ...investigationCalls, `open:${reserved}`, 'play', 'play', `close:${reserved}`, 'report', 'report']);
   }
+});
+
+test('a new controller playtest requires a reviewed demonstration of the same game', async () => {
+  const service = createPlaytestService(reportOnlyBridge(RUN_EXAMPLES.setup), {
+    async prepareDevice() { throw new Error('Should not prepare'); },
+    async generate() { throw new Error('Should not generate'); },
+  });
+  const input = { gameUrl: 'https://game.test/' };
+  const options = { signal: new AbortController().signal };
+  await assert.rejects(service.start(input, options), /Demonstrate this game/);
+  await assert.rejects(service.start(input, { ...options, demonstration: DEMONSTRATION_EXAMPLE }), /Demonstrate this game/);
 });

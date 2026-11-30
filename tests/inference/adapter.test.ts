@@ -587,3 +587,38 @@ test('a fresh-frame retry uses a constrained decision even for a follow-up with 
   assert.equal(reviewer.calls.length, 1);
   assert.match(reviewer.calls[0]!.parts[0]!.text ?? '', /fresh screenshot/);
 });
+
+test('demonstration analysis pairs the recorded input with its two frames and keeps private analysis on-device', async () => {
+  const log = newLog();
+  const analyzer = fakeModel({ reply: { observed: true, effect: 'The tile moved right.' }, source: 'on_device' });
+  const adapter = new FirebaseInferenceAdapter({
+    config, binding: fakeBinding({ prefer: fakeModel(), selector: analyzer }, log),
+  });
+  const request: InferenceRequest = {
+    purpose: 'demonstration', route: 'device-preferred', allowCloudFrames: false,
+    input: { action: { type: 'key', key: 'k' }, frames: {
+      before: { mimeType: 'image/jpeg', base64: 'AQ==' }, after: { mimeType: 'image/jpeg', base64: 'Ag==' },
+    } },
+  };
+  await assert.rejects(adapter.generate(request), /not sent to the cloud/);
+  await adapter.prepareDevice(() => {});
+  const reply = await adapter.generate(request);
+  assert.equal(reply.trace.source, 'device');
+  assert.equal(log.modelParams.at(-1)?.mode, 'only_on_device');
+  assert.deepEqual(analyzer.calls[0]?.parts.flatMap(p => p.inlineData ? [p.inlineData.data] : []), ['AQ==', 'Ag==']);
+  assert.match(analyzer.calls[0]?.parts[0]?.text ?? '', /"key":"k"/);
+});
+
+test('demonstration motion measures a compact translated region and ignores unchanged screens and full-screen transitions', async () => {
+  const { describeRegionMotion } = await import('../../src/inference/frame-change.ts');
+  function screen(x: number, y: number) {
+    const data = new Uint8ClampedArray(32 * 24 * 4);
+    for (let row = y; row < y + 4; row++) {
+      for (let col = x; col < x + 4; col++) data[(row * 32 + col) * 4] = 255;
+    }
+    return data;
+  }
+  assert.match(describeRegionMotion(screen(2, 12), screen(12, 4), 32, 24) ?? '', /right and up/);
+  assert.equal(describeRegionMotion(screen(2, 12), screen(2, 12), 32, 24), undefined);
+  assert.equal(describeRegionMotion(screen(2, 12), new Uint8ClampedArray(32 * 24 * 4).fill(255), 32, 24), undefined);
+});

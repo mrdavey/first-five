@@ -27,6 +27,7 @@ export interface FirebaseAdapterOptions {
 }
 
 const SHAPES: Record<InferenceRequest['purpose'], string> = {
+  demonstration: '{"observed":true,"effect":"..."}',
   discovery: '{"controls":["..."],"keys":["..."],"objectives":["..."],"triedPaths":["..."],"limitations":["..."]}',
   'learn-moves': 'an array of move definitions',
   plan: '[{"description":"...","observableOutcome":"..."}]',
@@ -119,13 +120,21 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
         : 'Only report won/lost when the end screen is visible.',
       'Choose move and then, the two consecutive inputs to execute. Choose inputs supported by the visible game or player hints. Use then=observe to inspect before more input. Start or skip using the visible control. A click requires normalized x,y within 0..1. At game over choose wait.',
       `Keys: ${p.controls.join(', ')}. move also accepts click or wait.`,
-      `Controls supplied by player: ${instructions ?? ''}. Goal: ${p.objective}`,
+      `Demonstrated controls: ${compact(request.input.knowledge?.controls ?? [])}. Controls supplied by player: ${instructions ?? ''}. Goal: ${p.objective}`,
       `Repeat moves from the highest-scoring route and change moves that got you stuck. Previous attempts: ${p.memory || 'None'}. Best so far: ${p.best || 'None'}. Recent inputs: ${recent.join(', ')}.`,
       correction,
     ].filter(Boolean).join('\n') }, imagePart(image)];
   }
   const rules = `You are a careful game playtester. Reply with ONLY valid JSON matching ${SHAPES[request.purpose]}. `
     + 'No prose, no markdown fences. Keep every string short and grounded in what you can observe.';
+  if (request.purpose === 'demonstration') {
+    const { action, frames } = request.input;
+    parts.push({ text: `A player used ${compact(action)}. Describe the visible change in one short sentence. Compare the same objects before and after. Include the direction if something moved. Only describe what these pictures show. If there is no clear change, set observed to false. Reply as JSON ${SHAPES.demonstration}.` });
+    if (request.input.measuredMotion) parts.push({ text: 'Measured between these frames: ' + request.input.measuredMotion });
+    if (frames) parts.push({ text: 'Before input' }, imagePart(frames.before), { text: 'After input' }, imagePart(frames.after));
+    else parts.push({ text: 'No screenshots were supplied. The effect is unverified.' });
+    return parts;
+  }
   if (request.purpose === 'discovery') {
     const { instructions, attempts } = request.input;
     parts.push({ text: `${rules}\nInstructions: ${instructions ?? 'None supplied.'}\n`
@@ -396,6 +405,12 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
       ? this.binding.createModel(this.ensureAI(), {
           mode: this.binding.modes.ONLY_ON_DEVICE,
           onDeviceParams: { promptOptions: { responseConstraint: moveDefinitionSchema(request.input.candidates) } },
+        })
+      : request.purpose === 'demonstration'
+        ? this.binding.createModel(this.ensureAI(), {
+          mode: deviceOnly ? this.binding.modes.ONLY_ON_DEVICE : this.binding.modes.PREFER_ON_DEVICE,
+          onDeviceParams: { promptOptions: { responseConstraint: modelOutputSchemas.demonstration.toJSONSchema() } },
+          ...(!deviceOnly ? { inCloudParams: { model: this.cloudModelName } } : {}),
         })
       : request.purpose === 'play' && request.input.progression
         ? this.getProgressionModel(deviceOnly, request.input.progression.controls)

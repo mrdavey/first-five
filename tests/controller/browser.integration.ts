@@ -8,7 +8,7 @@ import { chromium } from 'playwright';
 import type { Browser, Page } from 'playwright';
 import { createServer as createViteServer } from 'vite';
 import type { ViteDevServer } from 'vite';
-import { RUN_EXAMPLES } from '../../src/contracts/examples.ts';
+import { DEMONSTRATION_EXAMPLE, RUN_EXAMPLES } from '../../src/contracts/examples.ts';
 import { launchController } from '../../src/runner/launcher.ts';
 import { LocalRunStore } from '../../src/runner/storage.ts';
 import type { FakeInferenceState } from '../e2e/fake-inference.ts';
@@ -25,6 +25,21 @@ let controllerBaseUrl = '';
 let browser: Browser;
 let tempDir = '';
 let recordedWebmBuffer: Buffer = Buffer.alloc(0);
+
+async function demonstrateAndStart(page: Page) {
+  await page.evaluate(({ lesson, jpeg }) => {
+    window.__firstFiveController!.service!.teaching = {
+      async openDemo() {}, async closeDemo() {}, async demoInput() {},
+      async demoFrame(_id, sequence) { return sequence ? null : { sequence: 1, jpeg }; },
+      async finishDemo() { return { actions: lesson.actions, examples: [] }; },
+      async learn(_capture, input) { return { ...lesson, gameUrl: input.gameUrl }; },
+    };
+  }, { lesson: DEMONSTRATION_EXAMPLE, jpeg: liveFrameBase64 });
+  await page.getByTestId('playtest-button').press('Enter');
+  await page.getByAltText('Playable game').press('ArrowRight');
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  await page.getByRole('button', { name: 'Start playtest' }).press('Enter');
+}
 
 /**
  * Synthesize real visual PNG frames and a real 2.2-second WebM clip inside installed
@@ -448,7 +463,7 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       await share.press('Space');
       assert.match(await page.getByTestId('cloud-frame-disclosure').innerText(), /may receive text and game frames/);
       await share.press('Space');
-      await page.getByTestId('playtest-button').press('Enter');
+      await demonstrateAndStart(page);
       const sessions = page.getByRole('region', { name: 'Live sessions' });
       const help = sessions.getByRole('button', { name: /View scenario 2:/ });
       await help.locator('img').waitFor();
@@ -751,7 +766,7 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
 
       // 1. Run #1: Cloud Frames OFF (default) -> verify strict privacy unavailability notice & no retry on setup failure.
       await page.getByLabel('Game URL').fill('http://localhost:4173/tap-a');
-      await page.getByTestId('playtest-button').click();
+      await demonstrateAndStart(page);
       await page.getByTestId('fallback-notice').waitFor({ state: 'visible' });
       assert.match(
         await page.getByTestId('fallback-notice').innerText(),
@@ -762,7 +777,7 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
       await page.locator('summary').filter({ hasText: 'Frame sharing' }).click();
       // 2. Run #2: Cloud Frames ON -> verify SDK-reported cloud fallback + Stop cancellation via keyboard!
       await page.getByLabel('Share selected game frames with Cloud Gemini').check();
-      await page.getByTestId('playtest-button').click();
+      await demonstrateAndStart(page);
       await page.waitForFunction(() =>
         document
           .querySelector('[data-testid="actual-inference-source"]')
@@ -780,7 +795,7 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
       await page.getByRole('button', { name: 'New playtest' }).click();
 
       // 3. Run #3: Clean completed run -> verify Empty Findings state (`findings: []`).
-      await page.getByTestId('playtest-button').click();
+      await demonstrateAndStart(page);
       await page.getByTestId('empty-findings').waitFor({ state: 'visible' });
       assert.match(await page.getByTestId('empty-findings').innerText(), /No reproducible defects found/);
 

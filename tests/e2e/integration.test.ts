@@ -102,6 +102,10 @@ async function runPlaytest(page: Page, options: {
     await page.getByLabel('Share selected game frames with Cloud Gemini').check();
   }
   await page.getByTestId('playtest-button').click();
+  await page.getByAltText('Playable game').press('ArrowRight');
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  await page.getByRole('heading', { name: 'What First Five learned' }).waitFor();
+  await page.getByRole('button', { name: 'Start playtest' }).click();
 }
 
 async function waitForPhase(page: Page, phase: string, timeout = 300_000): Promise<void> {
@@ -203,7 +207,7 @@ async function assertCitedReplayFrame(page: Page): Promise<number> {
   return result.offset;
 }
 
-test('broken fixture: two discovery attempts, 20 scored attempts, one follow-up and a cited replay', {
+test('broken fixture: one autonomous discovery attempt, 20 scored attempts, one follow-up and a cited replay', {
   timeout: 480_000,
 }, async () => {
   const session = await openSession('actionDelayMs=160');
@@ -216,9 +220,9 @@ test('broken fixture: two discovery attempts, 20 scored attempts, one follow-up 
     await waitForPhase(session.page, 'Completed');
     const run = await latestRun(session.page);
     assert.equal(run.phase, 'completed');
-    assert.equal(run.attempts.length, 23);
+    assert.equal(run.attempts.length, 22);
     assert.equal(run.limits.concurrency, 5);
-    const intervals = run.attempts.slice(2, -1).map(attempt => {
+    const intervals = run.attempts.slice(1, -1).map(attempt => {
       const lines = readFileSync(path.join(session.root, 'runs', run.id, attempt.id + '.jsonl'), 'utf8')
         .trim().split('\n').map(line => JSON.parse(line));
       return { firstFrame: lines.find(item => item.type === 'frame').at, close: lines.at(-1).at };
@@ -227,7 +231,7 @@ test('broken fixture: two discovery attempts, 20 scored attempts, one follow-up 
       intervals.filter(other => other.firstFrame <= firstFrame && other.close > firstFrame).length));
     assert.equal(peak, 5, 'five recording contexts were simultaneously playing');
     assert.equal(run.followUp.status, 'completed');
-    assert.equal(contextOpenings(session.root, run.id), 23,
+    assert.equal(contextOpenings(session.root, run.id), 22,
       'discovery + scored + follow-up each open exactly one game context');
     assert.equal(run.report?.findings.length, 1);
     assert.match(run.report!.findings[0]!.title, /Help dialog stays open/i);
@@ -235,7 +239,7 @@ test('broken fixture: two discovery attempts, 20 scored attempts, one follow-up 
     assert.deepEqual(state.leaks, [], 'fixture labels must never enter model inputs');
     assert.equal(state.cloudFrameRequests, 0, 'cloud frames were not shared');
     assert.ok(state.cloudOnlyCalls >= 2, 'cloud investigation and report both ran');
-    assert.ok(state.playCalls >= 23 * 3);
+    assert.ok(state.playCalls >= 22 * 3);
 
     const firstFinding = session.page.getByTestId('select-finding-1');
     await firstFinding.waitFor({ state: 'visible' });
@@ -269,7 +273,7 @@ test('clean twin: no stuck-Help claim and ordinary losses stay out of the report
     assert.equal(run.report?.findings.length, 0, 'a working Help close produces no finding');
     assert.equal(run.followUp.status, 'skipped');
     assert.ok(!/stays open|stuck|defect/i.test(run.report!.summary));
-    assert.equal(contextOpenings(session.root, run.id), 5);
+    assert.equal(contextOpenings(session.root, run.id), 4);
     const state = await readFakeState(session.page);
     assert.deepEqual(state.leaks, []);
   } finally {
@@ -292,7 +296,7 @@ test('reopened run retries only the report and cites the saved follow-up evidenc
     assert.equal(failed.phase, 'failed');
     assert.equal(failed.failure?.stage, 'report');
     const opened = contextOpenings(session.root, failed.id);
-    assert.equal(opened, 5, '2 discovery + 2 scored + 1 saved follow-up');
+    assert.equal(opened, 4, '1 discovery + 2 scored + 1 saved follow-up');
 
     await session.page.getByLabel('Saved runs').selectOption(failed.id);
     await session.page.getByTestId('retry-report-button').click();
@@ -332,8 +336,8 @@ test('Stop cancels concurrent attempts and saves their partial recordings', {
     await waitForPhase(session.page, 'Stopped', 60_000);
     const stopped = await latestRun(session.page);
     assert.equal(stopped.phase, 'stopped');
-    assert.equal(stopped.attempts.length, 5);
-    for (const attempt of stopped.attempts.slice(2)) {
+    assert.equal(stopped.attempts.length, 4);
+    for (const attempt of stopped.attempts.slice(1)) {
       assert.equal(attempt.outcome?.stopReason, 'cancelled');
       assert.ok(attempt.evidence.some(item => item.kind === 'video'));
     }
@@ -447,7 +451,7 @@ test('delayed startup, failed startup and ordinary loss through the controller p
       const delayedRun = await latestRun(session.page);
       assert.equal(delayedRun.phase, 'completed');
       assert.equal(delayedRun.input.allowCloudFrames, false);
-      assert.equal(contextOpenings(session.root, delayedRun.id), 3);
+      assert.equal(contextOpenings(session.root, delayedRun.id), 2);
       assert.equal(delayedRun.report?.findings.length, 0);
       for (const attempt of delayedRun.attempts) {
         assert.equal(attempt.outcome?.stopReason, 'loss', 'ordinary loss after delayed startup is preserved');
@@ -473,7 +477,7 @@ test('delayed startup, failed startup and ordinary loss through the controller p
       const brokenRun = await latestRun(session.page);
       assert.notEqual(brokenRun.id, delayedRun.id);
       assert.equal(brokenRun.phase, 'completed');
-      assert.equal(contextOpenings(session.root, brokenRun.id), 3);
+      assert.equal(contextOpenings(session.root, brokenRun.id), 2);
       for (const attempt of brokenRun.attempts) {
         assert.equal(attempt.outcome?.stopReason, 'blocked', 'failed startup records blocked, never loss');
       }
@@ -485,5 +489,92 @@ test('delayed startup, failed startup and ordinary loss through the controller p
     } finally {
       await session.close();
     }
+  });
+});
+
+test('teach in the controller, replay a fresh game and hand cumulative lessons to the first player', {
+  timeout: 90_000,
+}, async () => {
+  let loads = 0;
+  await withStartupServer((req, res) => {
+    if (req.url !== '/game') { res.writeHead(404).end(); return; }
+    loads++;
+    res.writeHead(200, { 'content-type': 'text/html', 'x-frame-options': 'DENY' });
+    res.end(`<!doctype html><body style="background:#000"><script>
+      onkeydown = () => document.body.style.background = '#fff';
+      onpointerdown = () => document.body.style.background = '#00f';
+    </script></body>`);
+  }, async url => {
+    const session = await openSession('');
+    const { page } = session;
+    try {
+      await page.getByLabel('Game URL').fill(url + '/game');
+      await page.evaluate(() => {
+        const inference = window.__firstFiveController!.inference!;
+        const generate = inference.generate.bind(inference);
+        let failOnce = true;
+        inference.generate = (request, signal) => {
+          if (request.purpose === 'demonstration') {
+            if (!request.input.frames) {
+              throw new Error('Missing visible input effect.');
+            }
+            if (failOnce) { failOnce = false; throw new Error('Try analysis again.'); }
+          }
+          if (request.purpose === 'play') Reflect.set(window, '__playerKnowledge', request.input.knowledge);
+          return generate(request, signal);
+        };
+      });
+      await page.getByRole('button', { name: 'Demonstrate play' }).click();
+      const done = page.getByRole('button', { name: 'Done', exact: true });
+      await done.click();
+      await page.getByRole('alert').filter({ hasText: /at least one control/ }).waitFor();
+      const start = page.getByRole('button', { name: 'Start playtest' });
+      assert.equal(await start.count(), 0);
+      const more = page.getByRole('button', { name: 'Show more' });
+      await more.click();
+      const game = page.getByAltText('Playable game');
+      const waitForColor = async (rgb: number[]) => {
+        await page.waitForFunction(expected => {
+          const image = document.querySelector<HTMLImageElement>('.ff-demo-game');
+          if (!image?.complete || !image.naturalWidth) return false;
+          const ctx = document.createElement('canvas').getContext('2d')!;
+          ctx.drawImage(image, 0, 0, 1, 1);
+          const pixel = ctx.getImageData(0, 0, 1, 1).data;
+          return expected.every((channel, i) => Math.abs(pixel[i]! - channel) < 8);
+        }, rgb);
+      };
+      await waitForColor([0, 0, 0]);
+      await game.press('k');
+      await waitForColor([255, 255, 255]);
+      await game.press('Tab');
+      assert.equal(await done.evaluate(el => el === document.activeElement), true);
+      await done.press('Enter');
+      await page.getByRole('alert').filter({ hasText: /Try analysis again/ }).waitFor();
+      await page.getByRole('button', { name: 'Retry analysis' }).click();
+      await page.getByText('Key k — The game changed color.', { exact: true }).waitFor();
+      await page.setViewportSize({ width: 375, height: 812 });
+      await more.click();
+      await waitForColor([0, 0, 0]);
+      await game.press('j');
+      await waitForColor([255, 255, 255]);
+      await game.click({ position: { x: 15, y: 20 } });
+      await waitForColor([0, 0, 255]);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await done.click();
+      await page.getByText('Key j — The game changed color.', { exact: true }).waitFor();
+      assert.equal(await page.getByText('Key k — The game changed color.', { exact: true }).count(), 1);
+      assert.equal(loads, 3);
+      assert.equal((await readRuns(page)).length, 0);
+      await start.click();
+      await page.waitForFunction(() => Boolean(Reflect.get(window, '__playerKnowledge')));
+      const run = await latestRun(page);
+      assert.equal(run.demonstration?.rounds, 2);
+      assert.deepEqual(run.demonstration.knowledge.keys, ['k', 'j']);
+      assert.ok(run.demonstration.actions.some(a => a.type === 'click'));
+      assert.ok(!JSON.stringify(run.demonstration).includes('base64'));
+      assert.deepEqual(await page.evaluate(() => Reflect.get(window, '__playerKnowledge').controls), run.demonstration.knowledge.controls);
+      await page.getByTestId('stop-button').click();
+      await waitForPhase(page, 'Stopped');
+    } finally { await session.close(); }
   });
 });

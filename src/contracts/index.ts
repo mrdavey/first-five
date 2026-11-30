@@ -1,4 +1,5 @@
 export * from './records.ts';
 export * from './ports.ts';
+export * from './demonstration.ts';
 export * from './validation.ts';
 export * from './cloud-evidence.ts';

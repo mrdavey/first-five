@@ -1,0 +1,145 @@
+import { chromium } from 'playwright';
+import type { Page } from 'playwright';
+import type { DemoCapture, DemoInput, DemoRunner, GameAction, ModelImage } from '../contracts/index.ts';
+
+import { gameViewport as viewport, restrictGamePage } from './game-page.ts';
+const jpeg = (base64: string): ModelImage => ({ mimeType: 'image/jpeg', base64 });
+
+async function openGame(gameUrl: string) {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true, chromiumSandbox: true });
+  try {
+    const page = await browser.newPage({ viewport, acceptDownloads: false });
+    const state = new Recording(page);
+    await restrictGamePage(page, new URL(gameUrl).origin, () => { void page.close().catch(() => {}); });
+    await page.goto(gameUrl, { waitUntil: 'domcontentloaded' });
+    await page.screencast.start({ size: viewport, fps: 24, quality: 75, onFrame: ({ data }) => {
+      state.receiveFrame(data.toString('base64'));
+    } });
+    state.frame = (await page.screenshot({ type: 'jpeg', quality: 75, timeout: 10000 })).toString('base64');
+    state.sequence++;
+    return { browser, state };
+  } catch (error) {
+    await browser.close();
+    throw error;
+  }
+}
+
+class Recording {
+  page: Page;
+  frame = '';
+  sequence = 0;
+  held = new Map<string, { at: number; action: Extract<GameAction, { type: 'key' }> }>();
+  buttons = new Set<'left' | 'middle' | 'right'>();
+  actions = new Map<string, GameAction>();
+  examples: DemoCapture['examples'] = [];
+  pending?: { action: GameAction; before: string; at: number; after?: string };
+  constructor(page: Page) { this.page = page; }
+
+  receiveFrame(frame: string) {
+    this.frame = frame;
+    this.sequence++;
+    if (!this.pending) return;
+    const elapsed = performance.now() - this.pending.at;
+    if (frame !== this.pending.before) this.pending.after = frame;
+    // Capture the response while it is visible, even if the player waits before pressing Done.
+    if (elapsed >= 180) this.sample(frame);
+  }
+
+  sample(fallback: string) {
+    if (!this.pending) return;
+    const { action, before, after = fallback } = this.pending;
+    this.pending = undefined;
+    const example = { action, before: jpeg(before), after: jpeg(after) };
+    const match = this.examples.findIndex(item => action.type === 'key' && item.action.type === 'key' &&
+      item.action.key === action.key && Boolean(item.action.holdMs) === Boolean(action.holdMs));
+    if (match >= 0) this.examples.splice(match, 1);
+    // Keep the opening and recent distinct interactions without growing with play duration.
+    if (this.examples.length === 8) this.examples.splice(1, 1);
+    this.examples.push(example);
+  }
+
+  remember(action: GameAction, before: string) {
+    const signature = action.type === 'key' ? action.key : JSON.stringify(action);
+    this.actions.delete(signature);
+    this.actions.set(signature, action);
+    // Bound coordinate-heavy games while retaining the most recent distinct inputs.
+    if (this.actions.size > 64) this.actions.delete(this.actions.keys().next().value!);
+    this.sample(before);
+    this.pending = { action, before, at: performance.now() };
+  }
+
+  async releaseKey(key: string) {
+    const held = this.held.get(key);
+    if (!held) return;
+    await this.page.keyboard.up(key);
+    this.held.delete(key);
+    const ms = Math.min(750, Math.max(1, Math.round(performance.now() - held.at)));
+    if (ms >= 100) held.action.holdMs = ms;
+  }
+
+  async input(input: DemoInput) {
+    const { keyboard, mouse } = this.page;
+    if (input.type === 'release') {
+      for (const key of this.held.keys()) await this.releaseKey(key);
+      for (const button of this.buttons) await mouse.up({ button });
+      this.buttons.clear();
+    } else if (input.type === 'key') {
+      if (input.down && !this.held.has(input.key)) {
+        const action = { type: 'key', key: input.key } as const;
+        this.remember(action, this.frame);
+        this.held.set(input.key, { at: performance.now(), action });
+        await keyboard.down(input.key);
+      } else if (!input.down) await this.releaseKey(input.key);
+    } else {
+      await mouse.move(input.x * (viewport.width - 1), input.y * (viewport.height - 1));
+      if (input.type === 'scroll') {
+        this.remember(input, this.frame);
+        await mouse.wheel(input.deltaX, input.deltaY);
+      } else if (input.phase === 'down') {
+        this.remember({ type: 'click', x: input.x, y: input.y, button: input.button }, this.frame);
+        this.buttons.add(input.button);
+        await mouse.down({ button: input.button });
+      } else if (input.phase === 'up' && this.buttons.delete(input.button)) await mouse.up({ button: input.button });
+    }
+  }
+}
+
+export function createDemoRunner(): DemoRunner & { shutdown(): Promise<void> } {
+  const sessions = new Map<string, ReturnType<typeof openGame>>();
+  function session(id: string) {
+    const result = sessions.get(id);
+    if (!result) throw new Error('The demonstration has closed. Open the game again.');
+    return result;
+  }
+  async function closeDemo(id: string) {
+    const pending = sessions.get(id);
+    sessions.delete(id);
+    const game = await pending?.catch(() => undefined);
+    await game?.browser.close();
+  }
+  return {
+    async openDemo(id, url) {
+      if (sessions.size) throw new Error('A demonstration is already open.');
+      const opening = openGame(url);
+      sessions.set(id, opening);
+      try { await opening; } catch (error) { sessions.delete(id); throw error; }
+    },
+    async demoFrame(id, sequence) {
+      const { state } = await session(id);
+      if (state.page.isClosed()) throw new Error('The game window closed.');
+      return sequence === state.sequence ? null : { sequence: state.sequence, jpeg: state.frame };
+    },
+    async demoInput(id, input) { await (await session(id)).state.input(input); },
+    async finishDemo(id) {
+      const { state } = await session(id);
+      try {
+        await state.input({ type: 'release' });
+        const final = await state.page.screenshot({ type: 'jpeg', quality: 75, timeout: 10000 });
+        state.sample(final.toString('base64'));
+        return { actions: [...state.actions.values()], examples: state.examples };
+      } finally { await closeDemo(id); }
+    },
+    closeDemo,
+    async shutdown() { await Promise.all([...sessions.keys()].map(closeDemo)); },
+  };
+}

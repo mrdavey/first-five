@@ -53,6 +53,11 @@ export function createBridgeClient(binding: BridgeBinding): ControllerBridge {
 
   return {
     version: CONTROLLER_BRIDGE_VERSION,
+    openDemo: (...args) => call('openDemo', args),
+    demoFrame: (...args) => call('demoFrame', args),
+    demoInput: (...args) => call('demoInput', args),
+    finishDemo: (...args) => call('finishDemo', args),
+    closeDemo: (...args) => call('closeDemo', args),
     hasComputeHeadroom: () => call('hasComputeHeadroom', []),
     openAttempt(input) {
       return call('openAttempt', [input]);
