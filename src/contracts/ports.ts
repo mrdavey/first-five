@@ -31,6 +31,7 @@ export interface VisibleControl { label: string; x: number; y: number; color?: s
 export interface CapturedObservation {
   /** Visible instructions, status and captions. Text alone does not imply a clickable control. */
   visibleText?: string[];
+  renderedText?: string[];
   visibleControls?: VisibleControl[];
   controlsChanged?: boolean;
   startControl?: { x: number; y: number };
@@ -135,7 +136,7 @@ export type InferenceRequest =
       input: { instructions?: string; controls: string[]; candidates: MoveCandidate[] } }
   | { purpose: 'plan'; route: 'device-preferred'; allowCloudFrames: boolean;
       input: { instructions?: string; knowledge: DiscoveryKnowledge; count: number; existing: ScenarioDraft[];
-        playthrough?: { completed: number; focus: string; openGoals: string[];
+        playthrough?: { goalOptions?: ScenarioDraft[][]; completed: number; focus: string; openGoals: string[];
           coverage: { uniqueMilestones: number; leastVisited: Array<{ scene: string; sessions: number }>;
             appliedKeys: Array<{ key: string; sessions: number }>; untriedKeys: string[] };
           recent: Array<{ objective: string; stopped: string; observed: string; milestone?: string; inputs: string[] }> } } }

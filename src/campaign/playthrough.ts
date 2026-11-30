@@ -1,5 +1,5 @@
 import { formatGameAction, visibleGameKeys } from '../game-controls.ts';
-import type { AttemptRecord, CapturedObservation, InferenceRequest, PlayIntent, RunRecord, Scenario, ScenarioDraft } from '../contracts/index.ts';
+import type { AttemptRecord, CapturedObservation, InferenceRequest, PlayIntent, RunRecord, Scenario, ScenarioDraft, ScreenQuote } from '../contracts/index.ts';
 
 type Context = NonNullable<Extract<InferenceRequest, { purpose: 'plan' }>['input']['playthrough']>;
 
@@ -17,18 +17,22 @@ export function recordVisibleObjectives(attempt: AttemptRecord, frame: CapturedO
   const lines = frame.visibleText ?? [];
   if (!lines.length) return;
   const captions = new Set(frame.visibleControls?.map(c => c.label.toLowerCase()));
-  const labeled = /^(?:(?:current|your|main) )?(?:goal|objective|mission|task|quest)(?:\s*[:–—-]\s*|\s+is\s+(?:to\s+)?|\s*$)/i;
-  const imperative = /^(?:collect|reach|deliver|survive|avoid|match|arrange|find|activate|rescue|defeat|protect|escape|complete|clear|connect|solve|guide)\b/i;
+  const labeled = /^(?:(?:current|your|main) )?(?:goal|objective|mission|task|quest|objectif|objetivo|obiettivo|ziel|aufgabe|цель|задача|目標|目标|목표)(?:\s*[:：–—-]\s*|\s+is\s+(?:to\s+)?|\s*$)/i;
+  const imperative = /^(?:walk over|make (?:it|your way) to|pick up|get to|collect|reach|deliver|survive|avoid|match|arrange|find|activate|rescue|defeat|protect|escape|complete|clear|connect|solve|guide)\b/i;
   const candidates: string[] = [];
   for (const [index, line] of lines.entries()) {
     const label = line.match(labeled);
     if (label) candidates.push(line.slice(label[0].length).trim() || lines[index + 1] || '');
     else if (imperative.test(line)) candidates.push(line);
   }
-  // A model can copy a real place name from a loading screen before play starts.
-  // Keep explicitly labeled objectives, but never promote that status via a model quote.
-  if (quote?.trim() && lines.some(line => !/^(?:loading|initiali[sz]ing|connecting|please wait)\b/i.test(line.trim()) &&
-      line.toLowerCase().includes(quote.trim().toLowerCase()))) candidates.push(quote);
+  // Exact words alone do not turn dialogue, a notification, a location or a bonus
+  // into a goal. Use the instruction's own language inside a labelled objective block.
+  const quoted = quote?.trim();
+  if (quoted && lines.some((line, i) =>
+    line.trim().toLowerCase() === quoted.toLowerCase() && !/^(?:[+−-]?\d|loading|initiali[sz]ing|connecting|please wait)\b/i.test(line.trim()) &&
+    (imperative.test(line) || lines.slice(Math.max(0, i - 2), i).some(previous => labeled.test(previous))))) {
+    candidates.push(quoted);
+  }
   for (const text of candidates.map(s => s.trim())) {
     if (text.length < 8 || text.length > 220 || !/\p{L}{2}.*\s+.*\p{L}{2}/u.test(text) ||
         captions.has(text.toLowerCase()) || /^(?:score|time(?:r)?|points?|loading|fps)\b.*\d/i.test(text)) continue;
@@ -38,6 +42,40 @@ export function recordVisibleObjectives(attempt: AttemptRecord, frame: CapturedO
       current.push({ text, observationId: frame.observation.id });
     }
   }
+}
+
+/** Capture each displayed binding once with the exact instruction and its source frame. */
+export function readBindings(attempt: AttemptRecord, frame: CapturedObservation) {
+  const rendered = frame.renderedText ?? [];
+  const renderedKeys = new Set(visibleGameKeys(rendered));
+  const additional = (frame.visibleText ?? []).filter(line => visibleGameKeys([line]).some(key => !renderedKeys.has(key)));
+  const lines = [...rendered, ...additional];
+  const controls = attempt.taughtControls ??= [];
+  const bindings = attempt.observedBindings ??= [];
+  for (const line of lines) {
+    if (!visibleGameKeys([line]).length) continue;
+    if (!controls.includes(line) && controls.length < 12) controls.push(line);
+    for (const clause of line.split(/(?<=[.!?])\s+|;\s*/)) {
+      for (const key of visibleGameKeys([clause])) {
+        if (bindings.length < 40 && !bindings.some(binding => binding.key === key)) {
+          bindings.push({ key, text: clause.trim(), observationId: frame.observation.id });
+        }
+      }
+    }
+  }
+  return bindings;
+}
+
+export function appliedGameplayKeys(attempts: AttemptRecord[]) {
+  return new Set(attempts.flatMap(attempt => attempt.events.flatMap(e =>
+    e.playState === 'gameplay' && e.result === 'applied' && e.afterObservationId && e.action.type === 'key'
+      ? [e.action.key, ...(e.action.withKey ? [e.action.withKey] : [])] : [])));
+}
+
+export function gameplayFrame(frame: CapturedObservation, state: string) {
+  if (state !== 'playing' || frame.startControl || frame.observation.result || frame.observation.visibleFailure) return false;
+  if (frame.visibleControls?.some(c => /^(?:skip (?:intro|tutorial)|resume(?: game)?|play again|run again|try again)$/i.test(c.label))) return false;
+  return !frame.visibleText?.some(line => /^(?:loading(?:\s.*)?|please wait|game over|paused|you (?:won|lost))[. …!]*$/i.test(line.trim()));
 }
 
 function outcomeSignature(attempt: AttemptRecord) {
@@ -53,7 +91,7 @@ function campaignCoverage(run: RunRecord, finished: AttemptRecord[]): Context['c
     for (const key of visibleGameKeys(attempt.taughtControls ?? [])) advertised.add(key);
     const used = new Set<string>();
     for (const event of attempt.events) {
-      if (event.result !== 'applied' || event.action.type !== 'key') continue;
+      if (event.playState !== 'gameplay' || !event.afterObservationId || event.result !== 'applied' || event.action.type !== 'key') continue;
       used.add(event.action.key);
       if (event.action.withKey) used.add(event.action.withKey);
     }
@@ -126,22 +164,56 @@ export function repeatsObjective(draft: ScenarioDraft, existing: ScenarioDraft[]
     (goal && goal === normalized(s.description) && outcome === normalized(s.observableOutcome)));
 }
 
-export function fallbackObjective(slot: ReturnType<typeof planContext>['slots'][number], run: RunRecord, context: Context, index: number) {
-  const next = context.completed + index;
-  const objectives = run.knowledge?.objectives ?? [];
-  const target = objectives[next % Math.max(1, objectives.length)] ?? 'the objective shown by the game';
-  const { untriedKeys, leastVisited } = context.coverage;
-  const untried = untriedKeys[next % Math.max(1, untriedKeys.length)];
-  const landmark = leastVisited[next % Math.max(1, leastVisited.length)];
-  let condition = '';
-  if (slot.intent === 'explore' && untried) {
-    condition = ' Use the advertised ' + untried + ' control when the corresponding situation is visible.';
-  } else if (landmark && slot.intent !== 'reproduce') {
-    condition = ' If this situation recurs, choose a feasible next step from the current layout: ' + landmark.scene + '.';
+type GroundedGoal = Pick<Scenario, 'description' | 'observableOutcome' | 'targetKey' | 'goalEvidence'>;
+
+/** A model chooses between routes backed by verbatim screen evidence. Its own descriptions
+ * are retained in the recording but cannot introduce new game objects or objectives here. */
+export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof planContext>['slots']) {
+  const done = run.attempts.filter(a => a.outcome);
+  const tried = appliedGameplayKeys(done);
+  const objectives: ScreenQuote[] = [];
+  const bindings: NonNullable<AttemptRecord['observedBindings']> = [];
+  for (const attempt of done) {
+    const ids = new Set(attempt.observations.map(o => o.id));
+    for (const q of attempt.observedObjectives ?? []) {
+      if (ids.has(q.observationId) && !objectives.some(o => o.text === q.text)) objectives.push(q);
+    }
+    for (const b of attempt.observedBindings ?? []) {
+      if (ids.has(b.observationId) && !bindings.some(existing => existing.key === b.key)) bindings.push(b);
+    }
   }
-  return {
-    description: slot.focus + ' Play toward ' + target.slice(0, 180) + '.' + condition,
-    observableOutcome: slot.intent === 'reproduce' ? 'Record the visible failure or a successful recovery in the new session.'
-      : 'Record a new visible milestone, an ending, or the obstacle that prevented further play.',
-  } satisfies Pick<Scenario, 'description' | 'observableOutcome'>;
+  const assigned = run.scenarios.filter(s => s.kind === 'scored');
+  const used = (text: string) => assigned.filter(s => s.goalEvidence?.text === text).length;
+  objectives.sort((a, b) => used(a.text) - used(b.text));
+  bindings.sort((a, b) => Number(tried.has(a.key)) - Number(tried.has(b.key)) || used(a.text) - used(b.text));
+  return slots.map((slot, index) => {
+    const playerStep = {
+      advance: 'Play toward the next visible objective.', explore: 'Explore a different option in the current layout.',
+      vary: 'Vary the timing or order of an interaction.', recover: 'Recover from a mistake and continue playing.',
+      reproduce: 'Check the earlier failure in this fresh session.',
+    }[slot.intent];
+    if (slot.revisitOf) {
+      const frame = done.find(a => a.id === slot.revisitOf)?.observations.find(o => o.visibleFailure);
+      return [{ description: playerStep + (frame ? ' Look for “' + frame.visibleFailure + '”.' : ''),
+        observableOutcome: 'Observe whether the obstruction recurs or the player recovers.',
+        ...(frame?.visibleFailure ? { goalEvidence: { text: frame.visibleFailure, observationId: frame.id } } : {}) }];
+    }
+    const fromObjectives: GroundedGoal[] = objectives.map(goal => ({
+      description: playerStep + ' Follow this on-screen objective when available: “' + goal.text + '”',
+      observableOutcome: 'Record progress toward “' + goal.text + '” or a visible ending.', goalEvidence: goal,
+    }));
+    const fromBindings: GroundedGoal[] = bindings.map(({ key, text, observationId }) => ({
+      description: playerStep + ' During active play try ' + key + ' as shown: “' + text + '” Then continue toward an ending.',
+      observableOutcome: 'Record what happens after ' + key + ' during gameplay, then follow the next visible objective.',
+      goalEvidence: { text, observationId }, targetKey: key,
+    }));
+    const untried = fromBindings.filter(option => !tried.has(option.targetKey!));
+    const choices = slot.intent === 'advance' ? [...fromObjectives, ...fromBindings] :
+      [...untried, ...fromObjectives, ...fromBindings.filter(option => tried.has(option.targetKey!))];
+    if (!choices.length) return [{ description: playerStep + ' Choose the next target from the current screen.',
+      observableOutcome: 'Record a visible milestone, ending, or obstruction and the actions that preceded it.' }];
+    const fresh = choices.filter(choice => !repeatsObjective(choice, assigned));
+    const pool = fresh.length ? fresh : choices;
+    return Array.from({ length: Math.min(4, pool.length) }, (_, i) => pool[(index + i) % pool.length]!);
+  });
 }

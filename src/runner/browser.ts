@@ -295,6 +295,7 @@ export class ChromeRunner implements BrowserRunner {
       evidence,
       observation,
       image: { mimeType: 'image/png', base64: buffer.toString('base64') },
+      ...(ui.text?.length ? { renderedText: ui.text } : {}),
       ...(visibleText.length ? { visibleText: [...new Set(visibleText)] } : {}),
       ...(visibleControls.length ? { visibleControls, controlsChanged } : {}),
       ...(startControl ? { startControl: { x: startControl.x, y: startControl.y } } : {}),

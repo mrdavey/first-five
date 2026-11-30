@@ -796,3 +796,16 @@ test('compact decisions honor cancellation, require an actual on-device reply an
     assert.equal(attempts, mode === 'other' ? 1 : 2);
   }
 });
+
+test('adaptive goal selection can only return one of the supplied screen-grounded routes', async () => {
+  const choice = { description: 'At the visible beacon, hold J.', observableOutcome: 'Observe the beacon after J.' };
+  const local = fakeModel({ reply: [0], source: 'on_device' });
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer: local }, newLog()) });
+  const response = await adapter.generate({ purpose: 'plan', route: 'device-preferred', allowCloudFrames: false,
+    input: { count: 1, existing: [], knowledge: { controls: [], objectives: [], limitations: [], triedPaths: [] },
+      playthrough: { goalOptions: [[choice]], completed: 1, focus: 'Explore', openGoals: [],
+        recent: [{objective: 'Invented car', stopped: 'loss', observed: 'Invented street', inputs: []}],
+        coverage: { uniqueMilestones: 0, leastVisited: [], appliedKeys: [], untriedKeys: ['j'] } } } });
+  assert.deepEqual(response.output, [choice]);
+  assert.doesNotMatch(local.calls[0]!.parts[0]!.text!, /Invented/);
+});

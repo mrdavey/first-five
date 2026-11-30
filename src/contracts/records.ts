@@ -63,10 +63,17 @@ export interface ScenarioDraft {
   observableOutcome: string;
 }
 
+export interface ScreenQuote {
+  text: string;
+  observationId: ObservationId;
+}
+
 export type PlayIntent = 'advance' | 'explore' | 'vary' | 'recover' | 'reproduce';
 export interface Scenario extends ScenarioDraft {
   /** Assigned as workers become available, using only completed attempts for evidence. */
   intent?: PlayIntent;
+  goalEvidence?: ScreenQuote;
+  targetKey?: string;
   /** Independent replay of a previously observed failure. */
   revisitOf?: AttemptId;
   id: ScenarioId;
@@ -149,6 +156,10 @@ export interface ActionEvent extends ActionExecution {
   expectedChange: string;
   /** Several consecutive inputs can share one model decision. */
   decisionNumber?: number;
+  /** Classification of the frame immediately before this input. */
+  playState?: 'gameplay' | 'other';
+  /** A scheduled trial of a binding shown in this game. */
+  controlProbe?: boolean;
   learnedFromEvent?: EventId;
   recovery?: 'visible-start-control' | 'visible-retry-control';
   observedChange?: string;
@@ -179,6 +190,7 @@ export interface AttemptRecord {
   milestones?: PlayCheckpoint[];
   /** Short, visible instructions that explicitly teach a binding. */
   taughtControls?: string[];
+  observedBindings?: Array<ScreenQuote & { key: string }>;
   /** Objective text read from a specific frame, including rendered instructions. */
   observedObjectives?: Array<{ text: string; observationId: ObservationId }>;
   learnedFrom?: AttemptId[];

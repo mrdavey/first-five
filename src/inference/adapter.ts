@@ -200,6 +200,11 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
       + `Available inputs: ${compact(request.input.candidates)}` });
   } else if (request.purpose === 'plan') {
     const { instructions, knowledge, count, existing, playthrough } = request.input;
+    if (playthrough?.goalOptions) {
+      const choices = playthrough.goalOptions.map(options => options.map(o => o.description));
+      return [{ text: 'Select one zero-based index per play, in order. Return a JSON array of integers. Choose a useful variation from these screen-grounded assignments. Prioritize goals and controls that have received less coverage.\nChoices: '
+        + JSON.stringify(choices) + '\nUntested keys: ' + JSON.stringify(playthrough.coverage.untriedKeys) }];
+    }
     parts.push({ text: `${rules}\nInstructions: ${instructions ?? 'None supplied.'}\n`
       + `Learned: ${compact(knowledge)}\nAlready selected: ${compact(existing)}\n`
       + `Return a JSON array of length ${count} containing exactly ${count} materially distinct, feasible scenarios with observable outcomes (no more and no fewer than ${count}). `
@@ -475,7 +480,8 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
       : request.purpose === 'plan'
         ? this.binding.createModel(this.ensureAI(), {
           mode: this.binding.modes.PREFER_ON_DEVICE, inCloudParams: { model: this.cloudModelName },
-          onDeviceParams: { promptOptions: { responseConstraint: { ...modelOutputSchemas.plan.toJSONSchema(),
+          onDeviceParams: { promptOptions: { responseConstraint: { ...(request.input.playthrough?.goalOptions
+            ? { type: 'array', items: { type: 'integer', minimum: 0, maximum: 3 } } : modelOutputSchemas.plan.toJSONSchema()),
             minItems: request.input.count, maxItems: request.input.count } } },
         })
       : request.purpose === 'demonstration' || request.purpose === 'review-controls'
@@ -519,6 +525,14 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
       throw new Error('Learning moves requires confirmed on-device inference.');
     }
     let output = decodeModelOutput(result.response.text());
+    if (request.purpose === 'plan' && request.input.playthrough?.goalOptions) {
+      const choices = request.input.playthrough.goalOptions;
+      if (!Array.isArray(output) || output.length !== choices.length) throw new Error('Invalid goal selection count.');
+      output = output.map((choice: unknown, i: number) => {
+        if (typeof choice !== 'number' || !Number.isInteger(choice) || !choices[i]?.[choice]) throw new Error('Unknown goal selection.');
+        return choices[i]![choice]!;
+      });
+    }
     if (measuredChange && output && typeof output === 'object' && 'type' in output) {
       const localFinish = measuredChange.confinedToPointer && output.type === 'finish' &&
         'outcome' in output && output.outcome === 'completed';

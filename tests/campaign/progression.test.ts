@@ -67,7 +67,8 @@ test('uses visible instructions and supports two taught keys held at once', asyn
   const { visibleGameKeys, formatGameAction } = await import('../../src/game-controls.ts');
   const keys = visibleGameKeys(['00:45', 'Q', 'Score 1', 'Use J/L to steer. Hold Shift to boost. Press Z to collect.']);
   assert.deepEqual(new Set(keys), new Set(['j', 'l', 'Shift', 'z']));
-  assert.deepEqual(visibleGameKeys(['Press a button to play.']), []);
+  assert.deepEqual(visibleGameKeys(['Press a button to play.', 'T=]', '0:3', '0:37']), []);
+  assert.deepEqual(visibleGameKeys(['1: Objet suivant', 'Q — 行動', 'J = ←']), ['1', 'q', 'j']);
   assert.deepEqual(visibleGameKeys(['Hold J and K together.']), ['j', 'k']);
   const scroll = parseProgression({ state: 'playing', seen: 'An inventory', move: 'scroll', x: .5, y: .4, deltaY: 180, then: 'observe', advance: false }, []);
   assert.deepEqual(scroll.actions, [{ type: 'scroll', x: .5, y: .4, deltaX: 0, deltaY: 180 }]);
@@ -92,6 +93,7 @@ test('the next planner retains rare landmarks and advertised untried bindings be
     a.checkpoint!.scene = index ? 'Starting room' : 'Hidden library';
     a.milestones = [a.checkpoint!];
     a.events[0]!.action = { type: 'key', key: 'j' };
+    a.events[0]!.playState = 'gameplay';
     return a;
   });
   const { context } = planContext(run, 2);
@@ -107,4 +109,20 @@ test('adaptive objectives preserve directional variants and reject cosmetic rewr
   const known = [{ description: 'Try the tunnel on the left', observableOutcome: 'Reach the campsite.' }];
   assert.equal(repeatsObjective({ description: 'Player uses tunnel on left', observableOutcome: 'Reach campsite' }, known), true);
   assert.equal(repeatsObjective({ description: 'Player uses tunnel on right', observableOutcome: 'Reach campsite' }, known), false);
+});
+
+test('screen evidence rejects incidental text and combines visible HTML and canvas bindings', async () => {
+  const { readBindings, recordVisibleObjectives } = await import('../../src/campaign/playthrough.ts');
+  const { PROGRESSION_EXAMPLE } = await import('../../src/contracts/examples.ts');
+  const attempt = structuredClone(PROGRESSION_EXAMPLE);
+  const observation = attempt.observations[0]!;
+  const evidence = attempt.evidence.find(e => e.kind === 'frame')!;
+  const frame = { observation, evidence, image: { mimeType: 'image/png' as const, base64: 'AA==' },
+    renderedText: ['Hold L to scan.'], visibleText: ['Hold L to scan.', 'Press J to launch.', '+1200 Near miss', 'I went left at the cafe.'] };
+  const keys = readBindings(attempt, frame).map(b => b.key);
+  assert.ok(keys.includes('j') && keys.includes('l'));
+  for (const text of frame.visibleText.slice(-2)) recordVisibleObjectives(attempt, frame, text);
+  assert.equal(attempt.observedObjectives?.length ?? 0, 0);
+  recordVisibleObjectives(attempt, { ...frame, visibleText: ['Objectif : Trouver la sortie.'] });
+  assert.equal(attempt.observedObjectives?.[0]?.text, 'Trouver la sortie.');
 });

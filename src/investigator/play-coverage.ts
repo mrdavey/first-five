@@ -56,8 +56,10 @@ export function describePlayCoverage(run: RunRecord): PlayCoverage {
     for (const event of applied) {
       const action = event.action;
       if (action.type === 'key') {
-        triedKeys.add(action.key);
-        if (action.withKey) triedKeys.add(action.withKey);
+        if (event.playState !== 'other' && (!event.playState || (event.afterObservationId && observations.has(event.afterObservationId)))) {
+          triedKeys.add(action.key);
+          if (action.withKey) triedKeys.add(action.withKey);
+        }
         inputs.add(action.withKey ? [action.key, action.withKey].join(' + ') : action.key);
       } else if (action.type !== 'wait') inputs.add(action.type);
       if (/^\d+:\d{2}$/.test(targetCaption(event))) hudClicks++;

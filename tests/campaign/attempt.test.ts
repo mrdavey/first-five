@@ -31,7 +31,7 @@ function createHarness(
   hooks: {
     prepareDevice?: InferenceAdapter['prepareDevice'];
     failureScreen?: () => string | undefined;
-    visibleText?: string[];
+    visibleText?: string[] | (() => string[]);
     controls?: import('../../src/contracts/index.ts').VisibleControl[];
     onPlan?: (request: Extract<InferenceRequest, { purpose: 'plan' }>) => unknown;
     startControl?: { x: number; y: number };
@@ -69,7 +69,7 @@ function createHarness(
         },
         evidence,
         startControl: hooks.startControl, visibleControls: hooks.controls,
-        visibleText: hooks.visibleText ?? ['Press ArrowLeft to move left. Press ArrowRight to move right. Press Space to jump.'],
+        visibleText: (typeof hooks.visibleText === 'function' ? hooks.visibleText() : hooks.visibleText) ?? ['Press ArrowLeft to move left. Press ArrowRight to move right. Press Space to jump.'],
         image: { mimeType: 'image/png', base64: Buffer.from(boardState).toString('base64') },
       };
     },
@@ -106,8 +106,7 @@ function createHarness(
         assert.equal(request.input.count, 1);
         if (hooks.onPlan) return reply(hooks.onPlan(request));
         const context = request.input.playthrough;
-        return reply(context ? [{ description: 'Play across the board ' + (context.completed + 1),
-          observableOutcome: 'Reach the next visible board landmark or ending.' }] : [scenario]);
+        return reply(context?.goalOptions?.map(choices => choices[0]) ?? [scenario]);
       }
       if (request.purpose === 'review-controls') {
         return reply({ bindings: request.input.observations.map((effect, observation) => ({ observation, supported: true, effect })), objectives: [], questions: [] });
@@ -819,10 +818,10 @@ test('progression recovers on a fresh frame, carries a route to another attempt 
   let scored = 0;
   const { campaign, opens, closes } = createHarness(({ input }) => {
     const p = input.progression!;
-    if (!p.objective.startsWith('Play across the board')) {
+    if (p.discovery) {
       return reply({ state: 'lost', seen: 'Game over', advance: false, then: 'observe', move: 'wait' });
     }
-    if (p.objective.startsWith('Play across the board 2')) {
+    if (opens.length === 4) {
       assert.match(p.memory, /Bridge reached/);
       return reply({ state: 'won', seen: 'Game complete', advance: false, then: 'observe', move: 'wait' });
     }
@@ -854,7 +853,7 @@ test('a confirmed visible result cancels a queued key, records its score and car
   let earlierScore = false;
   let resultFrames = 0;
   const { campaign } = createHarness(({ input }) => {
-    if (input.progression?.objective.startsWith('Play across the board')) earlierScore = /6,000/.test(input.progression.memory);
+    if (input.progression && !input.progression.discovery) earlierScore = /6,000/.test(input.progression.memory);
     return reply({ state: 'playing', move: 'ArrowLeft', then: 'ArrowRight', seen: 'Street', advance: false });
   }, {
     onOpen: () => { applied = false; resultFrames = 0; },
@@ -885,8 +884,8 @@ test('progression respects a visible menu click in a pointer-driven game', async
 
 test('resource-limited progression gives each scored player the immediately preceding result', async () => {
   let previous = '';
-  const { campaign } = createHarness(({ input }) => {
-    const n = input.progression?.objective.match(/Play across the board (\d+)/)?.[1];
+  const { campaign, opens } = createHarness(({ input }) => {
+    const n = input.discovery ? undefined : String(opens.length - 2);
     if (n && previous !== n) {
       if (previous) assert.ok(input.progression?.memory.includes('Ending ' + previous));
       previous = n;
@@ -976,7 +975,7 @@ test('default playthrough chooses new objectives from completed evidence and ind
     },
     onPlan({ input }) {
       contexts.push(input.playthrough!);
-      return [{ description: 'Explore a chamber ' + contexts.length, observableOutcome: 'The chamber opens.' }];
+      return input.playthrough!.goalOptions!.map(choices => choices[0]);
     },
   });
   const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 3, concurrency: 1 } },
@@ -1041,4 +1040,38 @@ test('a model quote from a loading screen does not become the next player object
   });
   await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1 } }, { signal: new AbortController().signal });
   assert.deepEqual(planningGoals, ['Reach the summit.']);
+});
+
+test('schedules advertised keys in active gameplay even if discovery pressed them on a menu', async () => {
+  const directions = 'Use J to move. Hold Shift to boost. Press K to interact.';
+  let step = 0;
+  const { campaign } = createHarness(({ input }) => {
+    if (step === 0) return reply({ state: 'menu', move: 'k', then: 'observe', seen: 'Start screen', advance: false });
+    if (step > 7) return reply({ state: 'lost', move: 'wait', then: 'observe', seen: 'Game over', advance: false });
+    return reply({ state: 'playing', move: 'j', then: 'observe', seen: 'Driving a spaceship', advance: true });
+  }, {
+    visibleText: () => step === 0 ? [directions] : ['Objective: Deliver the parcels.'],
+    onOpen() { step = 0; },
+    onExecute(_input, execution) { step++; return execution; },
+    onPlan() { return [{ description: 'Pilot the spaceship toward the moon.', observableOutcome: 'Land on moon.' }]; },
+  });
+  const r = await campaign.start({gameUrl: game.gameUrl, limits: { scoredAttempts: 2, concurrency: 1 }},
+    { signal: new AbortController().signal });
+  const scored = r.scenarios.filter(s => s.kind === 'scored');
+  for (const s of scored) {
+    assert.ok(s.goalEvidence);
+    assert.ok(r.attempts.some(a => a.observations.some(o => o.id === s.goalEvidence!.observationId)));
+    assert.match(s.description, /Deliver the parcels|Use J to move|Hold Shift to boost|Press K to interact/);
+    assert.doesNotMatch(s.description, /spaceship|moon/);
+  }
+  const a = r.attempts.find(a => a.scenarioId === scored[0]!.id)!;
+  assert.equal(a.events[0]?.playState, 'other');
+  assert.equal(a.events[0]?.action.type === 'key' && a.events[0].action.key, 'k');
+  for (const key of ['Shift', 'k']) {
+    const event = a.events.find(e => e.controlProbe && e.action.type === 'key' && e.action.key === key);
+    assert.equal(event?.playState, 'gameplay');
+    assert.equal(event?.result, 'applied');
+    assert.ok(event?.beforeObservationId && event.afterObservationId);
+    if (key === 'Shift') assert.ok(event?.action.type === 'key' && event.action.holdMs! >= 500);
+  }
 });

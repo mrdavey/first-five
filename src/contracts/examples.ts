@@ -183,6 +183,7 @@ export const PROGRESSION_EXAMPLE: AttemptRecord = {
   ...helpAttempt(false),
   checkpoint: { scene: 'Help overlay', eventId: 'event_help_close', observationId: 'observation_help_after', route: ['click 0.85 0.20'] },
   milestones: [{ scene: 'Help overlay', eventId: 'event_help_close', observationId: 'observation_help_after', route: ['click 0.85 0.20'] }],
+  observedBindings: [{ key: 'Escape', text: 'Press Escape to close Help.', observationId: 'observation_help_after' }],
   learnedFrom: ['attempt_controls'],
   invalidReplies: 1,
   recoveredReplies: 1,

@@ -10,7 +10,7 @@ import type {
 } from '../contracts/index.ts';
 import { includeInstructedKeys, moveCandidates, resolveMoveDefinitions } from './moves.ts';
 import { reviewControls } from './review-controls.ts';
-import { fallbackObjective, planContext, repeatsObjective } from './playthrough.ts';
+import { groundedGoalOptions, planContext } from './playthrough.ts';
 import { playScoredQueue } from './queue.ts';
 import { playAttempt, summarizeAttempt } from './attempt.ts';
 import { checkInferenceTrace, errorMessage, isModelDecodeError, untilAborted } from './model.ts';
@@ -213,7 +213,9 @@ export function createCampaign({
       description: s.description.slice(0, PLAN_CONTEXT_TEXT_LENGTH),
       observableOutcome: s.observableOutcome.slice(0, PLAN_CONTEXT_TEXT_LENGTH),
     }));
-    let drafts = slots.map((slot, index) => fallbackObjective(slot, run, context, index));
+    const optionsBySlot = groundedGoalOptions(run, slots);
+    context.goalOptions = optionsBySlot.map(choices => choices.map(({ description, observableOutcome }) => ({ description, observableOutcome })));
+    let drafts = optionsBySlot.map(choices => choices[0]!);
     for (let retry = 0; retry < MAX_PLAN_REPLIES; retry++) {
       try {
         const output = await generate({
@@ -224,10 +226,10 @@ export function createCampaign({
             } : context },
         }, options);
         const proposed = validateScenarioBatch(output, count);
-        // Independent reproduction can deliberately repeat an earlier goal.
-        if (proposed.some((s, i) => !slots[i]!.revisitOf &&
-          repeatsObjective(s, [...assigned, ...proposed.slice(0, i)]))) continue;
-        drafts = proposed;
+        const selected = proposed.map((draft, i) => optionsBySlot[i]!.find(option =>
+          option.description === draft.description && option.observableOutcome === draft.observableOutcome));
+        if (selected.some(item => !item)) continue;
+        drafts = selected.map(item => item!);
         break;
       } catch {
         options.signal.throwIfAborted();
@@ -236,10 +238,6 @@ export function createCampaign({
     }
     const batch = drafts.map((draft, index) => ({
       ...draft,
-      ...(slots[index]!.revisitOf ? {
-        description: slots[index]!.focus + ' ' + draft.description.slice(0, 400),
-        observableOutcome: 'Observe and record whether the earlier failure recurs or the game recovers.',
-      } : {}),
       id: createId('scenario'), kind: 'scored' as const, intent: slots[index]!.intent,
       ...(slots[index]!.revisitOf ? { revisitOf: slots[index]!.revisitOf } : {}),
     }));

@@ -36,7 +36,9 @@ export function visibleGameKeys(lines: readonly string[]): string[] {
       if (match[1] === match[1]!.toUpperCase() && match[2] === match[2]!.toUpperCase()) { add(match[1]!); add(match[2]!); }
     }
     for (const match of text.matchAll(/\b([A-Z0-9])\s*[/+]\s*([A-Z0-9])\b/g)) { add(match[1]!); add(match[2]!); }
-    for (const match of text.matchAll(/(?:^|[;.,]\s*|\s{2,})([A-Z0-9]|Shift|Space|Enter|Escape)\s*[:=–—-]\s*\S/g)) add(match[1]!);
+    // OCR often turns HUD digits or icons into fragments like "0:3" or "T=]".
+    // A binding legend needs an action label or a directional symbol.
+    for (const match of text.matchAll(/(?:^|[;.,]\s*|\s{2,})([A-Z0-9]|Shift|Space|Enter|Escape)\s*[:=–—-]\s*(?=\p{L}{2}|\p{Script=Han}|[←→↑↓])/gu)) add(match[1]!);
     if (/\bw\s*a\s*s\s*d\b/i.test(text)) for (const key of 'wasd') keys.add(key);
     if (/\b(?:press|use|with|steer|move|keys?)\b/i.test(text)) {
       for (const symbol of text.match(/[←→↑↓]/g) ?? []) keys.add(arrows[symbol]!);
