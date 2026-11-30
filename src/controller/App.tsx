@@ -407,13 +407,16 @@ export function ControllerApp({
         {screen !== 'live' && <div className="ff-actions">
           {savedRuns.length > 0 && (
             <label className="ff-history">Saved runs
-              <select className="ff-select" aria-label="Saved runs" value={run?.id ?? ''}
-                onChange={e => void handleSelectSavedRun(e.target.value)}>
-                <option value="">Choose a run</option>
-                {savedRuns.map(saved => <option key={saved.id} value={saved.id}>
-                  {saved.input.gameUrl} · {saved.phase} · {new Date(saved.updatedAt).toLocaleString()}
-                </option>)}
-              </select>
+              <span className="ff-select-wrap">
+                <select className="ff-select" aria-label="Saved runs" value={run?.id ?? ''}
+                  onChange={e => void handleSelectSavedRun(e.target.value)}>
+                  <option value="">Choose a run</option>
+                  {savedRuns.map(saved => <option key={saved.id} value={saved.id}>
+                    {saved.input.gameUrl} · {saved.phase} · {new Date(saved.updatedAt).toLocaleString()}
+                  </option>)}
+                </select>
+                <span className="ff-select-arrow" aria-hidden="true" />
+              </span>
             </label>
           )}
           {run && <button type="button" onClick={() => void handleSelectSavedRun('')}>New playtest</button>}

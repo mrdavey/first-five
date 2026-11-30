@@ -783,3 +783,46 @@ test('Retry Report prepares the reopened player from the click and plays the res
     store.close();
   }
 });
+
+test('desktop controls keep labels and disclosure icons clear of their edges', async () => {
+  const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+  try {
+    await page.addInitScript(run => { window.__firstFiveController = { initialRun: run }; }, RUN_EXAMPLES.completed);
+    await page.goto(controllerBaseUrl);
+    const evidence = page.getByTestId('select-finding-1');
+    await evidence.waitFor();
+
+    for (const fontSize of [16, 24]) {
+      await page.evaluate(size => { document.documentElement.style.fontSize = size + 'px'; }, fontSize);
+      const select = page.getByRole('combobox', { name: 'Saved runs' });
+      const insets = await select.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        const arrow = el.parentElement!.querySelector('.ff-select-arrow')!.getBoundingClientRect();
+        const textEnd = box.right - parseFloat(getComputedStyle(el).paddingRight);
+        return [box.right - arrow.right, arrow.top - box.top, box.bottom - arrow.bottom, arrow.left - textEnd];
+      });
+      assert.ok(insets.every(gap => gap >= 8), 'Saved run arrow clears the label and select border');
+      const labelInset = await evidence.evaluate(el => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const text = range.getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        return Math.min(text.left - box.left, box.right - text.right, text.top - box.top, box.bottom - text.bottom);
+      });
+      assert.ok(labelInset >= 6, 'Evidence label has breathing room inside its focusable area');
+      const summary = page.locator('summary').filter({ hasText: 'Recorded attempts' });
+      await summary.focus();
+      const row = await summary.evaluate(el => {
+        const style = getComputedStyle(el);
+        const count = el.querySelector('span')!.getBoundingClientRect();
+        return [parseFloat(style.paddingInlineStart), el.getBoundingClientRect().right - count.right];
+      });
+      assert.ok(row.every(gap => gap >= 10), 'The disclosure marker and trailing count have inset space');
+      await summary.press('Enter');
+      assert.equal(await page.getByTestId('attempts-section').isVisible(), true);
+      await summary.press('Enter');
+    }
+  } finally {
+    await page.close();
+  }
+});
