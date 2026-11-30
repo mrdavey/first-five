@@ -797,6 +797,25 @@ test('compact decisions honor cancellation, require an actual on-device reply an
   }
 });
 
+test('report briefs use only the local SDK model and require explicit on-device provenance', async () => {
+  const request = { purpose: 'report-brief', route: 'device-preferred', allowCloudFrames: false,
+    input: { tested: ['Selected Help.'], issues: ['Help stayed open.'], nextAction: ['Review its replay.'] } } as const;
+  for (const source of ['on_device', 'in_cloud', undefined]) {
+    const log = newLog();
+    const selector = fakeModel({ reply: { tested: 0, issues: 0, nextAction: 0 }, source });
+    const binding = fakeBinding({ prefer: fakeModel(), selector }, log);
+    const adapter = new FirebaseInferenceAdapter({ config, binding });
+    const input: InferenceRequest = { ...request, input: structuredClone({ tested: [...request.input.tested], issues: [...request.input.issues], nextAction: [...request.input.nextAction] }) };
+    await assert.rejects(adapter.generate(input), /unavailable/);
+    await adapter.prepareDevice(() => {});
+    if (source === 'on_device') assert.equal((await adapter.generate(input)).trace.source, 'device');
+    else await assert.rejects(adapter.generate(input), /confirmed on-device/);
+    assert.equal(log.modelParams.at(-1)?.mode, binding.modes.ONLY_ON_DEVICE);
+    assert.equal(log.modelParams.at(-1)?.inCloudParams, undefined);
+    assert.ok(selector.calls[0]?.parts.every(p => !p.inlineData));
+  }
+});
+
 test('adaptive goal selection can only return one of the supplied screen-grounded routes', async () => {
   const choice = { description: 'At the visible beacon, hold J.', observableOutcome: 'Observe the beacon after J.' };
   const local = fakeModel({ reply: [0], source: 'on_device' });

@@ -90,6 +90,7 @@ export function parseReportCorrection(value: unknown): ReportCorrectionFeedback 
 }
 
 export const modelOutputSchemas: { [Purpose in keyof InferenceOutputs]: z.ZodType<InferenceOutputs[Purpose]> } = {
+  'report-brief': z.strictObject({ tested: z.int().nonnegative(), issues: z.int().nonnegative(), nextAction: z.int().nonnegative() }),
   'review-controls': z.strictObject({
     bindings: z.array(z.strictObject({ observation: z.number().int().nonnegative(), supported: z.boolean(), effect: text })).max(32),
     objectives: z.array(text).max(5), questions: z.array(text).max(3),
@@ -145,7 +146,7 @@ export function validateScenarioBatch(value: unknown, count: number) {
 
 /** The adapter must prevent automatic cloud fallback when it would upload a restricted frame. */
 export function requiresDeviceOnly(request: InferenceRequest): boolean {
-  return request.purpose === 'learn-moves' || (!request.allowCloudFrames && (request.purpose === 'play' ||
+  return request.purpose === 'report-brief' || request.purpose === 'learn-moves' || (!request.allowCloudFrames && (request.purpose === 'play' ||
     (request.purpose === 'demonstration' && Boolean(request.input.frames))));
 }
 

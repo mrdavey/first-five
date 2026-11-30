@@ -1,7 +1,7 @@
 import type {
   ActionEvent, ActionExecution, ActionId, AttemptId, AttemptKind, AttemptStopReason,
   DiscoveryKnowledge, EvidenceFile, EvidenceId, EventId, GameAction, ImageMimeType,
-  InferenceTrace, LearnedMove, Observation, ObservationId, PlayerDecision, ReportCoverage, ReportDraft,
+  InferenceTrace, LearnedMove, Observation, ObservationId, PlayerDecision, ReportBriefSections, ReportCoverage, ReportDraft,
   RunId, RunInput, RunRecord, ScenarioDraft, ScenarioId,
 } from './records.ts';
 
@@ -132,6 +132,7 @@ export type InferenceRequest =
       input: { observations: string[]; uncertainties: string[]; instructions?: string; prior?: DiscoveryKnowledge } }
   | { purpose: 'discovery'; route: 'device-preferred'; allowCloudFrames: boolean;
       input: { instructions?: string; attempts: AttemptSummary[] } }
+  | { purpose: 'report-brief'; route: 'device-preferred'; allowCloudFrames: false; input: ReportBriefSections<string[]> }
   | { purpose: 'learn-moves'; route: 'device-preferred'; allowCloudFrames: boolean;
       input: { instructions?: string; controls: string[]; candidates: MoveCandidate[] } }
   | { purpose: 'plan'; route: 'device-preferred'; allowCloudFrames: boolean;
@@ -153,6 +154,7 @@ export interface InferenceOutputs {
   demonstration: { observed: boolean; effect: string };
   discovery: DiscoveryKnowledge;
   'learn-moves': MoveDefinition[];
+  'report-brief': ReportBriefSections<number>;
   plan: ScenarioDraft[];
   play: PlayerDecision;
   'follow-up': FollowUpDraft | null;
@@ -219,6 +221,7 @@ export interface DemonstrationService extends DemoRunner {
 
 export interface PlaytestService {
   teaching?: DemonstrationService;
+  regenerateBrief?(runId: RunId, options: RunOptions): Promise<RunRecord>;
   start(input: RunInput, options: RunOptions): Promise<RunRecord>;
   retryReport(runId: RunId, options: RunOptions): Promise<RunRecord>;
 }

@@ -6,7 +6,9 @@ First Five playtests browser games using Gemini Nano 4 in desktop Chrome and Clo
 
 Progression is on by default. The first player pursues the game's visible objective. As plays finish, later players try new milestones, approaches and recovery paths. They locate targets again on each layout. For a batch of short preplanned checks, clear **Play for progression across attempts** in **Test settings**.
 
-During progression the player tries advertised controls in active gameplay.
+During progression the player tries advertised controls in active gameplay. Open **Recorded attempts**, expand a scored attempt, and choose **Goal source** to see the instruction and frame behind its goal when available.
+
+The saved report opens with a **TL;DR** covering what was tested, bugs or unusual results, and a next action. The device model selects from statements supported by the run. If the model is unavailable, the report shows a recorded-evidence summary. Choose **Summarize on device** to generate the brief later.
 
 Open **Metrics** while playing or from the saved report to see host CPU and memory, local and cloud replies by purpose, failed requests, context recoveries and frame-to-input delay.
 

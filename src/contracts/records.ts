@@ -257,7 +257,15 @@ export interface PlayCoverage {
   hudClicks: number;
 }
 
+export type ReportBriefSections<Value> = { tested: Value; issues: Value; nextAction: Value };
+
+export type ReportBrief = ReportBriefSections<string> & (
+  | { source: 'device'; inference: InferenceTrace & { source: 'device' } }
+  | { source: 'evidence'; inference?: undefined }
+);
+
 export interface RunReport extends ReportDraft {
+  brief?: ReportBrief;
   /** Evidence from scored and follow-up sessions, including discovery on early reports. */
   playCoverage?: PlayCoverage;
   coverage: ReportCoverage;

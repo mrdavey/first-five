@@ -279,3 +279,13 @@ test('sparse and full replay indexes agree on duplicate, missing and foreign evi
   assert.equal(sparse.get('event_foreign'), null);
   assert.equal(sparse.get(valid.id)?.event, valid);
 });
+
+test('the optional report brief preserves old reports and requires only on-device inference', async () => {
+  const { REPORT_BRIEF_EXAMPLE, RUN_EXAMPLES } = await import('../../src/contracts/examples.ts');
+  const { parseModelOutput, requiresDeviceOnly } = await import('../../src/contracts/index.ts');
+  assert.equal(RUN_EXAMPLES.completed.report?.brief, undefined);
+  assert.equal(REPORT_BRIEF_EXAMPLE.inference?.source, 'device');
+  assert.equal(requiresDeviceOnly({ purpose: 'report-brief', route: 'device-preferred', allowCloudFrames: false,
+    input: { tested: ['Used the menu'], issues: ['Menu stayed open'], nextAction: ['Repeat the click'] } }), true);
+  assert.throws(() => parseModelOutput('report-brief', { tested: 'Finished all levels', issues: -1, nextAction: 0 }));
+});

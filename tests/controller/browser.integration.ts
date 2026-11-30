@@ -272,6 +272,9 @@ function buildMultiFindingCompletedRun(): RunRecord {
   const firstAttempt = cloned.attempts.find((a) => a.id === 'attempt_help');
   if (firstAttempt?.events[0]) {
     firstAttempt.events[0].videoOffsetMs = 700;
+    const scenario = cloned.scenarios.find(s => s.id === firstAttempt.scenarioId)!;
+    const earlier = cloned.attempts.find(a => a.id !== firstAttempt.id && a.observations.length)!;
+    scenario.goalEvidence = { text: 'Open Help', observationId: earlier.observations[0]!.id };
     firstAttempt.checkpoint = { scene: 'Help', observationId: firstAttempt.observations[1]!.id, route: ['click'] };
   }
   const repeatAttempt = cloned.attempts.find((a) => a.id === 'attempt_help_repeat');
@@ -619,6 +622,9 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       await filters.getByRole('button', { name: /Scored/ }).click();
       const attempt = page.getByTestId('attempt-row-attempt_help');
       await attempt.getByRole('button').first().click();
+      await attempt.getByRole('button', { name: 'Goal source' }).press('Enter');
+      await attempt.getByRole('img', { name: 'Game screen that supplied the goal' }).waitFor();
+      assert.equal(await attempt.locator('q').innerText(), 'Open Help');
       await attempt.getByRole('button', { name: 'Checkpoint frame' }).press('Enter');
       await attempt.getByRole('img', { name: 'Game screen at the recorded checkpoint' }).waitFor();
       await attempt.getByTestId('inspect-attempt-event-event_help_close').click();
@@ -770,6 +776,17 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
               options.onCheckpoint?.(cleanRun);
               return cleanRun;
             },
+            async regenerateBrief(runId, options) {
+              const existing = savedMap.get(runId)!;
+              const updated: RunRecord = { ...existing, revision: existing.revision + 1,
+                report: { ...existing.report!, brief: {
+                  tested: 'Used the movement keys.', issues: 'Help stayed open.', nextAction: 'Review the replay.',
+                  source: 'device', inference: { source: 'device', route: 'device-preferred', durationMs: 120 },
+                } } };
+              savedMap.set(runId, updated);
+              options.onCheckpoint?.(updated);
+              return updated;
+            },
             async retryReport(runId, options) {
               retryCalls += 1;
               const existing = savedMap.get(runId)!;
@@ -831,6 +848,14 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
       await demonstrateAndStart(page);
       await page.getByTestId('empty-findings').waitFor({ state: 'visible' });
       assert.match(await page.getByTestId('empty-findings').innerText(), /No reproducible defects found/);
+
+      const brief = page.getByTestId('report-brief');
+      assert.match(await brief.innerText(), /What was tested[\s\S]+Bugs and unusual results[\s\S]+Next action/);
+      const summarize = brief.getByRole('button', { name: 'Summarize on device' });
+      await summarize.focus();
+      await page.keyboard.press('Enter');
+      await brief.getByText('Summarized on device', { exact: true }).waitFor();
+      assert.match(await brief.innerText(), /Review the replay/);
 
       const playCoverage = page.locator('summary').filter({ hasText: 'Gameplay coverage' });
       await playCoverage.focus();

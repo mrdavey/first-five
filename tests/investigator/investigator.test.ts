@@ -561,6 +561,7 @@ test('keeps frames off cloud requests when frame sharing is disabled and support
       return { state: 'ready' };
     },
     async generate(request): Promise<InferenceReply> {
+      if (request.purpose === 'report-brief') return { output: { tested: 0, issues: 0, nextAction: 0 }, trace: DEVICE_TRACE };
       cloudPurposes.push(request.purpose);
       assert.equal(request.allowCloudFrames, false);
       if (request.purpose === 'follow-up' || request.purpose === 'report') {
@@ -1089,6 +1090,7 @@ test('commits completed follow-up checkpoint before synthesis when resuming from
           return { state: 'ready' };
         },
         async generate(request): Promise<InferenceReply> {
+          if (request.purpose === 'report-brief') return { output: { tested: 0, issues: 0, nextAction: 0 }, trace: DEVICE_TRACE };
           purposesB.push(request.purpose);
           return {
             output: {
@@ -1667,6 +1669,7 @@ test('bounds model correction requests, recovers from malformed citations and in
           return { state: 'ready' };
         },
         async generate(request): Promise<InferenceReply> {
+          if (request.purpose === 'report-brief') return { output: { tested: 0, issues: 0, nextAction: 0 }, trace: DEVICE_TRACE };
           callsB++;
           if (callsB === 1) {
             return {

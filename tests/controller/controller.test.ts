@@ -306,7 +306,7 @@ test('synthesis retries use the saved follow-up even when its completion flag st
     const service = createPlaytestService(bridge, inference);
     const complete = await service.retryReport(saved.id, { signal: new AbortController().signal }, saved);
     assert.equal(complete.phase, 'completed', complete.failure?.message);
-    assert.deepEqual(calls, ['report']);
+    assert.deepEqual(calls, ['report', 'report-brief']);
     assert.equal(complete.followUp.status, 'completed');
     assert.deepEqual(complete.attempts, saved.attempts);
     assert.deepEqual(await bridge.loadRun(saved.id), complete);
@@ -382,7 +382,7 @@ test('private report retry plays one reserved follow-up and reuses its result af
     assert.equal(completed.phase, 'completed', completed.failure?.message);
     assert.deepEqual(completed.attempts.map(({ id }) => id), [...saved.attempts.map(({ id }) => id), reserved]);
     const investigationCalls = original.followUp.status === 'pending' ? ['follow-up'] : [];
-    assert.deepEqual(calls, ['prepare', ...investigationCalls, `open:${reserved}`, 'play', 'play', `close:${reserved}`, 'review-controls', 'report', 'report']);
+    assert.deepEqual(calls, ['prepare', ...investigationCalls, `open:${reserved}`, 'play', 'play', `close:${reserved}`, 'review-controls', 'report', 'report', 'report-brief']);
   }
 });
 
@@ -395,4 +395,28 @@ test('an optional demonstration must contain an input from the same game', async
   const options = { signal: new AbortController().signal };
   await assert.rejects(service.start(input, { ...options, demonstration: DEMONSTRATION_EXAMPLE }), /input from this game/);
   await assert.rejects(service.start(input, { ...options, demonstration: { ...DEMONSTRATION_EXAMPLE, gameUrl: input.gameUrl, actions: [] } }), /input from this game/);
+});
+
+test('rebuilds a legacy brief from the saved report without replaying or sending evidence to the cloud', async () => {
+  const original = structuredClone(RUN_EXAMPLES.completed);
+  delete original.report!.brief;
+  const bridge = reportOnlyBridge(original);
+  const calls: string[] = [];
+  const service = createPlaytestService(bridge, {
+    async prepareDevice() { calls.push('prepare'); return { state: 'ready' }; },
+    async generate(request) {
+      calls.push(request.purpose);
+      assert.equal(request.purpose, 'report-brief');
+      assert.equal(request.allowCloudFrames, false);
+      return { output: { tested: 0, issues: 0, nextAction: 0 }, trace: { source: 'device', route: 'device-preferred', durationMs: 300 } };
+    },
+  });
+  const result = await service.regenerateBrief!(original.id, { signal: new AbortController().signal });
+  assert.deepEqual(calls, ['prepare', 'report-brief']);
+  assert.equal(result.report?.brief?.source, 'device');
+  assert.equal(result.metrics?.requests['report-brief']?.device, 1);
+  assert.deepEqual(result.attempts, original.attempts);
+  assert.equal(result.report?.completedAt, original.report!.completedAt);
+  assert.deepEqual(result.report?.findings, original.report!.findings);
+  assert.deepEqual(await bridge.loadRun(original.id), result);
 });

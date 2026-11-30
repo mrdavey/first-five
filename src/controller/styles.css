@@ -182,3 +182,12 @@ progress { width: 100%; height: 7px; }
 .ff-metric-table caption { color: var(--muted); margin-bottom: 4px; }
 .ff-cpu-series { display: flex; gap: 1px; align-items: end; height: 40px; border-bottom: 1px solid var(--border); }
 .ff-cpu-series i { flex: 1; max-width: 18px; background: var(--accent); }
+
+.ff-brief { display: grid; margin: 0; gap: .35rem; overflow-wrap: anywhere; }
+.ff-brief dt { font-weight: 650; }
+.ff-brief dd { margin: 0 0 .5rem; }
+
+@media (min-width: 700px) {
+  .ff-brief { grid-template-columns: minmax(9rem, 22%) 1fr; gap: .55rem 1.25rem; }
+  .ff-brief dd { margin: 0; }
+}

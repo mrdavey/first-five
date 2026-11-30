@@ -199,3 +199,11 @@ export const DEMONSTRATION_EXAMPLE: NonNullable<RunRecord['demonstration']> = {
 
 /** Two taught keys may be held together for one bounded gameplay action. */
 export const COMBINED_INPUT_EXAMPLE = { type: 'key', key: 'ArrowRight', withKey: 'Shift', holdMs: 320 } as const;
+
+/** The local model selects concise, evidence-backed facts after the detailed report is validated. */
+export const REPORT_BRIEF_EXAMPLE: NonNullable<NonNullable<RunRecord['report']>['brief']> = {
+  tested: '2 scored sessions and 1 follow-up session. 0 reached a visible ending. Clicked Close.',
+  issues: 'Help remained open after Close in two sessions.',
+  nextAction: 'Inspect the Close replay and repeat the interaction in a fresh session.',
+  source: 'device', inference: { source: 'device', route: 'device-preferred', durationMs: 240 },
+};

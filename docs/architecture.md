@@ -65,6 +65,8 @@ Visible system errors are saved with the observation that showed them. The playe
 
 The cloud investigator receives at most 2,000 input events. Larger runs reserve events linked to shared frames, prioritize failures and distinctive observations from each attempt, and sample the rest across the timeline. The local report keeps access to the full recording.
 
+After validating the detailed report, the investigator asks the on-device model to select a tested activity, an issue summary and a next action. The text-only request contains bounded options drawn from applied inputs, rendered results, cited findings, leads and coverage limits. The controller records device provenance only for a valid selection and SDK-confirmed on-device response. An unavailable model or invalid selection leaves the report usable with a labeled evidence summary. Completed and older reports can generate this brief from their existing evidence and update it with a revision-checked write, without additional play or cloud synthesis.
+
 The read-only audit command checks the media on disk, uses local OCR to review older frames and runs the same coverage and failure analysis. Screenshots, clips, host telemetry and the original checkpoint stay local during the audit.
 
 ## Run metrics

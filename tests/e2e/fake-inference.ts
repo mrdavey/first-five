@@ -128,7 +128,11 @@ export function createFakeInference(config: FakeInferenceConfig): {
       human.input = input;
     }
     const serialized = JSON.stringify(human).toLowerCase();
-    const leaked = FORBIDDEN_LABELS.filter((label) => serialized.includes(label));
+    // The post-investigation brief summarizes the completed report, which can
+    // legitimately discuss a defect. Fixture identities stay private at every stage.
+    const labels = request.purpose === 'report-brief'
+      ? FORBIDDEN_LABELS.filter(label => label !== 'bug' && label !== 'defect') : FORBIDDEN_LABELS;
+    const leaked = labels.filter((label) => serialized.includes(label));
     if (leaked.length) state.leaks.push(...leaked);
   }
 
@@ -278,6 +282,7 @@ export function createFakeInference(config: FakeInferenceConfig): {
         });
       }
 
+      if (request.purpose === 'report-brief') return reply(request, { tested: 0, issues: 0, nextAction: 0 });
       const attempts = request.input.attempts;
       const stuckEvents = attempts.flatMap((attempt) =>
         attempt.events

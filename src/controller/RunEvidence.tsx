@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
-import type { AttemptKind, EvidenceReader, EventId, RunRecord } from '../contracts/index.ts';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { AttemptKind, EvidenceId, EvidenceReader, EventId, RunRecord } from '../contracts/index.ts';
 import { deriveAttemptRows, deriveSelectableFindings, formatStopReason, formatVideoOffset } from './view-model.ts';
 import type { AttemptRowView } from './view-model.ts';
+import { briefChoices, recordedBrief } from '../investigator/report-brief.ts';
 import { describePlayCoverage } from '../investigator/play-coverage.ts';
 import { EvidenceReplay } from './EvidenceReplay.tsx';
 
@@ -10,15 +11,48 @@ interface EvidenceProps {
   reader: EvidenceReader | null;
 }
 
-export function Findings({ run, reader }: EvidenceProps) {
+export function Findings({ run, reader, regenerateBrief }: EvidenceProps & { regenerateBrief?: (signal: AbortSignal) => Promise<boolean> }) {
+  const [regenerating, setRegenerating] = useState(false);
+  const [notice, setNotice] = useState('');
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
+  async function summarize() {
+    if (!regenerateBrief || regenerating) return;
+    const operation = new AbortController();
+    pending.current = operation;
+    setRegenerating(true);
+    setNotice('');
+    try {
+      if (!await regenerateBrief(operation.signal)) setNotice('The device could not summarize this report. The recorded summary is available.');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not save the on-device summary.');
+    } finally { pending.current = null; setRegenerating(false); }
+  }
   const entries = useMemo(() => deriveSelectableFindings(run), [run]);
   const coverage = useMemo(() => run.report?.playCoverage ?? describePlayCoverage(run), [run]);
+  const brief = useMemo(() => run.report?.brief ?? (run.report && recordedBrief(briefChoices(run, run.report, coverage))), [run, coverage]);
   const limited = !coverage.observedOutcomes && !coverage.visibleEndings && !coverage.checkpoints.length;
   const [selection, setSelection] = useState<{ key: string; eventId?: EventId; seek: number } | null>(null);
-  if (!run.report) return null;
+  if (!run.report || !brief) return null;
   const count = run.report.findings.length;
   return (
     <section data-testid="consolidated-report-section" aria-label="Findings" className="ff-stack">
+      <article className="ff-finding" aria-label="Playtest TL;DR" data-testid="report-brief">
+        <div className="ff-actions">
+          <h2>TL;DR</h2>
+          <small className="ff-muted">{brief.source === 'device' ? 'Summarized on device' : 'From recorded evidence'}</small>
+          {brief.source === 'evidence' && regenerateBrief &&
+            <button type="button" className="ff-link" disabled={regenerating} onClick={summarize}>
+              {regenerating ? 'Summarizing…' : 'Summarize on device'}
+            </button>}
+        </div>
+        <dl className="ff-brief">
+          <dt>What was tested</dt><dd>{brief.tested}</dd>
+          <dt>Bugs and unusual results</dt><dd>{brief.issues}</dd>
+          <dt>Next action</dt><dd>{brief.nextAction}</dd>
+        </dl>
+        {notice && <p role="status">{notice}</p>}
+      </article>
       <p className="ff-accent">{count} {count === 1 ? 'finding' : 'findings'}</p>
       {count === 0 && <h2 data-testid="empty-findings">{limited ? 'Limited gameplay coverage' : 'No reproducible defects found'}</h2>}
       <details>
@@ -74,21 +108,41 @@ export function Findings({ run, reader }: EvidenceProps) {
   );
 }
 
+function FrameDisclosure({ runId, frameId, reader, label, alt, quote }: {
+  runId: RunRecord['id']; frameId: EvidenceId; reader: EvidenceReader; label: string; alt: string; quote?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    void reader.evidenceUrl(runId, frameId).then(url => { if (active) setSrc(url); })
+      .catch(() => { if (active) setSrc(''); });
+    return () => { active = false; };
+  }, [open, runId, frameId, reader]);
+  return <div>
+    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>{label}</button>
+    {open && <>
+      {quote && <p><q>{quote}</q></p>}
+      {src ? <div className="ff-stage"><img src={src} alt={alt} /></div>
+        : <p role="status">{src === '' ? 'Frame unavailable.' : 'Opening frame…'}</p>}
+    </>}
+  </div>;
+}
+
 function AttemptEvidence({ row, run, reader }: EvidenceProps & { row: AttemptRowView }) {
   const [selected, setSelected] = useState<{ index: number; seek: number } | null>(null);
   const [url, setUrl] = useState('');
   const video = row.videoEvidence;
-  const [showCheckpoint, setShowCheckpoint] = useState(false);
-  const [checkpointUrl, setCheckpointUrl] = useState<string | null>(null);
   const observation = row.attempt.observations.find(o => o.id === row.attempt.checkpoint?.observationId);
-  useEffect(() => {
-    if (!showCheckpoint || !reader || !observation) return;
-    let active = true;
-    void reader.evidenceUrl(run.id, observation.frameId)
-      .then(url => { if (active) setCheckpointUrl(url); })
-      .catch(() => { if (active) setCheckpointUrl(''); });
-    return () => { active = false; };
-  }, [showCheckpoint, reader, run.id, observation]);
+  const goal = row.scenario?.goalEvidence;
+  const goalFrame = useMemo(() => {
+    if (!goal) return;
+    for (const source of run.attempts) {
+      const frame = source.observations.find(o => o.id === goal.observationId);
+      if (frame) return frame.frameId;
+    }
+  }, [goal, run.attempts]);
   useEffect(() => {
     if (!video || !reader) return;
     let cancelled = false;
@@ -101,16 +155,14 @@ function AttemptEvidence({ row, run, reader }: EvidenceProps & { row: AttemptRow
   return (
     <div className="ff-stack">
       <p><strong>Expected</strong> · {row.observableOutcome}</p>
+      {goal && goalFrame && reader && <FrameDisclosure key={goalFrame} runId={run.id} frameId={goalFrame} reader={reader}
+        label="Goal source" alt="Game screen that supplied the goal" quote={goal.text} />}
       <p><strong>Observed</strong> · {row.observedOutcome}</p>
       {row.attempt.checkpoint && <>
         <p>{observation?.result ? <strong>Game result</strong> : <strong>Player checkpoint</strong>} · {row.attempt.checkpoint.score !== undefined
           ? `${row.attempt.checkpoint.score.toLocaleString()} points` : row.attempt.checkpoint.scene}</p>
-        {observation && reader && <div>
-          <button type="button" aria-expanded={showCheckpoint} onClick={() => setShowCheckpoint(!showCheckpoint)}>Checkpoint frame</button>
-          {showCheckpoint && (checkpointUrl
-            ? <div className="ff-stage"><img src={checkpointUrl} alt="Game screen at the recorded checkpoint" /></div>
-            : <p role="status">{checkpointUrl === '' ? 'Frame unavailable.' : 'Opening frame…'}</p>)}
-        </div>}
+        {observation && reader && <FrameDisclosure key={observation.frameId} runId={run.id} frameId={observation.frameId}
+          reader={reader} label="Checkpoint frame" alt="Game screen at the recorded checkpoint" />}
       </>}
       {!!row.attempt.learnedFrom?.length && <p>Used notes from {row.attempt.learnedFrom.length} earlier {row.attempt.learnedFrom.length === 1 ? 'attempt' : 'attempts'}.</p>}
       {!!row.attempt.invalidReplies && <p>Recovered from {row.attempt.recoveredReplies ?? 0} of {row.attempt.invalidReplies} invalid replies.</p>}

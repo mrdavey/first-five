@@ -1,3 +1,5 @@
+import { briefChoices, createReportBrief } from '../investigator/report-brief.ts';
+import { describePlayCoverage } from '../investigator/play-coverage.ts';
 import { withRunMetrics } from './metrics.ts';
 import { moveCandidates } from '../campaign/moves.ts';
 import { reviewControls } from '../campaign/review-controls.ts';
@@ -56,6 +58,7 @@ export function createPlaytestService(
   }
   return {
     teaching,
+    regenerateBrief: (id, options) => measured(options, true, (service, activeOptions) => service.regenerateBrief!(id, activeOptions)),
     start: (input, options) => measured(options, false, (service, activeOptions) => service.start(input, activeOptions)),
     retryReport: (id, options, checkpoint) => measured(options, true,
       (service, activeOptions) => service.retryReport(id, activeOptions, checkpoint)),
@@ -160,6 +163,21 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
   }
   return {
     teaching,
+    async regenerateBrief(runId, options) {
+      // Start device preparation inside the button gesture. Only load the saved checkpoint.
+      const preparation = campaign.prepareDevice(options);
+      const [run, device] = await Promise.all([bridge.loadRun(runId), preparation]);
+      options.signal.throwIfAborted();
+      if (!run?.report || run.phase !== 'completed') throw new Error('Open a completed playtest to summarize it.');
+      if (run.report.brief?.source === 'device') return run;
+      if (device.state !== 'ready') throw new Error('The on-device model is unavailable. The recorded summary is still available.');
+      const coverage = run.report.playCoverage ?? describePlayCoverage(run);
+      const brief = await createReportBrief(briefChoices(run, run.report, coverage), inference, options);
+      const next: RunRecord = { ...run, report: { ...run.report, brief }, updatedAt: new Date().toISOString(), revision: run.revision + 1 };
+      await bridge.saveRun(next, run.revision);
+      options.onCheckpoint?.(next);
+      return next;
+    },
     async start(input, options) {
       if (options.demonstration && (!options.demonstration.actions.length || options.demonstration.gameUrl !== gameUrlSchema.parse(input.gameUrl))) {
         throw new Error('The demonstration must include an input from this game.');

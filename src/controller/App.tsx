@@ -619,7 +619,14 @@ export function ControllerApp({
             </figure>}
           </section>
         )}
-        {screen === 'review' && run && report && <Findings run={run} reader={evidence} />}
+        {screen === 'review' && run && report && <Findings key={run.id} run={run} reader={evidence} regenerateBrief={service?.regenerateBrief && (async signal => {
+          const updated = await service.regenerateBrief!(run.id, { signal });
+          signal.throwIfAborted();
+          setMetrics(updated.metrics);
+          setSavedRuns(list => upsertSavedRun(list, updated));
+          setRun(current => current?.id === updated.id ? updated : current);
+          return updated.report?.brief?.source === 'device';
+        })} />}
         {inferenceSummary.fallbackNotice && screen !== 'setup' &&
           <p className="ff-notice" role="status" data-testid="fallback-notice">{inferenceSummary.fallbackNotice}</p>}
 

@@ -6,6 +6,7 @@ import type {
   AttemptRecord, EvidenceId, EventId, FollowUpRequest, InferenceRequest, InferenceTrace,
   ModelImage, ReportDraft, RunFailure, RunId, RunOptions, RunRecord, RunReport,
 } from '../contracts/index.ts';
+import { briefChoices, createReportBrief } from './report-brief.ts';
 import { auditReport, describePlayCoverage, recoveryTarget } from './play-coverage.ts';
 import { createBrowserFollowUpPlayer } from './player.ts';
 import {
@@ -605,15 +606,16 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
               continue;
             }
 
-            const completedAt = now().toISOString();
             const reviewedFrames = new Set(baseInput.frames.slice(0, MAX_CLOUD_FRAMES).map(f => f.eventId));
             const finalizedDraft = finalizeReportDraft(current, auditReport(current, draft, reviewedFrames));
+            const playCoverage = describePlayCoverage(current);
+            const brief = await createReportBrief(briefChoices(current, finalizedDraft, playCoverage), inference, options);
             const report: RunReport = {
-              ...finalizedDraft,
+              ...finalizedDraft, brief,
               coverage: getReportCoverage(current),
-              playCoverage: describePlayCoverage(current),
+              playCoverage,
               inference: cloudTrace,
-              completedAt,
+              completedAt: now().toISOString(),
             };
 
             current = await saveCheckpoint(
