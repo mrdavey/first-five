@@ -88,3 +88,22 @@ test('Auto admits two plays before the first result only when the initial resour
     await work;
   }
 });
+
+test('adaptive admissions finish a baseline then plan only the number of available worker slots', async () => {
+  let completed = 0, planned = 0;
+  const groups: Array<[number, number]> = [];
+  await playScoredQueue({
+    count: 7,
+    async plan(count) {
+      groups.push([count, completed]);
+      return Array.from({ length: count }, () => ({ ...example.scenarios[2]!, id: `scenario_slot_${++planned}` as const }));
+    },
+  }, 3, new AbortController().signal, async scenario => {
+    await setImmediate();
+    completed++;
+    return { ...source, scenarioId: scenario.id };
+  }, async () => true);
+  assert.deepEqual(groups.slice(0, 2), [[1, 0], [3, 1]]);
+  assert.equal(completed, 7);
+  assert.ok(groups.every(([n]) => n <= 3));
+});

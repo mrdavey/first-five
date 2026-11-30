@@ -2,36 +2,61 @@ import type { AttemptSummary, InvestigationInput } from './ports.ts';
 
 export const MAX_CLOUD_FRAMES = 4;
 const MAX_CLOUD_ACTIONS = 2_000;
+type Event = AttemptSummary['events'][number];
 
-/**
- * Keep every attempt summary. When a campaign exceeds the action budget,
- * reserve the actions shown in shared frames, then take one action per attempt
- * per round. Admission always selects a whole saved event in its original row.
- * The investigator can use the same selection when validating model citations.
- */
+/** Prefer a failed interaction, then a distinctive visible observation. Break
+ * ties toward the end of play, where a player is furthest from the opening. */
+function mostInformative(events: Event[]): Event | undefined {
+  const observed = events.map(event => (event.observedChange ?? '').trim().toLowerCase());
+  const frequency = new Map<string, number>();
+  for (const change of observed) frequency.set(change, (frequency.get(change) ?? 0) + 1);
+  let choice: Event | undefined;
+  let best = -1;
+  for (const [index, event] of events.entries()) {
+    const change = observed[index]!;
+    const failure = event.result === 'failed' || /\b(?:error|failed|cannot|could not|did not|unresponsive|stuck|still (?:open|closed|visible|blocked))\b/.test(change);
+    const generic = !change || /^(?:the captured image |the screen (?:has )?changed\b|no change\b|\.+$)/.test(change);
+    const score = failure ? 2 : generic ? 0 : 1 / frequency.get(change)!;
+    if (score >= best) { best = score; choice = event; }
+  }
+  return choice;
+}
+
+/** Keep framed events and one meaningful observation per attempt. Distribute
+ * the remaining slots across sessions and sample their whole timelines. */
 export function selectCloudEvidenceAttempts(input: InvestigationInput): AttemptSummary[] {
   const { attempts } = input;
   const totalEvents = attempts.reduce((sum, attempt) => sum + attempt.events.length, 0);
   if (totalEvents <= MAX_CLOUD_ACTIONS) return attempts;
 
   const framed = new Set(input.frames.slice(0, MAX_CLOUD_FRAMES).map(({ eventId }) => eventId));
-  const selected = new Set<AttemptSummary['events'][number]>();
-  for (const { events } of attempts) {
-    for (const event of events) {
-      if (framed.has(event.id)) selected.add(event);
+  let available = MAX_CLOUD_ACTIONS;
+  const rows = attempts.map(attempt => {
+    const selected = new Set(attempt.events.filter(event => framed.delete(event.id)));
+    available -= selected.size;
+    return { attempt, selected, extra: 0 };
+  });
+  for (const { attempt, selected } of rows) {
+    if (!available) break;
+    const best = mostInformative(attempt.events);
+    if (best && !selected.has(best)) {
+      selected.add(best);
+      available--;
     }
   }
-
-  let remaining = attempts.filter(({ events }) => events.length > 0);
-  for (let depth = 0; remaining.length && selected.size < MAX_CLOUD_ACTIONS; depth++) {
-    for (const attempt of remaining) {
-      selected.add(attempt.events[depth]!);
-      if (selected.size >= MAX_CLOUD_ACTIONS) break;
+  let active = rows.filter(row => row.attempt.events.length > row.selected.size);
+  while (available > 0 && active.length) {
+    for (const row of active) {
+      row.extra++;
+      if (--available === 0) break;
     }
-    remaining = remaining.filter(({ events }) => events.length > depth + 1);
+    active = active.filter(row => row.extra + row.selected.size < row.attempt.events.length);
   }
-  return attempts.map((attempt) => ({
-    ...attempt,
-    events: attempt.events.filter((event) => selected.has(event)),
-  }));
+  return rows.map(({ attempt, selected, extra }) => {
+    const remaining = attempt.events.filter(event => !selected.has(event));
+    for (let slot = 0; slot < extra; slot++) {
+      selected.add(remaining[Math.floor((slot + 0.5) * remaining.length / extra)]!);
+    }
+    return { ...attempt, events: attempt.events.filter(event => selected.has(event)) };
+  });
 }

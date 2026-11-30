@@ -311,7 +311,7 @@ test('prompts include the image once, cap selected frames, and reject invalid sc
       frames: [],
     },
   });
-  assert.match(reportPrompt[0]?.text ?? '', /persistent startup or loading failures as limitations/i);
+  assert.match(reportPrompt[0]?.text ?? '', /visible loading failure as an observed symptom/i);
   const request: InferenceRequest = {
     purpose: 'follow-up', route: 'cloud-only', allowCloudFrames: true,
     input: {
@@ -682,4 +682,38 @@ test('control review keeps credible unusual bindings and asks about incidental m
   assert.deepEqual(reviewed.controls, ['Key J — Moves left.']);
   assert.deepEqual(reviewed.questions, ['What happens when you press X?']);
   assert.deepEqual(reviewed.limitations, ['Key X — gameplay effect unconfirmed.']);
+});
+
+test('a HUD clock, loading message and pause button cannot preempt an ordinary gameplay decision', async () => {
+  const selector = fakeModel({ text: '"Click 1 00:07"', source: 'on_device' });
+  const move = { type: 'act', action: { type: 'key', key: 'j' }, expectedChange: 'Avatar jumps.' };
+  const player = fakeModel({ reply: move, source: 'on_device' });
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer: player, selector, onDevice: player, reviewer: player }, newLog()) });
+  await adapter.prepareDevice(() => {});
+  const req = playRequest(false);
+  req.input.scenario = { description: 'Reach the exit.', observableOutcome: 'Door opens.' };
+  req.input.visibleControls = [{ label: '00:07', x: .5, y: .05, source: 'image' }, { label: 'Loading...', x: .4, y: .5, source: 'image' }, { label: 'Pause', x: .95, y: .05 }];
+  req.input.visibleText = ['Press J to jump.'];
+  assert.deepEqual((await adapter.generate(req)).output, move);
+  assert.equal(selector.calls.length, 0);
+  assert.match(player.calls.at(-1)?.parts[0]?.text ?? '', /Press J to jump/);
+});
+
+test('the adaptive planner requests the wave size from the device-preferred model and sends finished play evidence', async () => {
+  const output = [{ description: 'Revisit the gate using the newly shown switch.', observableOutcome: 'The exit opens.' }];
+  const local = fakeModel({ reply: output, source: 'on_device' });
+  const log = newLog();
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer: local }, log) });
+  const response = await adapter.generate({ purpose: 'plan', route: 'device-preferred', allowCloudFrames: false,
+    input: { knowledge: { controls: [], keys: [], objectives: ['Reach the exit.'], limitations: [], triedPaths: [] },
+      instructions: 'Reach the exit.', count: 1, existing: [], playthrough: { completed: 1, focus: 'Explore the gate',
+        coverage: { uniqueMilestones: 1, leastVisited: [{ scene: 'Cave entrance', sessions: 1 }], appliedKeys: [], untriedKeys: [] },
+        openGoals: [], recent: [{ objective: 'Search the cave', observed: 'Gate is shut', milestone: 'Cave entrance', inputs: [], stopped: 'blocked' }] } } });
+  assert.equal(response.trace.source, 'device');
+  assert.deepEqual(response.output, output);
+  assert.equal(log.modelParams.at(-1)?.mode, 'prefer_on_device');
+  const params = log.modelParams.at(-1)?.onDeviceParams as {promptOptions: {responseConstraint: {minItems: number; maxItems: number}}};
+  assert.equal(params.promptOptions.responseConstraint.minItems, 1);
+  assert.equal(params.promptOptions.responseConstraint.maxItems, 1);
+  assert.match(local.calls[0]?.parts[0]?.text ?? '', /Gate is shut/);
 });

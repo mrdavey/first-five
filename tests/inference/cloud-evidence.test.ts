@@ -264,3 +264,27 @@ test('a report correction carries the same complete evidence and offers only rep
     }),
   );
 });
+
+test('large cloud evidence retains rare late behavior, exact framed actions and samples each timeline in chronological order', async () => {
+  const { selectCloudEvidenceAttempts } = await import('../../src/contracts/index.ts');
+  const attempts = Array.from({ length: 250 }, (_, i) => scoredAttempt(i, 100));
+  for (const attempt of attempts) {
+    for (const event of attempt.events) event.observedChange = 'The captured image differed from the previous frame.';
+    attempt.events[81]!.observedChange = 'The reward chest did not open after taking the key.';
+    attempt.events[99]!.observedChange = 'The title screen is visible.';
+  }
+  const input = campaign(attempts);
+  const source = attempts[0]!.events[17]!;
+  input.frames = [{ eventId: source.id, when: 'before', image: { mimeType: 'image/png', base64: 'AA==' } }];
+  const selected = selectCloudEvidenceAttempts(input);
+  assert.equal(selected.flatMap(a => a.events).length, 2000);
+  assert.ok(selected[0]!.events.includes(source));
+  for (const [index, attempt] of selected.entries()) {
+    const positions = attempt.events.map(event => attempts[index]!.events.indexOf(event));
+    assert.ok(positions.includes(81));
+    assert.deepEqual(positions, [...new Set(positions)].sort((a, b) => a - b));
+    for (const start of [0, 25, 50, 75]) {
+      assert.ok(positions.some(position => position >= start && position < start + 25));
+    }
+  }
+});

@@ -1,7 +1,10 @@
 import { gameViewport as viewport, restrictGamePage } from './game-page.ts';
+import { describeControlSurfaces } from './control-appearance.ts';
 import { ScreenTextReader } from './screen-text.ts';
-import { findStartControl } from '../game-controls.ts';
+import { findStartControl, isCanvasMenuCaption } from '../game-controls.ts';
 import { readGameInterface, readVisibleResult } from './visible-result.ts';
+import { classifyVisibleFailure } from '../contracts/visible-failure.ts';
+import { viewportTargetChanged } from './stale-input.ts';
 import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -43,7 +46,7 @@ class Attempt {
   nextTextRead = 0;
   /** WebM timeline zero, anchored after forcing the first encoded frame. */
   firstFrameTime = 0;
-  latest?: { id: ObservationId; time: number };
+  latest?: { id: ObservationId; time: number; png: Buffer };
   afterAction?: ActionId;
 
   constructor(input: OpenAttempt, root: string) {
@@ -85,14 +88,23 @@ async function apply(page: Page, action: GameAction, signal: AbortSignal) {
     case 'wait':
       await delay(action.durationMs, undefined, { signal });
       return;
-    case 'key':
+    case 'key': {
+      const keys = action.withKey ? [action.withKey, action.key] : [action.key];
+      const held: string[] = [];
       try {
-        await page.keyboard.down(action.key);
+        for (const key of keys) {
+          signal.throwIfAborted();
+          await page.keyboard.down(key);
+          held.push(key);
+        }
         if (action.holdMs) await delay(action.holdMs, undefined, { signal });
       } finally {
-        await page.keyboard.up(action.key);
+        const released = await Promise.allSettled(held.reverse().map(key => page.keyboard.up(key)));
+        const failure = released.find(result => result.status === 'rejected');
+        if (failure) throw failure.reason;
       }
       return;
+    }
     case 'click':
     case 'scroll': {
       const x = Math.round(action.x * (viewport.width - 1));
@@ -250,33 +262,38 @@ export class ChromeRunner implements BrowserRunner {
     const evidence = { id: createId('evidence'), kind: 'frame', attemptId: attempt.id, mimeType: 'image/png' } as const;
     const [result, ui] = await Promise.all([
       attempt.readResultScreen ? page.evaluate(readVisibleResult).catch(() => undefined) : undefined,
-      page.evaluate(readGameInterface).catch(() => ({ controls: [], hasCanvas: false })),
+      page.evaluate(readGameInterface).catch(() => ({ controls: [], hasCanvas: false, text: [] })),
     ]);
-    const visibleControls = [...ui.controls];
-    const startControl = findStartControl(visibleControls);
-    const scanCanvas = ui.hasCanvas && !startControl;
+    const targets = [...ui.controls];
+    const visibleText = [...(ui.text ?? [])];
+    const scanCanvas = ui.hasCanvas;
     let captionsComplete = !scanCanvas;
     if (!attempt.stop.signal.aborted && scanCanvas && time >= attempt.nextTextRead) {
       attempt.nextTextRead = time + 1_000;
       const captions = await this.screenText.read(buffer, viewport.width, viewport.height);
       captionsComplete = captions !== undefined;
-      visibleControls.push(...(captions ?? []).filter(c => !ui.controls.some(other => other.label === c.label &&
+      visibleText.push(...(captions ?? []).map(c => c.label));
+      targets.push(...(captions ?? []).filter(c => isCanvasMenuCaption(c.label) && !ui.controls.some(other => other.label === c.label &&
         Math.abs(other.x - c.x) < 0.03 && Math.abs(other.y - c.y) < 0.03)));
     }
-    const labels = JSON.stringify(visibleControls.map(c => c.label.replace(/\d+/g, '#')));
+    const visibleControls = describeControlSurfaces(targets, buffer);
+    const startControl = findStartControl(visibleControls);
+    const visibleFailure = classifyVisibleFailure(visibleText);
+    const labels = JSON.stringify(visibleControls.map(c => [c.label, c.color, Math.round(c.x * 64), Math.round(c.y * 64)]));
     const controlsChanged = captionsComplete && attempt.visibleLabels !== labels;
     if (captionsComplete) attempt.visibleLabels = labels;
     // Closing an attempt deliberately captures one last frame after Stop.
     if (URL.parse(page.url())?.origin !== attempt.origin) throw new Error('The game left its original origin.');
-    const observation = { id: createId('observation'), frameId: evidence.id, capturedAt, ...viewport, ...(result ? { result } : {}) };
+    const observation = { id: createId('observation'), frameId: evidence.id, capturedAt, ...viewport, ...(visibleFailure ? { visibleFailure } : {}), ...(result ? { result } : {}) };
     await writeFile(join(attempt.media, evidence.id + '.png'), buffer, { flag: 'wx', mode: 0o600 });
     await attempt.log({ type: 'frame', observation, evidence, afterActionId: attempt.afterAction, diagnostics });
-    attempt.latest = { id: observation.id, time };
+    attempt.latest = { id: observation.id, time, png: buffer };
     attempt.afterAction = undefined;
     return {
       evidence,
       observation,
       image: { mimeType: 'image/png', base64: buffer.toString('base64') },
+      ...(visibleText.length ? { visibleText: [...new Set(visibleText)] } : {}),
       ...(visibleControls.length ? { visibleControls, controlsChanged } : {}),
       ...(startControl ? { startControl: { x: startControl.x, y: startControl.y } } : {}),
       diagnostics,
@@ -302,7 +319,19 @@ export class ChromeRunner implements BrowserRunner {
       };
       attempt.afterAction = input.actionId;
       try {
-        await apply(page, action, attempt.stop.signal);
+        const checkTarget = execution.observationToInputMs >= 400 && action.type !== 'wait';
+        const stale = checkTarget && viewportTargetChanged(attempt.latest.png,
+          await page.screenshot({ type: 'png', timeout: 3_000 }), action);
+        attempt.stop.signal.throwIfAborted();
+        if (stale) {
+          execution.result = 'stale';
+          execution.detail = 'The target or scene changed while deciding. Observe it again before acting.';
+        } else {
+          execution.observationToInputMs = Math.max(0, Math.round(performance.now() - attempt.latest.time));
+          execution.videoOffsetMs = Math.max(0, Math.round(performance.now() - attempt.firstFrameTime));
+          execution.startedAt = new Date().toISOString();
+          await apply(page, action, attempt.stop.signal);
+        }
         attempt.stop.signal.throwIfAborted();
       } catch (error) {
         execution.result = attempt.stop.signal.aborted ? 'cancelled' : 'failed';

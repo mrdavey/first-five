@@ -1,0 +1,197 @@
+import { visibleGameKeys } from '../game-controls.ts';
+import { buildReplayIndex, classifyVisibleFailure, isRecoveryCaption, MAX_FINDINGS } from '../contracts/index.ts';
+import type { ActionEvent, AttemptId, EventId, PlayCoverage, ReportDraft, ReportFinding, RunRecord } from '../contracts/index.ts';
+
+function terminalAttempts(run: RunRecord) {
+  const kinds = new Map(run.scenarios.map(s => [s.id, s.kind]));
+  const followUp = run.followUp.status === 'completed' || run.followUp.status === 'requested' ? run.followUp.request : undefined;
+  const seen = new Set<AttemptId>();
+  return run.attempts.filter(attempt => {
+    const kind = kinds.get(attempt.scenarioId);
+    if (!attempt.outcome || !kind || seen.has(attempt.id)) return false;
+    seen.add(attempt.id);
+    if (kind === 'follow-up') return followUp?.attemptId === attempt.id && followUp.scenario.id === attempt.scenarioId;
+    return kind === 'scored' || run.endedEarly;
+  });
+}
+
+function targetCaption(event: ActionEvent): string {
+  return event.action.type === 'click' ? event.expectedChange.match(/^Activate the visible “(.+?)” option/)?.[1] ?? '' : '';
+}
+
+function isGenericChange(text?: string) {
+  return !text || /^(?:The captured image (?:matched|differed from) the previous frame\.?|No change\.?|The screen has changed\.?|\.{1,3})$/i.test(text.trim());
+}
+
+export function describePlayCoverage(run: RunRecord): PlayCoverage {
+  const attempts = terminalAttempts(run);
+  const checkpoints = new Set<string>();
+  const inputs = new Set<string>();
+  const gaps = new Set<string>();
+  const triedKeys = new Set<string>();
+  const advertised = new Set<string>();
+  let longestRoute: string[] = [];
+  const evaluatedGoals = new Set<string>();
+  let limitStops = 0, visibleEndings = 0, observedOutcomes = 0, hudClicks = 0;
+  const scenarios = new Map(run.scenarios.map(s => [s.id, s]));
+  for (const attempt of attempts) {
+    const { stopReason } = attempt.outcome!;
+    const ownedFrames = new Set(attempt.evidence.filter(e => e.kind === 'frame' && e.attemptId === attempt.id).map(e => e.id));
+    const observations = new Map(attempt.observations.filter(o => ownedFrames.has(o.frameId)).map(o => [o.id, o]));
+    const ending = [...observations.values()].some(o => o.result);
+    if (ending) visibleEndings++;
+    const recorded = [...(attempt.milestones ?? []), ...(attempt.checkpoint ? [attempt.checkpoint] : [])];
+    const route = new Set<string>();
+    for (const point of recorded) {
+      const anchor = point.eventId && attempt.events.find(e => e.id === point.eventId && e.result === 'applied');
+      const paired = anchor && anchor.afterObservationId === point.observationId;
+      if (observations.has(point.observationId) && (paired || observations.get(point.observationId)?.result)) {
+        route.add(point.scene);
+        checkpoints.add(point.scene);
+      }
+    }
+    if (route.size > longestRoute.length) longestRoute = [...route];
+    for (const key of visibleGameKeys(attempt.taughtControls ?? [])) advertised.add(key);
+    const applied = attempt.events.filter(e => e.result === 'applied');
+    for (const event of applied) {
+      const action = event.action;
+      if (action.type === 'key') {
+        triedKeys.add(action.key);
+        if (action.withKey) triedKeys.add(action.withKey);
+        inputs.add(action.withKey ? [action.key, action.withKey].join(' + ') : action.key);
+      } else if (action.type !== 'wait') inputs.add(action.type);
+      if (/^\d+:\d{2}$/.test(targetCaption(event))) hudClicks++;
+    }
+    // Completion means the player recorded a result; require an observed effect or
+    // ending and the owned frame on which it was observed before counting coverage.
+    const evaluated = stopReason === 'completed' && (ending ||
+      applied.some(e => e.afterObservationId && observations.has(e.afterObservationId) && !isGenericChange(e.observedChange)));
+    if (evaluated) observedOutcomes++;
+    if (stopReason === 'time-limit' || stopReason === 'decision-limit') limitStops++;
+    const scenario = scenarios.get(attempt.scenarioId);
+    if (scenario) (evaluated ? evaluatedGoals : gaps).add(scenario.observableOutcome);
+  }
+  return { attempts: attempts.length, observedOutcomes, visibleEndings, limitStops,
+    checkpoints: [...checkpoints], longestRoute, untriedKeys: [...advertised].filter(k => !triedKeys.has(k)), inputs: [...inputs], unverifiedObjectives: [...gaps].filter(goal => !evaluatedGoals.has(goal)), hudClicks };
+}
+
+interface FailureEvidence {
+  label: string;
+  attempts: Set<AttemptId>;
+  citedAttempts: Set<AttemptId>;
+  repeatedRetries: number;
+  events: EventId[];
+}
+
+function failureKey(label: string) {
+  return label.toLowerCase().replace(/[’‘]/g, "'").replace(/[^\p{L}\p{N}']+/gu, ' ').trim();
+}
+
+/** Only rendered error text is authoritative. Action expectations never establish a failure. */
+export function visibleFailures(run: RunRecord): FailureEvidence[] {
+  const groups = new Map<string, FailureEvidence>();
+  let replays: ReturnType<typeof buildReplayIndex> | undefined;
+  for (const attempt of terminalAttempts(run)) {
+    const owned = new Set(attempt.evidence.filter(f => f.kind === 'frame' && f.attemptId === attempt.id).map(f => f.id));
+    const observed = new Map(attempt.observations.flatMap(o => o.visibleFailure && owned.has(o.frameId) ? [[o.id, o.visibleFailure] as const] : []));
+    if (!observed.size) continue;
+    for (const label of observed.values()) {
+      const key = failureKey(label);
+      const group = groups.get(key) ?? { label, attempts: new Set<AttemptId>(), citedAttempts: new Set<AttemptId>(), repeatedRetries: 0, events: [] };
+      group.attempts.add(attempt.id);
+      groups.set(key, group);
+    }
+    let pending: string | undefined;
+    let latestPairedFrame: ActionEvent['afterObservationId'];
+    for (const event of attempt.events) {
+      const before = observed.get(event.beforeObservationId);
+      const after = event.afterObservationId && observed.get(event.afterObservationId);
+      if (event.afterObservationId) latestPairedFrame = event.afterObservationId;
+      if (!before && !after) continue;
+      replays ??= buildReplayIndex(run);
+      const replay = replays.get(event.id);
+      if (event.result !== 'applied' || replay?.attemptId !== attempt.id) continue;
+      // A loading frame often appears between the retry and the next error.
+      if (pending && before && failureKey(before) === pending) {
+        groups.get(pending)!.repeatedRetries++;
+        pending = undefined;
+      }
+      if (before && event.action.type === 'click' &&
+          (event.recovery === 'visible-retry-control' || isRecoveryCaption(targetCaption(event)))) {
+        pending = failureKey(before);
+      }
+      for (const label of new Set([before, after])) {
+        if (!label) continue;
+        const group = groups.get(failureKey(label))!;
+        if (!group.citedAttempts.has(attempt.id)) {
+          group.citedAttempts.add(attempt.id);
+          group.events.unshift(event.id);
+          if (group.events.length > 20) group.events.pop();
+        } else if (group.events.length < 20 && !group.events.includes(event.id)) group.events.push(event.id);
+      }
+      if (pending && after && failureKey(after) === pending) {
+        groups.get(pending)!.repeatedRetries++;
+        pending = undefined;
+      }
+    }
+    // A confirmation capture or the final recording frame can follow the last action pair.
+    if (pending && latestPairedFrame) {
+      const last = attempt.observations.findIndex(o => o.id === latestPairedFrame);
+      if (last >= 0 && attempt.observations.slice(last + 1).some(o =>
+        owned.has(o.frameId) && o.visibleFailure && failureKey(o.visibleFailure) === pending)) groups.get(pending)!.repeatedRetries++;
+    }
+  }
+  return [...groups.values()].sort((a, b) => Number(b.attempts.size > 1) - Number(a.attempts.size > 1) ||
+    b.repeatedRetries - a.repeatedRetries);
+}
+
+export function recoveryTarget(run: RunRecord) {
+  for (const issue of visibleFailures(run)) {
+    if (issue.attempts.size !== 1 || !issue.events.length) continue;
+    const attemptId = [...issue.attempts][0]!;
+    if (run.scenarios.some(s => s.revisitOf === attemptId && run.attempts.some(a => a.scenarioId === s.id && a.outcome))) continue;
+    const attempt = run.attempts.find(a => a.id === attemptId)!;
+    const scenario = run.scenarios.find(s => s.id === attempt.scenarioId)!;
+    return {
+      description: `Retry from a fresh session. Original goal: ${scenario.description.slice(0, 400)}`,
+      observableOutcome: `Check whether “${issue.label}” returns. If it does, use the visible recovery control once and observe the result.`,
+      rationale: 'An earlier session displayed an explicit game error. Check whether it recurs independently.',
+    };
+  }
+}
+
+export function auditReport(run: RunRecord, draft?: ReportDraft, reviewedFrames: ReadonlySet<EventId> = new Set()): ReportDraft {
+  const coverage = describePlayCoverage(run);
+  const errors = visibleFailures(run);
+  const findings: ReportFinding[] = [], leads: ReportFinding[] = [];
+  const limitations = [...(draft?.limitations ?? [])];
+  for (const issue of errors) {
+    const count = issue.attempts.size;
+    const text = `“${issue.label}” appeared in ${count} ${count === 1 ? 'session' : 'sessions'}.`;
+    if (!issue.events.length) { limitations.push(`${text} Replay evidence is incomplete.`); continue; }
+    const recurrence = issue.repeatedRetries
+      ? ` The error was visible again after ${issue.repeatedRetries} ${issue.repeatedRetries === 1 ? 'recovery attempt' : 'recovery attempts'}.` : '';
+    const item = { title: issue.label, description: text + recurrence, eventIds: issue.events };
+    (issue.citedAttempts.size > 1 || issue.repeatedRetries ? findings : leads).push(item);
+  }
+  const cited = new Set([...(draft?.findings ?? []), ...(draft?.leads ?? [])].flatMap(item => item.eventIds));
+  const replays = buildReplayIndex(run, cited);
+  const concrete = (item: ReportFinding) => item.eventIds.some(id => {
+    const replay = replays.get(id);
+    return reviewedFrames.has(id) || (replay && !isGenericChange(replay.event.observedChange));
+  });
+  const additional = (item: ReportFinding) => concrete(item) && !errors.some(error =>
+    item.eventIds.some(id => error.events.includes(id)) &&
+    (classifyVisibleFailure([item.title, item.description]) || /load(?:ing)? failure|failed recover/i.test(item.title)));
+  for (const item of draft?.findings ?? []) if (additional(item)) findings.push(item);
+  for (const item of draft?.leads ?? []) if (additional(item)) leads.push(item);
+  if (coverage.hudClicks) limitations.push(`The tester targeted an on-screen timer ${coverage.hudClicks} times. Those clicks provide no evidence of gameplay progress.`);
+  const limited = coverage.attempts === 0 || coverage.observedOutcomes === 0 && coverage.visibleEndings === 0 && !coverage.checkpoints.length;
+  const coverageText = `${coverage.observedOutcomes} of ${coverage.attempts} ${run.endedEarly ? 'recorded' : 'scored and follow-up'} attempts recorded a completed test with frame evidence. ${coverage.limitStops} reached a time or decision limit.`;
+  const unsupported = draft && [...draft.findings, ...draft.leads].some(item => !concrete(item));
+  let summary = !unsupported && draft ? draft.summary : coverageText;
+  if (limited) summary = 'Limited gameplay coverage. ' + coverageText;
+  if (errors.length) summary = (limited ? summary : coverageText) + ' ' +
+    errors.slice(0, 2).map(issue => `A saved frame showed “${issue.label.replace(/[.!?]+$/, '')}”.`).join(' ');
+  return { summary, findings: findings.slice(0, MAX_FINDINGS), leads: [...findings.slice(MAX_FINDINGS), ...leads], limitations: [...new Set(limitations)] };
+}

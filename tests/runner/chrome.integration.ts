@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { RequestListener } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -13,6 +15,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import type { BrowserContext, Page } from 'playwright';
 import { createServer as createViteServer } from 'vite';
+import { RUN_EXAMPLES } from '../../src/contracts/examples.ts';
+import { LocalRunStore } from '../../src/runner/storage.ts';
 import { createId } from '../../src/contracts/index.ts';
 import type {
   AttemptId, BridgeRequest, CapturedObservation, ControllerBridge, GameAction,
@@ -579,6 +583,8 @@ test('progression reads the score only from a visible results panel with a repla
     const point = findStartControl((await page.evaluate(readGameInterface)).controls);
     assert.ok(point);
     assert.equal(await page.evaluate(p => document.elementFromPoint(p.x * innerWidth, p.y * innerHeight)?.textContent, point), 'Start run');
+    await page.setContent('<main>Level complete <button>Restart</button><button>Next level</button></main>');
+    assert.equal(await page.evaluate(readVisibleResult), undefined);
     await page.setContent('<main>Victory! Final score: 16 <button>Play again</button></main>');
     assert.equal((await page.evaluate(readVisibleResult))?.kind, 'completed');
   } finally { await browser.close(); }
@@ -691,4 +697,78 @@ test('a canvas-only game receives a click at the caption found in its screenshot
     await browser.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('play reads visible instructions, holds two keys together and re-observes a moved pointer target', async t => {
+  const { ChromeRunner } = await import('../../src/runner/browser.ts');
+  const gameUrl = await serve(t, (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' }).end(`<p>Hold J and K to activate the beacon.</p>
+      <p hidden>Secret objective</p><button style="position:absolute;left:100px;top:80px;background:navy;color:white;padding:30px">Beacon</button>
+      <script>
+      const down=new Set(); const button=document.querySelector('button');
+      onkeydown=e=>{down.add(e.key); if(down.has('j') && down.has('k')) document.querySelector('p').textContent='Beacon activated';};
+      onkeyup=e=>down.delete(e.key);
+      button.onclick=()=>document.querySelector('p').textContent='Beacon clicked';
+      </script>`);
+  });
+  const root = await mkdtemp(join(tmpdir(), 'first-five-reactive-input-'));
+  const browser = await chromium.launch({ channel: 'chrome' });
+  const runner = new ChromeRunner(browser, root);
+  try {
+    const attemptId = createId('attempt');
+    await runner.openAttempt({ attemptId, runId: createId('run'), gameUrl });
+    const apply = (frame: CapturedObservation, action: GameAction) => runner.execute({
+      attemptId, actionId: createId('action'), beforeObservationId: frame.observation.id, action,
+    });
+    const first = await runner.capture(attemptId);
+    assert.ok(first.visibleText?.includes('Hold J and K to activate the beacon.'));
+    assert.ok(!first.visibleText?.includes('Secret objective'));
+    assert.equal((await apply(first, { type: 'key', key: 'k', withKey: 'j', holdMs: 100 })).result, 'applied');
+    const next = await runner.capture(attemptId);
+    assert.ok(next.visibleText?.includes('Beacon activated'));
+    const old = next.visibleControls!.find(c => c.label === 'Beacon')!;
+    assert.equal(old.color, 'blue', 'ground control appearance in actual visible pixels');
+    await browser.contexts()[0]!.pages()[0]!.locator('button').evaluate(button => { button.style.left = '500px'; });
+    await delay(425);
+    assert.equal((await apply(next, { type: 'click', x: old.x, y: old.y })).result, 'stale');
+    const fresh = await runner.capture(attemptId);
+    const target = fresh.visibleControls!.find(c => c.label === 'Beacon')!;
+    assert.ok(target.x > old.x);
+    assert.equal((await apply(fresh, { type: 'click', x: target.x, y: target.y })).result, 'applied');
+    assert.ok((await runner.capture(attemptId)).visibleText?.includes('Beacon clicked'));
+  } finally {
+    await runner.shutdown();
+    await browser.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('the read-only audit reads legacy JPEG and PNG evidence and flags missing media', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'first-five-local-audit-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const run = structuredClone(RUN_EXAMPLES.reporting);
+  const attempt = run.attempts.at(-2)!;
+  attempt.events[0]!.recovery = 'visible-retry-control';
+  const store = new LocalRunStore(root);
+  run.revision = 0;
+  await store.saveRun(run, null);
+  store.close();
+  const media = join(root, run.id, 'media');
+  await mkdir(media, { recursive: true });
+  const browser = await chromium.launch({ channel: 'chrome' });
+  try {
+    const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
+    await page.setContent('<body style="font:30px Arial;margin:60px"><p>The game could not load.</p><button>Retry</button></body>');
+    await page.screenshot({ path: join(media, attempt.observations[0]!.frameId + '.jpeg') });
+    await page.screenshot({ path: join(media, attempt.observations[1]!.frameId + '.png') });
+    await writeFile(join(media, attempt.evidence.find(f => f.kind === 'video')!.id + '.webm'), 'video fixture');
+  } finally { await browser.close(); }
+  const db = join(root, 'checkpoints.sqlite');
+  const original = await readFile(db);
+  const { stdout } = await promisify(execFile)(process.execPath, ['bin/audit-run.ts', run.id, root]);
+  const audit = JSON.parse(stdout);
+  assert.equal(audit.scannedFrames, 2);
+  assert.match(audit.findings[0]?.description ?? '', /after 1 recovery attempt/);
+  assert.match(audit.limitations.join(' '), /media items could not be checked/);
+  assert.deepEqual(await readFile(db), original);
 });

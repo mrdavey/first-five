@@ -4,3 +4,4 @@ export * from './demonstration.ts';
 export * from './validation.ts';
 export * from './cloud-evidence.ts';
 export * from './metrics.ts';
+export * from './visible-failure.ts';

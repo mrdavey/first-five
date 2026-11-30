@@ -9,18 +9,25 @@ export const progressionSchema = (controls: readonly string[], discovery = false
   type: 'object', additionalProperties: false,
   properties: {
     state: { type: 'string', enum: ['loading', 'menu', 'playing', 'won', 'lost', 'blocked'] },
-    move: { type: 'string', enum: [...controls, 'click', 'wait'] },
+    move: { type: 'string', enum: [...controls, 'click', 'scroll', 'wait'] },
     then: { type: 'string', enum: discovery ? ['observe'] : [...controls, 'observe'] },
-    seen: { type: 'string' }, advance: { type: 'boolean' },
+    ...(controls.length > 1 ? { withKey: { type: 'string', enum: ['none', ...controls] } } : {}),
+    holdMs: { type: 'integer', minimum: 70, maximum: INPUT_LIMITS.holdMs },
+    objectiveQuote: { type: 'string' }, expect: { type: 'string' }, seen: { type: 'string' }, advance: { type: 'boolean' },
     x: { type: 'number' }, y: { type: 'number' },
+    deltaX: { type: 'integer', minimum: -INPUT_LIMITS.scrollPx, maximum: INPUT_LIMITS.scrollPx },
+    deltaY: { type: 'integer', minimum: -INPUT_LIMITS.scrollPx, maximum: INPUT_LIMITS.scrollPx },
+    button: { type: 'string', enum: ['left', 'right', 'middle'] },
   },
-  required: ['state', 'move', 'then', 'seen', 'advance'],
+  required: ['state', 'move', ...(controls.length > 1 ? ['withKey'] : []), 'then', 'seen', 'advance', 'expect'],
 });
 
 const replySchema = z.strictObject({
-  state: z.enum(['loading', 'menu', 'playing', 'won', 'lost', 'blocked']),
-  seen: z.string().trim().max(240), advance: z.boolean(), move: z.string(), then: z.string(),
-  x: z.number().optional(), y: z.number().optional(),
+  state: z.enum(['loading', 'menu', 'interaction', 'playing', 'won', 'lost', 'blocked']),
+  objectiveQuote: z.string().trim().max(200).optional(), expect: z.string().trim().max(200).optional(), seen: z.string().trim().max(240), advance: z.boolean(), move: z.string(), then: z.string(),
+  withKey: z.string().optional(), holdMs: z.number().int().min(70).max(INPUT_LIMITS.holdMs).optional(),
+  x: z.number().optional(), y: z.number().optional(), deltaX: z.number().optional(), deltaY: z.number().optional(),
+  button: z.enum(['left', 'right', 'middle']).optional(),
 });
 
 export function controlList(run: RunRecord): string[] {
@@ -28,21 +35,23 @@ export function controlList(run: RunRecord): string[] {
   if (run.input.instructions) controls.unshift(run.input.instructions);
   const candidates = moveCandidates({ controls, keys: run.knowledge?.keys }, []);
   const keys = candidates.flatMap(move => move.action.type === 'key' ? [move.action.key] : []);
-  if (run.knowledge?.keys !== undefined) return keys;
-  // Preserve ordinary menu/navigation inputs while discovery is incomplete.
-  return [...new Set(['Enter', 'Space', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Shift', ...keys])];
+  return [...new Set(keys)];
 }
 
 export function parseProgression(value: unknown, controls: readonly string[]) {
   const reply = replySchema.parse(value);
+  const withKey = reply.withKey === 'none' ? undefined : reply.withKey;
   if (reply.then !== 'observe' && !controls.includes(reply.then)) throw new Error('Choose a listed follow-up key.');
+  if (withKey && (reply.state !== 'playing' || !controls.includes(reply.move) ||
+      !controls.includes(withKey) || reply.then !== 'observe')) throw new Error('Combine listed gameplay keys and then observe.');
   const keys = reply.state === 'playing' && controls.includes(reply.move) && reply.move !== 'Enter' && reply.then !== 'observe' && reply.then !== 'Enter'
     ? [reply.move, reply.then] : [reply.move];
   const actions = keys.map((name): GameAction => {
-    if (name === 'click') return gameActionSchema.parse({ type: 'click', x: reply.x, y: reply.y });
+    if (name === 'click') return gameActionSchema.parse({ type: 'click', x: reply.x, y: reply.y, ...(reply.button ? { button: reply.button } : {}) });
+    if (name === 'scroll') return gameActionSchema.parse({ type: 'scroll', x: reply.x, y: reply.y, deltaX: reply.deltaX ?? 0, deltaY: reply.deltaY });
     if (name === 'wait') return { type: 'wait', durationMs: 400 };
     if (!controls.includes(name)) throw new Error('Choose a listed key.');
-    return gameActionSchema.parse({ type: 'key', key: name, holdMs: name === 'Enter' ? 70 : 220 });
+    return gameActionSchema.parse({ type: 'key', key: name, ...(withKey ? { withKey } : {}), holdMs: reply.holdMs ?? (name === 'Enter' ? 70 : 220) });
   });
   const batch = reply.state === 'playing' ? actions : actions.slice(0, 1);
   return { ...reply, actions: batch };
@@ -53,7 +62,7 @@ export function holdEscapeKey(action: Extract<GameAction, { type: 'key' }>): Gam
 }
 
 export function actionLabel(a: GameAction): string {
-  if (a.type === 'key') return a.key;
+  if (a.type === 'key') return a.withKey ? a.key + '+' + a.withKey : a.key;
   if (a.type === 'click') return `click ${a.x.toFixed(2)} ${a.y.toFixed(2)}`;
   return a.type;
 }
@@ -88,7 +97,17 @@ export function recordCheckpoint(
   if (/^short landmark and visible score/i.test(plan.seen)) return;
   if (!plan.advance && (priorBest || attempt.checkpoint)) return;
   const route = compactRoute(attempt.events);
-  if (route.length) attempt.checkpoint = { scene: plan.seen, observationId, route };
+  const event = attempt.events.findLast(e => e.result === 'applied' && e.action.type !== 'wait' && e.afterObservationId === observationId);
+  if (!route.length || !event) return;
+  const checkpoint = { scene: plan.seen, observationId, eventId: event.id, route };
+  // A ticking HUD alone does not establish another milestone.
+  const sceneKey = (scene: string) => scene.toLowerCase().replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, '').trim();
+  const key = sceneKey(plan.seen);
+  if (!key || !/\p{L}/u.test(key)) return;
+  if (!attempt.milestones?.some(m => sceneKey(m.scene) === key)) {
+    (attempt.milestones ??= []).push(checkpoint);
+  }
+  attempt.checkpoint = checkpoint;
 }
 
 function finishedInOrder(run: RunRecord) {
@@ -97,17 +116,19 @@ function finishedInOrder(run: RunRecord) {
 
 export function lessons(run: RunRecord) {
   const completed = finishedInOrder(run);
-  const scored = completed.filter(a => a.checkpoint?.score !== undefined);
-  const best = scored.reduce<AttemptRecord | undefined>((top, a) =>
-    !top || a.checkpoint!.score! >= top.checkpoint!.score! ? a : top, undefined) ?? completed.findLast(a => a.checkpoint);
+  // Scores may count moves, penalties or remaining time. A visible win and
+  // observed advances are stronger cross-game evidence than the largest number.
+  const best = completed.findLast(a => a.outcome?.stopReason === 'completed' && a.checkpoint) ??
+    completed.findLast(a => a.milestones?.length) ?? completed.findLast(a => a.checkpoint);
   const selected = [...new Set([best, ...completed.slice(-2)])].filter((a): a is AttemptRecord => !!a);
   return {
     ids: selected.map(a => a.id),
     best: best?.checkpoint?.scene ?? '',
     memory: selected.map(a => {
       const checkpoint = a.checkpoint;
-      const route = checkpoint ? `Reached: ${checkpoint.scene}. Inputs: ${checkpoint.route.join(' → ')}.` : '';
-      const lastInputs = a.events.slice(-4).map(e => actionLabel(e.action)).join(', ');
+      const route = checkpoint ? `Reached: ${checkpoint.scene}.` : '';
+      const lastInputs = a.events.filter(e => e.result === 'applied').slice(-4)
+        .map(e => e.action.type === 'click' ? 'click a visible target' : actionLabel(e.action)).join(', ');
       return `${route} Last inputs: ${lastInputs || 'none'}. End: ${a.outcome!.stopReason}. ${a.outcome!.observedOutcome.slice(0, 180)}`;
     }).join('\n'),
   };

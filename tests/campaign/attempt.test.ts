@@ -18,7 +18,7 @@ const scenario = {
   observableOutcome: 'The Help overlay disappears and the board reappears.',
 };
 const game = {
-  gameUrl: 'http://localhost:4173/game',
+  gameUrl: 'http://localhost:4173/game', mode: 'scenarios' as const,
   limits: { scoredAttempts: 1 },
 };
 
@@ -30,6 +30,10 @@ function createHarness(
   play: (request: PlayRequest, signal?: AbortSignal) => InferenceReply | Promise<InferenceReply>,
   hooks: {
     prepareDevice?: InferenceAdapter['prepareDevice'];
+    failureScreen?: () => string | undefined;
+    visibleText?: string[];
+    controls?: import('../../src/contracts/index.ts').VisibleControl[];
+    onPlan?: (request: Extract<InferenceRequest, { purpose: 'plan' }>) => unknown;
     startControl?: { x: number; y: number };
     resultScreen?: () => import('../../src/contracts/index.ts').Observation['result'];
     onOpen?: (input: OpenAttempt) => void | Promise<void>;
@@ -59,11 +63,13 @@ function createHarness(
       const evidence = { id: `evidence_${suffix}`, attemptId, kind: 'frame', mimeType: 'image/png' } as const;
       return {
         observation: {
+          ...(hooks.failureScreen ? { visibleFailure: hooks.failureScreen() } : {}),
           ...(hooks.resultScreen ? { result: hooks.resultScreen() } : {}),
           id: `observation_${suffix}`, frameId: evidence.id, capturedAt: at, width: 640, height: 480,
         },
         evidence,
-        startControl: hooks.startControl,
+        startControl: hooks.startControl, visibleControls: hooks.controls,
+        visibleText: hooks.visibleText ?? ['Press ArrowLeft to move left. Press ArrowRight to move right. Press Space to jump.'],
         image: { mimeType: 'image/png', base64: Buffer.from(boardState).toString('base64') },
       };
     },
@@ -98,7 +104,10 @@ function createHarness(
     async generate(request, signal) {
       if (request.purpose === 'plan') {
         assert.equal(request.input.count, 1);
-        return reply([scenario]);
+        if (hooks.onPlan) return reply(hooks.onPlan(request));
+        const context = request.input.playthrough;
+        return reply(context ? [{ description: 'Play across the board ' + (context.completed + 1),
+          observableOutcome: 'Reach the next visible board landmark or ending.' }] : [scenario]);
       }
       if (request.purpose === 'review-controls') {
         return reply({ bindings: request.input.observations.map((effect, observation) => ({ observation, supported: true, effect })), objectives: [], questions: [] });
@@ -620,7 +629,7 @@ test('delayed startup waits within the attempt budget before loss, operates visi
 
   const campaign = createCampaign({ runner, inference, store });
   const run = await campaign.start(
-    { gameUrl: 'http://127.0.0.1:4173/delayed', allowCloudFrames: false, limits: { scoredAttempts: 1 } },
+    { mode: 'scenarios', gameUrl: 'http://127.0.0.1:4173/delayed', allowCloudFrames: false, limits: { scoredAttempts: 1 } },
     { signal: new AbortController().signal },
   );
 
@@ -738,7 +747,7 @@ test('persistent failed startup records blocked stopReason and surfaces tester l
 
   const campaign = createCampaign({ runner, inference, store });
   const played = await campaign.start(
-    { gameUrl: 'http://127.0.0.1:4173/broken-load', allowCloudFrames: false, limits: { scoredAttempts: 1, maxAttemptMs: 400 } },
+    { mode: 'scenarios', gameUrl: 'http://127.0.0.1:4173/broken-load', allowCloudFrames: false, limits: { scoredAttempts: 1, maxAttemptMs: 400 } },
     { signal: new AbortController().signal },
   );
 
@@ -810,10 +819,10 @@ test('progression recovers on a fresh frame, carries a route to another attempt 
   let scored = 0;
   const { campaign, opens, closes } = createHarness(({ input }) => {
     const p = input.progression!;
-    if (!p.objective.startsWith('Progression attempt')) {
+    if (!p.objective.startsWith('Play across the board')) {
       return reply({ state: 'lost', seen: 'Game over', advance: false, then: 'observe', move: 'wait' });
     }
-    if (p.objective.startsWith('Progression attempt 2')) {
+    if (p.objective.startsWith('Play across the board 2')) {
       assert.match(p.memory, /Bridge reached/);
       return reply({ state: 'won', seen: 'Game complete', advance: false, then: 'observe', move: 'wait' });
     }
@@ -845,7 +854,7 @@ test('a confirmed visible result cancels a queued key, records its score and car
   let earlierScore = false;
   let resultFrames = 0;
   const { campaign } = createHarness(({ input }) => {
-    if (input.progression?.objective.startsWith('Progression attempt')) earlierScore = /6,000/.test(input.progression.memory);
+    if (input.progression?.objective.startsWith('Play across the board')) earlierScore = /6,000/.test(input.progression.memory);
     return reply({ state: 'playing', move: 'ArrowLeft', then: 'ArrowRight', seen: 'Street', advance: false });
   }, {
     onOpen: () => { applied = false; resultFrames = 0; },
@@ -877,7 +886,7 @@ test('progression respects a visible menu click in a pointer-driven game', async
 test('resource-limited progression gives each scored player the immediately preceding result', async () => {
   let previous = '';
   const { campaign } = createHarness(({ input }) => {
-    const n = input.progression?.objective.match(/Progression attempt (\d+)/)?.[1];
+    const n = input.progression?.objective.match(/Play across the board (\d+)/)?.[1];
     if (n && previous !== n) {
       if (previous) assert.ok(input.progression?.memory.includes('Ending ' + previous));
       previous = n;
@@ -942,5 +951,80 @@ test('progression discovery consults the model after each input even if a reply 
   for (const { events } of discovery) {
     assert.deepEqual(events.map(e => [e.decisionNumber, e.action.type === 'key' && e.action.key]), [[1, 'ArrowRight'], [2, 'Space']]);
     assert.equal(events[1]!.beforeObservationId, events[0]!.afterObservationId);
+  }
+});
+
+test('default playthrough chooses new objectives from completed evidence and independently retries a visible failure once', async () => {
+  let tries = 0;
+  let retryAfterFirstFailure = false;
+  const contexts: Array<NonNullable<Extract<InferenceRequest, { purpose: 'plan' }>['input']['playthrough']>> = [];
+  const runSessions = new Set<string>();
+  const { campaign } = createHarness(({ input }) => {
+    assert.ok(input.progression);
+    return reply({ state: 'playing', then: 'observe', move: 'Space', seen: 'The central chamber is open.', advance: true });
+  }, {
+    controls: [{ label: 'Try again', x: 0.3, y: 0.8 }],
+    failureScreen: () => tries >= 1 ? 'Connection lost.' : undefined,
+    onOpen(input) { runSessions.add(input.attemptId); tries = 0; },
+    onExecute(input, result) {
+      if (input.action.type === 'click') {
+        assert.equal(tries, 1, 'only one recovery click per session');
+        retryAfterFirstFailure = true;
+      }
+      tries++;
+      return result;
+    },
+    onPlan({ input }) {
+      contexts.push(input.playthrough!);
+      return [{ description: 'Explore a chamber ' + contexts.length, observableOutcome: 'The chamber opens.' }];
+    },
+  });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 3, concurrency: 1 } },
+    { signal: new AbortController().signal });
+  assert.equal(run.phase, 'investigating');
+  assert.deepEqual(contexts.map(c => c.completed), [0, 1, 2]);
+  assert.match(contexts[1]!.focus, /independently revisit/i);
+  assert.match(contexts[1]!.focus, /Connection lost/);
+  assert.ok(contexts[1]!.recent.some(e => e.observed === 'Connection lost.' && e.inputs.includes('click a visible target')));
+  assert.deepEqual(run.scenarios.filter(s => s.kind === 'scored').map(s => s.intent), ['advance', 'reproduce', 'vary']);
+  assert.equal(run.scenarios.find(s => s.intent === 'reproduce')!.revisitOf, run.attempts[2]!.id);
+  for (const a of run.attempts) {
+    assert.equal(a.outcome?.stopReason, 'blocked');
+    assert.ok(a.outcome.observedOutcome.includes('Connection lost.'));
+    assert.equal(a.events.at(-1)?.recovery, 'visible-retry-control');
+  }
+  assert.equal(retryAfterFirstFailure, true);
+  assert.equal(runSessions.size, 5);
+});
+
+test('default playthrough continues under its budget when the adaptive planner cannot produce a valid goal', async () => {
+  let plans = 0;
+  const { campaign } = createHarness(() => reply({
+    state: 'lost', then: 'observe', move: 'wait', seen: 'Game over', advance: false,
+  }), { onPlan() { plans++; return []; } });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 2, concurrency: 1 } },
+    { signal: new AbortController().signal });
+  assert.equal(run.phase, 'investigating');
+  assert.equal(plans, 4);
+  assert.deepEqual(run.scenarios.filter(s => s.kind === 'scored').map(s => s.intent), ['advance', 'explore']);
+  assert.equal(run.attempts.length, 4);
+});
+
+test('adaptive planning receives objective instructions grounded in the discovery frame', async () => {
+  const goals = ['Bring both crystals to the shrine.', 'Die Lampen müssen leuchten.'];
+  let planningGoals: string[] | undefined;
+  const { campaign } = createHarness(({ input }) => reply(input.history.length
+    ? { state: 'lost', move: 'wait', then: 'observe', seen: 'Game over', advance: false }
+    : { state: 'playing', move: 'Space', then: 'observe', seen: 'Chamber', advance: false,
+      objectiveQuote: goals[1] }), {
+    visibleText: ['Pause', 'Score 215', 'Goal:', ...goals, 'Press Space to continue.'],
+    onPlan({ input }) { planningGoals = input.knowledge.objectives; return [scenario]; },
+  });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1 } },
+    { signal: new AbortController().signal });
+  assert.deepEqual(planningGoals, goals);
+  for (const attempt of run.attempts) {
+    assert.deepEqual(attempt.observedObjectives?.map(g => g.text), goals);
+    assert.ok(attempt.observedObjectives!.every(g => attempt.observations.some(o => o.id === g.observationId)));
   }
 });

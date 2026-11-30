@@ -467,8 +467,10 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       await sound.press('Tab');
       const progression = page.getByLabel('Play for progression across attempts');
       assert.equal(await progression.evaluate(el => el === document.activeElement), true);
-      await progression.press('Space');
       assert.equal(await progression.isChecked(), true);
+      await progression.press('Space');
+      assert.equal(await progression.isChecked(), false);
+      await progression.press('Space');
       await page.locator('summary').filter({ hasText: 'Frame sharing' }).press('Enter');
       const share = page.getByLabel('Share selected game frames with Cloud Gemini');
       await share.press('Space');
@@ -821,6 +823,13 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
       await demonstrateAndStart(page);
       await page.getByTestId('empty-findings').waitFor({ state: 'visible' });
       assert.match(await page.getByTestId('empty-findings').innerText(), /No reproducible defects found/);
+
+      const playCoverage = page.locator('summary').filter({ hasText: 'Gameplay coverage' });
+      await playCoverage.focus();
+      await page.keyboard.press('Enter');
+      await page.getByText(/2 of 3 tests completed with frame evidence/).waitFor();
+      await page.locator('summary').filter({ hasText: 'Unverified goals' }).click();
+      await page.getByText('The player tile appears one column to the right.', { exact: true }).waitFor();
 
       // 4. Reopen saved failed run (`run_example`) and click Retry Report!
       const savedSelect = page.getByLabel('Recent runs');

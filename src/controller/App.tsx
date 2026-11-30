@@ -72,7 +72,7 @@ export function ControllerApp({
   const [confirmFinish, setConfirmFinish] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const finishRef = useRef<AbortController | null>(null);
-  const [progression, setProgression] = useState(initialRun?.input.mode === 'progression');
+  const [progression, setProgression] = useState(initialRun ? initialRun.input.mode === 'progression' : true);
   const [scoredAttemptsInput, setScoredAttemptsInput] = useState<string>(
     () => String(initialRun?.limits.scoredAttempts ?? DEFAULT_RUN_LIMITS.scoredAttempts),
   );
@@ -241,7 +241,7 @@ export function ControllerApp({
         gameUrl,
         ...(instructions.trim() ? { instructions } : {}),
         allowCloudFrames, sound,
-        ...(progression ? { mode: 'progression' } : {}),
+        mode: progression ? 'progression' : 'scenarios',
         limits: { scoredAttempts: parsedBudget, concurrency },
       });
     } catch (error) {
@@ -394,6 +394,7 @@ export function ControllerApp({
       setShowMetrics(false);
       setMetrics(undefined);
       setRun(null);
+      setProgression(true);
       setDeviceStatus(null);
       setLiveFrame(null);
       setLiveTrace(null);

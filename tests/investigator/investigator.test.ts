@@ -2379,16 +2379,19 @@ test('exercises actual investigator-to-FirebaseInferenceAdapter correction reque
     attempts: overBudgetAttempts,
     followUp: { status: 'skipped', reason: 'No follow-up requested.' },
   };
-  // 25 attempts * 100 events = 2,500 replayable events; round-robin admits depth 0..79 (2,000 events)
-  // and omits depth 80..99 (500 events), including event_ob_1_99!
-  const omittedReplayableId = 'event_ob_1_99' as const;
-  assert.ok(resolveReplayEvidence(overBudgetRun, omittedReplayableId));
-
+  // Pick a genuinely omitted replayable ID from the actual request. The
+  // investigation must reject it even though the underlying action was saved.
+  let omittedReplayableId: EventId;
   const store2 = new StrictMemoryRunStore();
   store2.seed(overBudgetRun);
   const runner2 = new MockBrowserRunner();
   const { adapter: adapter2, calls: calls2 } = createCapturedCloudAdapter((parts, callIndex) => {
     if (callIndex === 0) {
+      const row = parsePromptEvidence(parts).attempts.find(attempt => attempt.attemptId === overBudgetAttempts[2]!.id)!;
+      const admitted = new Set(row.events.map(event => event.id));
+      assert.ok(admitted.has('event_ob_1_99'), 'late-game evidence reaches synthesis');
+      omittedReplayableId = overBudgetAttempts[2]!.events.find(event => !admitted.has(event.id))!.id;
+      assert.ok(resolveReplayEvidence(overBudgetRun, omittedReplayableId));
       return {
         summary: 'Cites a replayable event that was omitted from the 2,000-action outgoing evidence budget.',
         findings: [{ title: 'Omitted ref', description: 'Not in prompt.', eventIds: [omittedReplayableId] }],
@@ -2419,8 +2422,8 @@ test('exercises actual investigator-to-FirebaseInferenceAdapter correction reque
     attempt.events.filter((event) => event.eligible).map((event) => event.id),
   );
   assert.equal(admittedOutgoingIds.length, 2_000);
-  assert.equal(admittedOutgoingIds.includes(omittedReplayableId), false);
-  assert.deepEqual(overBudgetCorrection.rejectedEventIds, [omittedReplayableId]);
+  assert.equal(admittedOutgoingIds.includes(omittedReplayableId!), false);
+  assert.deepEqual(overBudgetCorrection.rejectedEventIds, [omittedReplayableId!]);
   assert.deepEqual(overBudgetCorrection.eligibleEventIds, admittedOutgoingIds);
   assert.equal(recovered2.phase, 'completed');
 

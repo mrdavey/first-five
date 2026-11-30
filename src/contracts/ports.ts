@@ -26,9 +26,11 @@ export interface StartupDiagnostics {
 }
 
 /** A visible control center, or a caption center recognized in the screenshot. */
-export interface VisibleControl { label: string; x: number; y: number; source?: 'image' }
+export interface VisibleControl { label: string; x: number; y: number; color?: string; source?: 'image' }
 
 export interface CapturedObservation {
+  /** Visible instructions, status and captions. Text alone does not imply a clickable control. */
+  visibleText?: string[];
   visibleControls?: VisibleControl[];
   controlsChanged?: boolean;
   startControl?: { x: number; y: number };
@@ -132,11 +134,15 @@ export type InferenceRequest =
   | { purpose: 'learn-moves'; route: 'device-preferred'; allowCloudFrames: boolean;
       input: { instructions?: string; controls: string[]; candidates: MoveCandidate[] } }
   | { purpose: 'plan'; route: 'device-preferred'; allowCloudFrames: boolean;
-      input: { instructions?: string; knowledge: DiscoveryKnowledge; count: number; existing: ScenarioDraft[] } }
+      input: { instructions?: string; knowledge: DiscoveryKnowledge; count: number; existing: ScenarioDraft[];
+        playthrough?: { completed: number; focus: string; openGoals: string[];
+          coverage: { uniqueMilestones: number; leastVisited: Array<{ scene: string; sessions: number }>;
+            appliedKeys: Array<{ key: string; sessions: number }>; untriedKeys: string[] };
+          recent: Array<{ objective: string; stopped: string; observed: string; milestone?: string; inputs: string[] }> } } }
   | { purpose: 'play'; route: 'device-preferred'; allowCloudFrames: boolean;
       input: { instructions?: string; knowledge?: DiscoveryKnowledge; moves?: LearnedMove[]; scenario: ScenarioDraft;
         priorPlays?: Array<{ attemptId: AttemptId; scenario: string; observed: string; action?: GameAction; change?: string }>;
-        image: ModelImage; discovery?: boolean; visibleControls?: VisibleControl[]; controlsChanged?: boolean; beforeFixedMove?: ModelImage; history: AttemptSummary['events']; correction?: string;
+        image: ModelImage; discovery?: boolean; visibleText?: string[]; visibleControls?: VisibleControl[]; controlsChanged?: boolean; beforeFixedMove?: ModelImage; history: AttemptSummary['events']; correction?: string;
         progression?: { objective: string; discovery?: boolean; followUpTarget?: string; memory: string; best: string; controls: string[] } } }
   | { purpose: 'follow-up' | 'report'; route: 'cloud-only'; allowCloudFrames: boolean;
       input: InvestigationInput };

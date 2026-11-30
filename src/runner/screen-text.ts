@@ -71,14 +71,16 @@ export class ScreenTextReader {
     });
     const worker = await this.worker;
     await worker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.SPARSE_TEXT, user_defined_dpi: '150' });
-    const { data } = await worker.recognize(textMask(png), {}, { blocks: true });
+    // Existing runs may store JPEG frames. Tesseract can decode JPEG directly.
+    const image = png[0] === 0xff && png[1] === 0xd8 ? png : textMask(png);
+    const { data } = await worker.recognize(image, {}, { blocks: true });
     const result: VisibleControl[] = [];
     for (const block of data.blocks ?? []) for (const paragraph of block.paragraphs) for (const line of paragraph.lines) {
       const label = line.text.trim().replace(/\s+/g, ' ');
-      if (!label || label.length > 64 || line.confidence < 65) continue;
+      if (!label || label.length > 240 || line.confidence < 65) continue;
       const { x0, x1, y0, y1 } = line.bbox;
       result.push({ label, x: (x0 + x1) / (2 * width), y: (y0 + y1) / (2 * height), source: 'image' });
-      if (result.length === 16) return result;
+      if (result.length === 32) return result;
     }
     return result;
   }

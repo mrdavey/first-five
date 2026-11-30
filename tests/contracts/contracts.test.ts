@@ -7,22 +7,22 @@ import {
   validateScenarioBatch,
 } from '../../src/contracts/index.ts';
 import type { BridgeRequest, EventId, InferenceRequest, ReportCorrectionFeedback } from '../../src/contracts/index.ts';
-import { RUN_EXAMPLES } from '../../src/contracts/examples.ts';
+import { COMBINED_INPUT_EXAMPLE, RUN_EXAMPLES } from '../../src/contracts/examples.ts';
 import { z } from 'zod';
 
 test('accepts URL-only localhost and public games, with configurable attempt budgets', () => {
   assert.deepEqual(normalizeRunInput({ gameUrl: ' http://localhost:4173 ' }), {
-    input: { gameUrl: 'http://localhost:4173/', allowCloudFrames: false },
-    limits: DEFAULT_RUN_LIMITS,
+    input: { gameUrl: 'http://localhost:4173/', mode: 'progression', allowCloudFrames: false },
+    limits: { ...DEFAULT_RUN_LIMITS, maxDecisionsPerAttempt: 100, maxAttemptMs: 300_000 },
   });
   assert.deepEqual(normalizeRunInput({
-    gameUrl: 'https://games.example/play?mode=two#game',
+    gameUrl: 'https://games.example/play?mode=two#game', mode: 'scenarios',
     instructions: ' Arrow keys to move ',
     allowCloudFrames: true,
     limits: { scoredAttempts: 400 },
   }), {
     input: {
-      gameUrl: 'https://games.example/play?mode=two#game',
+      gameUrl: 'https://games.example/play?mode=two#game', mode: 'scenarios',
       instructions: 'Arrow keys to move',
       allowCloudFrames: true,
     },
@@ -247,4 +247,35 @@ test('discovery accepts new keyboard bindings, pointer-only knowledge and older 
   for (const value of [knowledge, { ...knowledge, keys: ['j', ';'] }, { ...knowledge, keys: [] }]) {
     assert.deepEqual(parseModelOutput('discovery', value), value);
   }
+});
+
+test('bounds simultaneous gameplay keys and preserves old single-key actions', () => {
+  assert.deepEqual(gameActionSchema.parse(COMBINED_INPUT_EXAMPLE), COMBINED_INPUT_EXAMPLE);
+  assert.deepEqual(gameActionSchema.parse({ type: 'key', key: 's' }), { type: 'key', key: 's' });
+  for (const override of [{ holdMs: undefined }, { holdMs: INPUT_LIMITS.holdMs + 1 }, { key: 'Shift' }, { withKey: 'Meta' }]) {
+    assert.equal(gameActionSchema.safeParse({ ...COMBINED_INPUT_EXAMPLE, ...override }).success, false);
+  }
+});
+
+test('sparse and full replay indexes agree on duplicate, missing and foreign evidence', async () => {
+  const { buildReplayIndex } = await import('../../src/contracts/index.ts');
+  const run = structuredClone(RUN_EXAMPLES.completed);
+  const source = run.attempts.find(a => a.id === 'attempt_help')!;
+  const event = source.events[0]!;
+  const valid = { ...event, id: 'event_valid' as const };
+  source.events.push(valid);
+  // A duplicate from an ineligible discovery attempt must also invalidate the scored event.
+  run.attempts[0]!.events.push({ ...event, result: 'failed' });
+  const sourceVideo = source.evidence.find(f => f.kind === 'video')!;
+  const videoLess = { ...source, id: 'attempt_new' as const,
+    evidence: [...source.evidence.filter(f => f.kind === 'frame').map(f => ({ ...f, attemptId: 'attempt_new' as const })), sourceVideo],
+    events: [{ ...event, id: 'event_foreign' as const }] };
+  run.attempts.push(videoLess);
+  const requested = new Set<EventId>([event.id, valid.id, 'event_foreign', 'event_missing']);
+  const full = buildReplayIndex(run), sparse = buildReplayIndex(run, requested);
+  for (const id of requested) assert.deepEqual(full.get(id), sparse.get(id));
+  assert.equal(sparse.size, 3);
+  assert.equal(sparse.get(event.id), null);
+  assert.equal(sparse.get('event_foreign'), null);
+  assert.equal(sparse.get(valid.id)?.event, valid);
 });

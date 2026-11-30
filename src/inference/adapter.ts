@@ -1,4 +1,4 @@
-import { findStartControl } from '../game-controls.ts';
+import { findStartControl, isCanvasMenuCaption } from '../game-controls.ts';
 import { describePointerChange } from './frame-change.ts';
 import { progressionSchema } from '../campaign/progression.ts';
 import {
@@ -69,9 +69,11 @@ function moveDefinitionSchema(candidates: MoveCandidate[]) {
 const MAX_PROMPT_CHARS = 14_000;
 
 function screenGuidance(input: Extract<InferenceRequest, { purpose: 'play' }>['input']) {
-  const points = input.visibleControls?.map(({ label, x, y, source }) => ({ label, ...(source ? { source } : {}), x: +x.toFixed(4), y: +y.toFixed(4) }));
+  const points = input.visibleControls?.map(({ label, x, y, source, color }) => ({ label, color, ...(source ? { source } : {}), x: +x.toFixed(4), y: +y.toFixed(4) }));
   return [
     'Identify the current screen first. On a title or menu, use the visible option or shortcut that advances the requested goal. To enter gameplay, activate its start/play option before trying gameplay moves. For a menu-specific goal, choose that option instead.',
+    input.visibleText?.length ? 'Text visible or taught during this play (instructions and HUD can be read without clicking): ' + compact(input.visibleText, 2400) : '',
+    'In active play, react to the actual position and state of objects. A timer, score, heading, subtitle or loading message alone is never a click target.',
     'Use the player’s latest instructions to resolve ambiguous learned controls. Check the next screen for the expected transition.',
     points?.length ? 'Visible captions and normalized click points on this frame: ' + JSON.stringify(points) +
       '. Copy the coordinates of your chosen caption for a click. Other targets may be drawn in the game image.' : '',
@@ -124,20 +126,21 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
   const parts: ModelPart[] = [];
   if (request.purpose === 'play' && request.input.progression) {
     const { progression: p, instructions, image, history, correction } = request.input;
-    const recent = history.slice(-5).map(e => e.action.type === 'key' ? e.action.key : e.action.type);
+    const recent = history.slice(-4).map(e => ({ input: e.action, result: e.result, observation: e.observedChange?.slice(0, 110) }));
     return [{ text: [
       p.followUpTarget ? `Test this follow-up. The target is: ${p.followUpTarget}. Read the screenshot. Reply as JSON.`
         : 'Play the pictured game as far as possible. Read the current screenshot. Reply as JSON.',
       screenGuidance(request.input),
-      'Read the HUD. In seen, quote the visible score or a place name. advance = beyond the previous best landmark or score.',
+      'Read the HUD and the play area. When a visible instruction states the game objective, copy its short exact wording into objectiveQuote. In seen, describe the visible objective, landmark, resolved interaction or ending that verifies progress. Only set advance for a new meaningful milestone. Passive animation and a ticking timer alone do not establish progress.',
       p.followUpTarget ? 'Choose won when the follow-up target is visibly achieved, or lost on a visible loss screen.'
-        : 'Only report won/lost when the end screen is visible.',
+        : 'Continue past a level-complete or checkpoint screen using the visible next-level option. Only report won/lost when the game ends.',
       p.discovery ? 'Choose the single most useful next move for the discovery goal on this screenshot. Set then=observe to inspect the result.'
         : 'Choose move and then, the two consecutive inputs to execute. Use then=observe to inspect before more input.',
+      'Set expect to the visible effect you will check after your input. If the instructions ask for keys together, supply both keys: move is one key, withKey is the other, then=observe. For a single input set withKey=none when offered. Choose holdMs for the task: about 80 ms for a tap, 220 ms to steer, and up to 750 ms to sustain an action. Decide from this scene what the player needs to do next.',
       'Choose inputs supported by the visible game or player hints. Start or skip using the visible control. A click requires normalized x,y within 0..1. At game over choose wait.',
-      `Keys: ${p.controls.join(', ')}. move also accepts click or wait.`,
+      `Keys: ${p.controls.join(', ')}. move also accepts click, scroll or wait. For scroll set x, y and deltaY (up is negative). For a click include button only when a different mouse button is indicated.`,
       `Demonstrated controls: ${compact(request.input.knowledge?.controls ?? [])}. Controls supplied by player: ${instructions ?? ''}. Goal: ${p.objective}`,
-      `Repeat moves from the highest-scoring route and change moves that got you stuck. Previous attempts: ${p.memory || 'None'}. Best so far: ${p.best || 'None'}. Recent inputs: ${recent.join(', ')}.`,
+      `Revisit promising situations and choose a strategy for the current layout. Objects and obstacles may move or spawn elsewhere each play. Reacquire them visually before acting. Previous attempts: ${p.memory || 'None'}. Best so far: ${p.best || 'None'}. Recent decisions: ${compact(recent)}.`,
       correction,
     ].filter(Boolean).join('\n') }, imagePart(image)];
   }
@@ -179,11 +182,12 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
       + `Learned controls: ${compact(controls)}\nInstructions: ${instructions ?? ''}\n`
       + `Available inputs: ${compact(request.input.candidates)}` });
   } else if (request.purpose === 'plan') {
-    const { instructions, knowledge, count, existing } = request.input;
+    const { instructions, knowledge, count, existing, playthrough } = request.input;
     parts.push({ text: `${rules}\nInstructions: ${instructions ?? 'None supplied.'}\n`
       + `Learned: ${compact(knowledge)}\nAlready selected: ${compact(existing)}\n`
       + `Return a JSON array of length ${count} containing exactly ${count} materially distinct, feasible scenarios with observable outcomes (no more and no fewer than ${count}). `
-      + 'Describe different paths, not cosmetic variations.' });
+      + 'Describe different paths, not cosmetic variations.'
+      + (playthrough ? '\nAssign a human player a sustained objective. Select meaningful progression, explore a reachable branch, vary a decision near a mechanic or reproduce an observed failure. Bind to a visible precondition and a verifiable outcome. Vary approach, timing, recovery or order of interactions as appropriate for this game. Favor a fresh situation over another isolated control check. Re-identify objects in each layout.\nCompleted plays, open goals and current priority: ' + compact(playthrough, 4200) : '') });
   } else if (request.purpose === 'play') {
     const { instructions, knowledge, scenario, image, history } = request.input;
     if (request.input.beforeFixedMove && history.length) {
@@ -212,7 +216,7 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
       + priorPlayHints(request.input)
       + `Recent actions: ${compact(history.slice(-8))}\n`
       + 'The next part is the current visible game frame. Every action reply MUST have top-level "type":"act" with an "action" object and "expectedChange" string (never put wait/key/click/scroll at the top level, and never output a key named observedChange). '
-      + 'Use a key action with the learned key name and optional holdMs, or a click or scroll action at the '
+      + 'Use a key action with a taught or visible key name and optional holdMs (1–750); add withKey for a second simultaneous key with bounded holdMs, or a click or scroll action at the '
       + 'visible target. Use normalized x and y from 0 to 1. For scrolling include deltaX and deltaY in pixels. '
       + 'If the frame shows a loading bar, loading/splash screen, or blank startup frame without an error message, '
       + 'do NOT finish: return {"type":"act","action":{"type":"wait","durationMs":2000},"expectedChange":"The game finishes loading and shows a menu or gameplay."}. '
@@ -270,10 +274,10 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
       })),
     }));
     const instruction = request.purpose === 'follow-up'
-      ? 'Propose at most one feasible follow-up scenario with an observable outcome, or null.'
+      ? 'Prioritize reproducing a suspected failure in a fresh layout, or explore a meaningful untested mechanic. Propose at most one feasible follow-up scenario with an observable outcome, or null.'
       : 'Write a short report covering the batch and any follow-up. '
         + 'For each finding or lead, copy the exact id of each cited action marked eligible. '
-        + 'Record tester failures and persistent startup or loading failures as limitations. Empty findings and leads are valid.';
+        + 'Report a visible loading failure as an observed symptom with its evidence. Qualify causal attribution. Mark tester failures and incomplete exploration as limitations. Empty findings and leads are valid.';
     const outgoingCorrection: ReportCorrectionFeedback | undefined = validatedCorrection
       ? {
           ...validatedCorrection,
@@ -289,7 +293,7 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
         + `\nCorrection: ${JSON.stringify(outgoingCorrection)}`
       : '';
     parts.push(
-      { text: `${rules}\n${instruction}${correction}` },
+      { text: `${rules}\n${instruction} Verify outcomes against observed changes. An applied input, generic frame difference, HUD click or menu loop caused by the player is insufficient evidence for gameplay success or a usability issue.${correction}` },
       { text: JSON.stringify({ knowledge: input.knowledge, coverage: input.coverage, attempts }) },
     );
     for (const frame of frames) {
@@ -429,7 +433,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
         const { control, source } = selected;
         const action = { type: 'click', x: control.x, y: control.y } as const;
         const output = request.input.progression
-          ? { state: 'menu', seen: control.label, advance: false, move: 'click', then: 'observe', x: action.x, y: action.y }
+          ? { state: isCanvasMenuCaption(control.label) ? 'menu' : 'interaction', seen: control.label, advance: false, move: 'click', then: 'observe', x: action.x, y: action.y }
           : { type: 'act', action, expectedChange: 'Activate the visible “' + control.label + '” option and inspect the next screen.' };
         return { output, trace: { source, route: request.route, durationMs: this.now() - started,
           ...(source === 'cloud' ? { model: this.cloudModelName } : {}) } };
@@ -450,6 +454,12 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
       ? this.binding.createModel(this.ensureAI(), {
           mode: this.binding.modes.ONLY_ON_DEVICE,
           onDeviceParams: { promptOptions: { responseConstraint: moveDefinitionSchema(request.input.candidates) } },
+        })
+      : request.purpose === 'plan'
+        ? this.binding.createModel(this.ensureAI(), {
+          mode: this.binding.modes.PREFER_ON_DEVICE, inCloudParams: { model: this.cloudModelName },
+          onDeviceParams: { promptOptions: { responseConstraint: { ...modelOutputSchemas.plan.toJSONSchema(),
+            minItems: request.input.count, maxItems: request.input.count } } },
         })
       : request.purpose === 'demonstration' || request.purpose === 'review-controls'
         ? this.binding.createModel(this.ensureAI(), {
@@ -526,15 +536,27 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
 
   private async selectVisibleControl(request: Extract<InferenceRequest, { purpose: 'play' }>, privateFrames: boolean, signal?: AbortSignal) {
     const { visibleControls = [], instructions, scenario, image, history, knowledge } = request.input;
-    const entry = request.input.discovery && !instructions?.trim() ? findStartControl(visibleControls) : undefined;
-    const candidates = entry ? [entry] : visibleControls;
+    const goal = [scenario.description, scenario.observableOutcome, instructions].filter(Boolean).join(' ');
+    const actionable = visibleControls.filter(control => {
+      if (control.source === 'image' && !isCanvasMenuCaption(control.label)) return false;
+      // During normal play a persistent pause/quit button is available on every frame.
+      if (/^pause(?: game)?$/i.test(control.label) && !/\bpause\b/i.test(goal)) return false;
+      if (/^(?:quit|exit|main menu)$/i.test(control.label) && !/\b(?:quit|main menu|leave (?:the |this )?(?:game|run)|exit (?:the |this )?(?:run|game))\b/i.test(goal)) return false;
+      return true;
+    });
+    if (!actionable.length) return;
+    const entry = request.input.discovery && !instructions?.trim() ? findStartControl(actionable) : undefined;
+    const candidates = entry ? [entry] : actionable;
     const choices = candidates.map((control, i) => 'Click ' + (i + 1) + ' ' + control.label);
     const inspect = 'Inspect screen';
     const vocabulary = JSON.stringify([choices, privateFrames]);
     const prompt = [
-      'Look at the screenshot. Which visible menu option should the player click now? Choose one listed answer.',
+      'Look at this screenshot, its game instructions and current goal. Which visible control or gameplay target should the player click now? Choose one listed answer.',
       'Follow the player notes first when they specify which option to use. Otherwise use the scenario goal. To enter gameplay, choose the visible play or start option.',
-      'Choose Inspect screen if already playing, loading, finished, a keyboard input is needed, or none of the options fits. Captions can also be headings, instructions or HUD text.',
+      'Read the pictured controls for relevant visual cues. Choose Inspect screen if loading, finished, a keyboard input is needed, or none of the options fits. Captions can also be headings, instructions or HUD text.',
+      'Control appearance on this frame: ' + compact(candidates.map(({ label, color, x, y }) => ({
+        label, colorAtCenter: color, x: +x.toFixed(2), y: +y.toFixed(2) }))),
+      'Game text: ' + compact(request.input.visibleText ?? [], 1600),
       'Goal: ' + compact(scenario),
       priorPlayHints(request.input),
       'Learned controls: ' + compact(knowledge?.controls ?? [], 700),

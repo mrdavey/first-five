@@ -51,34 +51,49 @@ class AutoConcurrency {
   }
 }
 
+interface AdaptiveQueue {
+  count: number;
+  plan(count: number, signal: AbortSignal): Promise<Scenario[]>;
+}
+
 export async function playScoredQueue(
-  scenarios: Scenario[], concurrency: PlayConcurrency, signal: AbortSignal,
+  source: Scenario[] | AdaptiveQueue, concurrency: PlayConcurrency, signal: AbortSignal,
   play: (scenario: Scenario, signal: AbortSignal) => Promise<AttemptRecord>,
   hasComputeHeadroom: () => Promise<boolean>,
 ) {
   const auto = new AutoConcurrency();
-  if (concurrency === 'auto' && scenarios.length > 1 && !signal.aborted && await hasComputeHeadroom().catch(() => false)) {
+  const scenarios = Array.isArray(source) ? source : [];
+  const total = Array.isArray(source) ? source.length : source.count;
+  if (Array.isArray(source) && concurrency === 'auto' && total > 1 && !signal.aborted && await hasComputeHeadroom().catch(() => false)) {
     auto.limit = 2;
   }
   const stop = new AbortController();
   const workerSignal = AbortSignal.any([signal, stop.signal]);
-  const active = new Map<number, Promise<Sample & { index: number }>>();
+  const active = new Map<number, Promise<(Sample & { index: number }) | { error: unknown }>>();
   let next = 0;
   try {
-    while (next < scenarios.length || active.size) {
-      const limit = concurrency === 'auto' ? auto.limit : concurrency;
-      while (!workerSignal.aborted && next < scenarios.length && active.size < limit) {
+    while (next < total || active.size) {
+      // Complete one baseline play before assigning its first alternatives.
+      const limit = next === 0 && !Array.isArray(source) ? 1 : concurrency === 'auto' ? auto.limit : concurrency;
+      while (!workerSignal.aborted && next < total && active.size < limit) {
+        if (!Array.isArray(source) && next === scenarios.length) {
+          const count = Math.min(10, limit - active.size, total - next);
+          const batch = await source.plan(count, workerSignal);
+          if (batch.length !== count) throw new Error('The planner returned an incomplete group of objectives.');
+          scenarios.push(...batch);
+        }
         const index = next++;
         const start = performance.now();
         const generation = auto.generation;
         active.set(index, play(scenarios[index]!, workerSignal).then(attempt => ({
           index, attempt, generation, elapsedMs: performance.now() - start,
-        })));
+        }), (error: unknown) => ({ error })));
       }
       if (!active.size) break;
       const finished = await Promise.race(active.values());
+      if ('error' in finished) throw finished.error;
       active.delete(finished.index);
-      if (concurrency === 'auto' && next < scenarios.length && !workerSignal.aborted &&
+      if (concurrency === 'auto' && next < total && !workerSignal.aborted &&
           finished.generation === auto.generation) {
         auto.observe(finished, await hasComputeHeadroom().catch(() => false));
       }

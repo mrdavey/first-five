@@ -2,7 +2,7 @@ import {
   DISCOVERY_ATTEMPT_COUNT,
   getReportCoverage,
   getReportNextStep,
-  resolveReplayEvidence,
+  buildReplayIndex,
 } from '../contracts/index.ts';
 import type {
   ActionEvent,
@@ -511,7 +511,7 @@ export function deriveInferenceSummary(
         latestPersisted = attempt.lastInference;
       }
     }
-    if (run.followUp.status === 'requested' || run.followUp.status === 'completed') {
+    if ((run.followUp.status === 'requested' || run.followUp.status === 'completed') && run.followUp.request.inference) {
       counts[run.followUp.request.inference.source]++;
       latestPersisted = run.followUp.request.inference;
     }
@@ -586,6 +586,7 @@ export function deriveLatestStoredFrame(run: RunRecord | null): LatestStoredFram
 export function deriveSelectableFindings(run: RunRecord | null): SelectableFindingView[] {
   if (!run?.report) return [];
   const items: SelectableFindingView[] = [];
+  const replays = buildReplayIndex(run, new Set([...run.report.findings, ...run.report.leads].flatMap(item => item.eventIds)));
 
   run.report.findings.forEach((finding, idx) => {
     items.push({
@@ -596,7 +597,7 @@ export function deriveSelectableFindings(run: RunRecord | null): SelectableFindi
       citations: finding.eventIds.map((eventId, citationIdx) => ({
         index: citationIdx + 1,
         eventId,
-        replay: resolveReplayEvidence(run, eventId),
+        replay: replays.get(eventId) ?? null,
       })),
     });
   });
@@ -610,7 +611,7 @@ export function deriveSelectableFindings(run: RunRecord | null): SelectableFindi
       citations: lead.eventIds.map((eventId, citationIdx) => ({
         index: citationIdx + 1,
         eventId,
-        replay: resolveReplayEvidence(run, eventId),
+        replay: replays.get(eventId) ?? null,
       })),
     });
   });
@@ -620,6 +621,7 @@ export function deriveSelectableFindings(run: RunRecord | null): SelectableFindi
 
 export function deriveAttemptRows(run: RunRecord | null): AttemptRowView[] {
   if (!run) return [];
+  const replays = buildReplayIndex(run);
   const scenarioById = new Map<string, Scenario>(run.scenarios.map((s) => [s.id, s]));
   const counters: Record<AttemptKind, number> = {
     discovery: 0,
@@ -638,7 +640,7 @@ export function deriveAttemptRows(run: RunRecord | null): AttemptRowView[] {
 
     const replayEvents: ReplayEvidence[] = [];
     for (const event of attempt.events) {
-      const resolved = resolveReplayEvidence(run, event.id);
+      const resolved = replays.get(event.id);
       if (resolved) replayEvents.push(resolved);
     }
 

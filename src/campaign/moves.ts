@@ -14,12 +14,12 @@ export function moveCandidates(
   function add(action: GameAction, hint?: string) {
     const identity = JSON.stringify(action);
     if (candidates.has(identity)) return;
-    const id = action.type === 'key' ? action.key + (action.holdMs ? ' hold ' + action.holdMs : '') :
+    const id = action.type === 'key' ? action.key + (action.withKey ? '+' + action.withKey : '') + (action.holdMs ? ' hold ' + action.holdMs : '') :
       action.type + ' ' + (candidates.size + 1);
     candidates.set(identity, { id, action, hint });
   }
   for (const { action, expectedChange } of observed) {
-    if (action.type === 'key' && keys && !keys.includes(action.key)) continue;
+    if (action.type === 'key' && keys && (!keys.includes(action.key) || (action.withKey && !keys.includes(action.withKey)))) continue;
     add(action, expectedChange);
   }
   if (keys !== undefined) {

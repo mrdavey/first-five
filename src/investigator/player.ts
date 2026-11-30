@@ -147,7 +147,7 @@ export function createBrowserFollowUpPlayer(config: BrowserFollowUpPlayerOptions
                   observableOutcome: scenario.observableOutcome,
                 },
                 image: currentCapture.image,
-                visibleControls: currentCapture.visibleControls, controlsChanged: currentCapture.controlsChanged,
+                visibleControls: currentCapture.visibleControls, visibleText: currentCapture.visibleText, controlsChanged: currentCapture.controlsChanged,
                 ...(beforeFixedMove ? { beforeFixedMove } : {}),
                 history: events.map((event) => ({
                   id: event.id,
@@ -294,7 +294,7 @@ export function createBrowserFollowUpPlayer(config: BrowserFollowUpPlayerOptions
               beforeObservationId,
               afterObservationId: nextCapture.observation.id,
               expectedChange,
-              ...(execution.result === 'failed'
+              ...(execution.result === 'stale' ? { observedChange: execution.detail ?? 'The scene changed before this input could be applied.' } : execution.result === 'failed'
                 ? {
                     observedChange: execution.detail
                       ? `Action failed: ${execution.detail}`
@@ -315,7 +315,7 @@ export function createBrowserFollowUpPlayer(config: BrowserFollowUpPlayerOptions
               isStartupWait,
               events,
             });
-            beforeFixedMove = trace.playMode === 'fixed-move' ? beforeCapture.image : undefined;
+            beforeFixedMove = execution.result === 'applied' && trace.playMode === 'fixed-move' ? beforeCapture.image : undefined;
             currentCapture = nextCapture;
             if (afterWait.stopBlockedOutcome) {
               stopReason = 'blocked';

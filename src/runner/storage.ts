@@ -10,10 +10,27 @@ const mediaPrefix = '/__first_five_evidence/';
 const formats = [
   { ext: 'png', mime: 'image/png' },
   { ext: 'webm', mime: 'video/webm' },
+  { ext: 'jpg', mime: 'image/jpeg' },
+  { ext: 'jpeg', mime: 'image/jpeg' },
+  { ext: 'mp4', mime: 'video/mp4' },
 ] as const;
 
 function isMissing(error: unknown) {
   return error instanceof Error && 'code' in error && error.code === 'ENOENT';
+}
+
+export async function findSavedMedia(root: string, runId: string, evidenceId: string) {
+  if (!isRecordId('run', runId) || !isRecordId('evidence', evidenceId)) return null;
+  for (const { ext, mime } of formats) {
+    const path = join(root, runId, 'media', evidenceId + '.' + ext);
+    try {
+      const info = await stat(path);
+      if (info.isFile()) return { path, size: info.size, mime };
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+    }
+  }
+  return null;
 }
 
 export class LocalRunStore implements RunStore, EvidenceReader {
@@ -121,17 +138,7 @@ export class LocalRunStore implements RunStore, EvidenceReader {
   }
 
   async findMedia(runId: string, evidenceId: string) {
-    if (!isRecordId('run', runId) || !isRecordId('evidence', evidenceId)) return null;
-    for (const { ext, mime } of formats) {
-      const path = join(this.root, runId, 'media', evidenceId + '.' + ext);
-      try {
-        const info = await stat(path);
-        if (info.isFile()) return { path, size: info.size, mime };
-      } catch (error) {
-        if (!isMissing(error)) throw error;
-      }
-    }
-    return null;
+    return findSavedMedia(this.root, runId, evidenceId);
   }
 
   close() {

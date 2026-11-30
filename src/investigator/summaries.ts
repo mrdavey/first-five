@@ -1,5 +1,5 @@
 import {
-  getReportCoverage, isRecordId, resolveReplayEvidence, selectCloudEvidenceAttempts,
+  buildReplayIndex, getReportCoverage, isRecordId, selectCloudEvidenceAttempts,
 } from '../contracts/index.ts';
 import type {
   ActionEvent, AttemptId, AttemptKind, AttemptRecord, AttemptSummary, EvidenceId, EvidenceReader,
@@ -47,34 +47,6 @@ function isEligibleAttemptForKind(
   return true;
 }
 
-function hasOwnedReplayEvidence(
-  attempt: AttemptRecord,
-  event: ActionEvent,
-  replay: ReplayEvidence | null,
-): replay is ReplayEvidence {
-  if (!replay) return false;
-  if (
-    replay.attemptId !== attempt.id ||
-    replay.event.id !== event.id ||
-    replay.before.attemptId !== attempt.id ||
-    replay.after.attemptId !== attempt.id ||
-    replay.video.attemptId !== attempt.id ||
-    replay.before.kind !== 'frame' ||
-    replay.after.kind !== 'frame' ||
-    replay.video.kind !== 'video' ||
-    replay.before.id === replay.after.id
-  ) {
-    return false;
-  }
-  if (!event.afterObservationId) return false;
-  const beforeObs = attempt.observations.find((obs) => obs.id === event.beforeObservationId);
-  const afterObs = attempt.observations.find((obs) => obs.id === event.afterObservationId);
-  if (!beforeObs || !afterObs || beforeObs.id === afterObs.id || beforeObs.frameId === afterObs.frameId) {
-    return false;
-  }
-  return replay.before.id === beforeObs.frameId && replay.after.id === afterObs.frameId;
-}
-
 /**
  * Collects the unambiguous ordered set of saved actions eligible for cloud report citations:
  * completed scored and owned follow-up attempts only, applied actions with valid seek offsets,
@@ -85,6 +57,7 @@ export function collectEligibleReportEvents(run: RunRecord): Map<EventId, Eligib
   const scenariosById = new Map(run.scenarios.map((scenario) => [scenario.id, scenario]));
   const seenAttemptIds = new Set<AttemptId>();
   const eligible = new Map<EventId, EligibleReportEvent>();
+  const replays = buildReplayIndex(run);
 
   for (const attempt of run.attempts) {
     if (seenAttemptIds.has(attempt.id)) continue;
@@ -102,8 +75,8 @@ export function collectEligibleReportEvents(run: RunRecord): Map<EventId, Eligib
       ) {
         continue;
       }
-      const replay = resolveReplayEvidence(run, event.id);
-      if (!hasOwnedReplayEvidence(attempt, event, replay)) continue;
+      const replay = replays.get(event.id);
+      if (!replay || replay.attemptId !== attempt.id) continue;
 
       eligible.set(event.id, {
         eventId: event.id,
@@ -166,7 +139,11 @@ export function summarizeAttempts(
       description: compactSummaryText(scenario.description, maxTextLength),
       observableOutcome: compactSummaryText(scenario.observableOutcome, maxTextLength),
       stopReason: attempt.outcome.stopReason,
-      observedOutcome: compactSummaryText(attempt.outcome.observedOutcome, maxTextLength),
+      observedOutcome: compactSummaryText([
+        ...new Set(attempt.observations.flatMap(o => o.visibleFailure ? [`Screen displayed “${o.visibleFailure}”.`] : [])),
+        attempt.outcome.observedOutcome,
+        ...(attempt.checkpoint ? [`Checkpoint: ${attempt.checkpoint.scene}`] : []),
+      ].join(' '), maxTextLength),
       events: events.map((event) => summarizeEvent(event, maxTextLength)),
     });
   }
@@ -250,6 +227,7 @@ function rankReplayableCandidates(
   const scenariosById = new Map(run.scenarios.map((scenario) => [scenario.id, scenario]));
   const seenAttemptIds = new Set<AttemptId>();
   const perAttemptCandidates: CandidatePair[][] = [];
+  const replays = eligibleEvents ? undefined : buildReplayIndex(run);
 
   for (const attempt of run.attempts) {
     if (seenAttemptIds.has(attempt.id)) continue;
@@ -259,6 +237,7 @@ function rankReplayableCandidates(
     if (!isEligibleAttemptForKind(run, attempt, scenario, allowedKinds)) continue;
 
     const attemptItems: CandidatePair[] = [];
+    const errorFrames = new Set(attempt.observations.filter(o => o.visibleFailure).map(o => o.frameId));
     for (const event of attempt.events) {
       let replay: ReplayEvidence | null = null;
       if (eligibleEvents) {
@@ -266,13 +245,14 @@ function rankReplayableCandidates(
         if (!verified || verified.attemptId !== attempt.id) continue;
         replay = verified.replay;
       } else {
-        const resolved = resolveReplayEvidence(run, event.id);
-        if (!hasOwnedReplayEvidence(attempt, event, resolved)) continue;
+        const resolved = replays!.get(event.id);
+        if (!resolved || resolved.attemptId !== attempt.id) continue;
         replay = resolved;
       }
 
       const unexpected = hasUnexpectedSignal(event, attempt);
       let priority = 10;
+      if (errorFrames.has(replay.before.id) || errorFrames.has(replay.after.id)) priority += 80;
       if (scenario.kind === 'follow-up') priority += 40;
       if (unexpected) priority += 20;
       attemptItems.push({ replay, attempt, kind: scenario.kind, priority });
@@ -441,10 +421,11 @@ export async function buildSynthesisInput(options: {
     if (entry) eligibleEvents.set(id, entry);
   }
 
+  const limitations = [...run.knowledge.limitations];
+  if (run.endedEarly) limitations.push(`The player ended this run early. The planned budget was ${run.limits.scoredAttempts} scored attempts. Report only recorded gameplay.`);
   return {
     input: {
-      knowledge: run.endedEarly ? { ...run.knowledge, limitations: [...run.knowledge.limitations,
-        `The player ended this run early. The planned budget was ${run.limits.scoredAttempts} scored attempts. Report only recorded gameplay.`] } : run.knowledge,
+      knowledge: { ...run.knowledge, limitations },
       coverage,
       attempts,
       frames,

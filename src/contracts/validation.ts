@@ -17,8 +17,9 @@ const gameKey = z.string().regex(/^(?:[a-zA-Z0-9.,;'/\x60=\[\]\\-]|Arrow(?:Up|Do
 
 export const gameActionSchema: z.ZodType<GameAction> = z.discriminatedUnion('type', [
   z.strictObject({
-    type: z.literal('key'), key: gameKey, holdMs: z.number().int().min(1).max(INPUT_LIMITS.holdMs).optional(),
-  }),
+    type: z.literal('key'), key: gameKey, withKey: gameKey.optional(), holdMs: z.number().int().min(1).max(INPUT_LIMITS.holdMs).optional(),
+  }).refine(a => !a.withKey || (a.withKey.toLowerCase() !== a.key.toLowerCase() && !!a.holdMs),
+    'Simultaneous keys require two distinct keys and a bounded hold.'),
   z.strictObject({
     type: z.literal('click'), x: unit, y: unit, button: z.enum(['left', 'middle', 'right']).optional(),
   }),
@@ -52,7 +53,7 @@ const runInputSchema: z.ZodType<RunInput> = z.strictObject({
 });
 
 export function normalizeRunInput(value: unknown): Pick<RunRecord, 'input' | 'limits'> {
-  const { gameUrl, sound, mode, instructions, allowCloudFrames, limits } = runInputSchema.parse(value);
+  const { gameUrl, sound, mode = 'progression', instructions, allowCloudFrames, limits } = runInputSchema.parse(value);
   const resolved: RunLimits = {
     concurrency: limits?.concurrency ?? DEFAULT_RUN_LIMITS.concurrency,
     scoredAttempts: limits?.scoredAttempts ?? DEFAULT_RUN_LIMITS.scoredAttempts,
@@ -60,7 +61,7 @@ export function normalizeRunInput(value: unknown): Pick<RunRecord, 'input' | 'li
     maxAttemptMs: limits?.maxAttemptMs ?? (mode === 'progression' ? 300_000 : DEFAULT_RUN_LIMITS.maxAttemptMs),
   };
   return {
-    input: { gameUrl, ...(sound !== undefined ? { sound } : {}), ...(mode ? { mode } : {}), allowCloudFrames: allowCloudFrames ?? false, ...(instructions ? { instructions } : {}) },
+    input: { gameUrl, ...(sound !== undefined ? { sound } : {}), mode, allowCloudFrames: allowCloudFrames ?? false, ...(instructions ? { instructions } : {}) },
     limits: resolved,
   };
 }
@@ -163,33 +164,55 @@ export interface ReplayEvidence {
   after: Extract<EvidenceFile, { kind: 'frame' }>;
 }
 
+/** Resolve event IDs in one pass. A duplicate anywhere, even on a failed or
+ * ineligible attempt, makes the ID ambiguous. Per-attempt maps are discarded as
+ * soon as that attempt is indexed; sparse lookups keep only the requested IDs. */
+export function buildReplayIndex(run: RunRecord, wanted?: ReadonlySet<EventId>): ReadonlyMap<EventId, ReplayEvidence | null> {
+  const index = new Map<EventId, ReplayEvidence | null>();
+  if (wanted?.size === 0) return index;
+  for (const attempt of run.attempts) {
+    if (wanted && !attempt.events.some(event => wanted.has(event.id))) continue;
+    const frames = new Map<AttemptRecord['observations'][number]['id'], EvidenceFile['id']>();
+    for (const obs of attempt.observations) if (!frames.has(obs.id)) frames.set(obs.id, obs.frameId);
+    const owned = new Map<EvidenceFile['id'], EvidenceFile>();
+    let video: ReplayEvidence['video'] | undefined;
+    for (const file of attempt.evidence) {
+      if (file.attemptId !== attempt.id) continue;
+      if (!owned.has(file.id)) owned.set(file.id, file);
+      if (!video && file.kind === 'video') video = file;
+    }
+    for (const event of attempt.events) {
+      if (wanted && !wanted.has(event.id)) continue;
+      let replay: ReplayEvidence | null = null;
+      if (!index.has(event.id) && event.result === 'applied' && video && event.afterObservationId &&
+          Number.isFinite(event.videoOffsetMs) && event.videoOffsetMs >= 0) {
+        const beforeId = frames.get(event.beforeObservationId);
+        const afterId = frames.get(event.afterObservationId);
+        const before = beforeId && owned.get(beforeId);
+        const after = afterId && owned.get(afterId);
+        if (before?.kind === 'frame' && after?.kind === 'frame' && before.id !== after.id) {
+          replay = { attemptId: attempt.id, event, before, after, video };
+        }
+      }
+      index.set(event.id, replay);
+    }
+  }
+  return index;
+}
+
 export function resolveReplayEvidence(run: RunRecord, id: EventId): ReplayEvidence | null {
-  const matches = run.attempts.flatMap((attempt) =>
-    attempt.events.filter((event) => event.id === id).map((event) => ({ attempt, event })));
-  if (matches.length !== 1) return null;
-  const match = matches[0];
-  if (!match) return null;
-  const { attempt, event } = match;
-  if (!Number.isFinite(event.videoOffsetMs) || event.videoOffsetMs < 0 || event.result !== 'applied') return null;
-
-  const evidence = attempt.evidence.filter((file) => file.attemptId === attempt.id);
-  const beforeId = attempt.observations.find((observation) => observation.id === event.beforeObservationId)?.frameId;
-  const afterId = attempt.observations.find((observation) => observation.id === event.afterObservationId)?.frameId;
-  const before = evidence.find((file) => file.id === beforeId);
-  const after = evidence.find((file) => file.id === afterId);
-  const video = evidence.find((file) => file.kind === 'video');
-
-  if (before?.kind !== 'frame' || after?.kind !== 'frame' || !video || before.id === after.id) return null;
-  return { attemptId: attempt.id, event, before, after, video };
+  return buildReplayIndex(run, new Set([id])).get(id) ?? null;
 }
 
 export function validateReportDraft(run: RunRecord, value: unknown): ReportDraft {
   const draft = parseModelOutput('report', value);
-  for (const finding of [...draft.findings, ...draft.leads]) {
+  const items = [...draft.findings, ...draft.leads];
+  const replays = buildReplayIndex(run, new Set(items.flatMap(item => item.eventIds)));
+  for (const finding of items) {
     const uniqueIds = new Set(finding.eventIds);
     if (uniqueIds.size !== finding.eventIds.length) throw new Error('Duplicate report event ID.');
     for (const id of uniqueIds) {
-      if (!resolveReplayEvidence(run, id)) throw new Error(`Report event has no replay evidence: ${id}`);
+      if (!replays.get(id)) throw new Error(`Report event has no replay evidence: ${id}`);
     }
   }
   return draft;

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { AttemptKind, EvidenceReader, EventId, RunRecord } from '../contracts/index.ts';
 import { deriveAttemptRows, deriveSelectableFindings, formatStopReason, formatVideoOffset } from './view-model.ts';
 import type { AttemptRowView } from './view-model.ts';
+import { describePlayCoverage } from '../investigator/play-coverage.ts';
 import { EvidenceReplay } from './EvidenceReplay.tsx';
 
 interface EvidenceProps {
@@ -11,13 +12,32 @@ interface EvidenceProps {
 
 export function Findings({ run, reader }: EvidenceProps) {
   const entries = useMemo(() => deriveSelectableFindings(run), [run]);
+  const coverage = useMemo(() => run.report?.playCoverage ?? describePlayCoverage(run), [run]);
+  const limited = !coverage.observedOutcomes && !coverage.visibleEndings && !coverage.checkpoints.length;
   const [selection, setSelection] = useState<{ key: string; eventId?: EventId; seek: number } | null>(null);
   if (!run.report) return null;
   const count = run.report.findings.length;
   return (
     <section data-testid="consolidated-report-section" aria-label="Findings" className="ff-stack">
       <p className="ff-accent">{count} {count === 1 ? 'finding' : 'findings'}</p>
-      {count === 0 && <h2 data-testid="empty-findings">No reproducible defects found</h2>}
+      {count === 0 && <h2 data-testid="empty-findings">{limited ? 'Limited gameplay coverage' : 'No reproducible defects found'}</h2>}
+      <details>
+        <summary>Gameplay coverage <span>{coverage.checkpoints.length} milestones</span></summary>
+        <div className="ff-stack ff-details">
+          <p>{coverage.observedOutcomes} of {coverage.attempts} tests completed with frame evidence · {coverage.visibleEndings} sessions with a visible ending · {coverage.limitStops} budget stops</p>
+          {!!coverage.longestRoute.length && <p><strong>Longest recorded route</strong> · {coverage.longestRoute.join(' → ')}</p>}
+          {coverage.checkpoints.some(scene => !coverage.longestRoute.includes(scene)) && <details>
+            <summary>All reached milestones <span>{coverage.checkpoints.length}</span></summary>
+            <ul>{coverage.checkpoints.map(scene => <li key={scene}>{scene}</li>)}</ul>
+          </details>}
+          {!!coverage.inputs.length && <p><strong>Inputs used</strong> · {coverage.inputs.join(', ')}</p>}
+          {!!coverage.untriedKeys.length && <p><strong>Untested visible bindings</strong> · {coverage.untriedKeys.join(', ')}</p>}
+          {!!coverage.unverifiedObjectives.length && <details>
+            <summary>Unverified goals <span>{coverage.unverifiedObjectives.length}</span></summary>
+            <ul>{coverage.unverifiedObjectives.map(g => <li key={g}>{g}</li>)}</ul>
+          </details>}
+        </div>
+      </details>
       {entries.map(entry => {
         const open = selection?.key === entry.key;
         const first = entry.citations.find(c => c.replay);

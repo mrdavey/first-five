@@ -1,4 +1,4 @@
-import { formatGameAction } from '../game-controls.ts';
+import { formatGameAction, visibleGameKeys } from '../game-controls.ts';
 import { playerInstructions } from '../contracts/index.ts';
 import {
   createId, mergeKnowledge, DISCOVERY_ATTEMPT_COUNT, getReportNextStep, normalizeRunInput, parseModelOutput,
@@ -10,7 +10,7 @@ import type {
 } from '../contracts/index.ts';
 import { includeInstructedKeys, moveCandidates, resolveMoveDefinitions } from './moves.ts';
 import { reviewControls } from './review-controls.ts';
-import { actionLabel } from './progression.ts';
+import { fallbackObjective, planContext, repeatsObjective } from './playthrough.ts';
 import { playScoredQueue } from './queue.ts';
 import { playAttempt, summarizeAttempt } from './attempt.ts';
 import { checkInferenceTrace, errorMessage, isModelDecodeError, untilAborted } from './model.ts';
@@ -123,7 +123,9 @@ export function createCampaign({
       const observations = result.events.flatMap(event => event.result === 'applied' && event.afterObservationId &&
         event.observedChange && !event.observedChange.startsWith('The captured image ') && event.action.type !== 'wait'
         ? [{ input: formatGameAction(event.action), effect: event.observedChange }] : []).slice(-8);
-      const delta: DiscoveryKnowledge = { controls: [], objectives: [], triedPaths: [], limitations: [] };
+      const taught = result.taughtControls ?? [];
+      const delta: DiscoveryKnowledge = { controls: [...taught], keys: visibleGameKeys(taught),
+        objectives: result.observedObjectives?.map(goal => goal.text) ?? [], triedPaths: [], limitations: [] };
       if (result.checkpoint) delta.triedPaths.push(result.checkpoint.scene);
       else if (stopReason === 'completed' || stopReason === 'loss') delta.triedPaths.push(observedOutcome);
       if (stopReason === 'blocked' || stopReason === 'no-progress') delta.limitations.push(observedOutcome);
@@ -131,8 +133,8 @@ export function createCampaign({
         try {
           const reviewed = await untilAborted(options.signal, () => reviewControls(inference, journal.run.input,
             observations, [], journal.run.knowledge, options.signal));
-          delta.controls = reviewed.controls;
-          delta.objectives = reviewed.objectives;
+          delta.controls.push(...reviewed.controls);
+          if (journal.run.input.mode !== 'progression') delta.objectives.push(...reviewed.objectives);
           delta.limitations.push(...reviewed.limitations);
         } catch {
           // The recorded outcome remains usable when the optional interpretation fails.
@@ -170,13 +172,6 @@ export function createCampaign({
   async function plan(run: RunRecord, options: RunOptions): Promise<Scenario[]> {
     const { input, knowledge, limits } = run;
     if (!knowledge) throw new Error('Discovery knowledge must be saved before planning.');
-    if (input.mode === 'progression') {
-      return Array.from({ length: limits.scoredAttempts }, (_, index) => ({
-        id: createId('scenario'), kind: 'scored',
-        description: `Progression attempt ${index + 1}. Use earlier routes and try to reach a new milestone.`,
-        observableOutcome: 'Reach a visible win or loss, or record the furthest verified checkpoint.',
-      }));
-    }
     const drafts: ScenarioDraft[] = [];
     while (drafts.length < limits.scoredAttempts) {
       const count = Math.min(PLAN_GROUP_SIZE, limits.scoredAttempts - drafts.length);
@@ -208,6 +203,48 @@ export function createCampaign({
       }
     }
     return drafts.map((draft) => ({ ...draft, id: createId('scenario'), kind: 'scored' }));
+  }
+
+  async function assignPlaythrough(journal: Journal, count: number, options: RunOptions): Promise<Scenario[]> {
+    const { run } = journal;
+    const { context, slots } = planContext(run, count);
+    const assigned = run.scenarios.filter(s => s.kind === 'scored');
+    const existing = assigned.slice(-PLAN_CONTEXT_SIZE).map(s => ({
+      description: s.description.slice(0, PLAN_CONTEXT_TEXT_LENGTH),
+      observableOutcome: s.observableOutcome.slice(0, PLAN_CONTEXT_TEXT_LENGTH),
+    }));
+    let drafts = slots.map((slot, index) => fallbackObjective(slot, run, context, index));
+    for (let retry = 0; retry < MAX_PLAN_REPLIES; retry++) {
+      try {
+        const output = await generate({
+          purpose: 'plan', route: 'device-preferred', allowCloudFrames: run.input.allowCloudFrames,
+          input: { instructions: playerInstructions(run.input.instructions, run.knowledge),
+            knowledge: run.knowledge!, count, existing, playthrough: retry ? {
+              ...context, focus: context.focus + '\nThe earlier draft was invalid or duplicated an assigned objective. Return exactly the requested distinct goals and observable outcomes.',
+            } : context },
+        }, options);
+        const proposed = validateScenarioBatch(output, count);
+        // Independent reproduction can deliberately repeat an earlier goal.
+        if (proposed.some((s, i) => !slots[i]!.revisitOf &&
+          repeatsObjective(s, [...assigned, ...proposed.slice(0, i)]))) continue;
+        drafts = proposed;
+        break;
+      } catch {
+        options.signal.throwIfAborted();
+        // Keep playing under the existing budget if the planner cannot supply a valid goal.
+      }
+    }
+    const batch = drafts.map((draft, index) => ({
+      ...draft,
+      ...(slots[index]!.revisitOf ? {
+        description: slots[index]!.focus + ' ' + draft.description.slice(0, 400),
+        observableOutcome: 'Observe and record whether the earlier failure recurs or the game recovers.',
+      } : {}),
+      id: createId('scenario'), kind: 'scored' as const, intent: slots[index]!.intent,
+      ...(slots[index]!.revisitOf ? { revisitOf: slots[index]!.revisitOf } : {}),
+    }));
+    await journal.save(run => ({ phase: 'scored', scenarios: [...run.scenarios, ...batch] }));
+    return batch;
   }
 
   return {
@@ -256,8 +293,10 @@ export function createCampaign({
             if (journal.run.input.mode === 'progression') {
               // The play decisions already describe their visible checkpoints. Avoid another model turn.
               const knowledge = {
-                controls: [...new Set(discoveryResults.flatMap(a => a.events.filter(e => e.result === 'applied').map(e => actionLabel(e.action))))],
-                objectives: ['Reach the furthest visible milestone.'],
+                controls: [...new Set(discoveryResults.flatMap(a => a.taughtControls ?? []))],
+                keys: [...new Set(discoveryResults.flatMap(a => [...visibleGameKeys(a.taughtControls ?? []),
+                  ...a.events.flatMap(e => e.result === 'applied' && e.action.type === 'key' ? [e.action.key] : [])]))],
+                objectives: [...new Set(discoveryResults.flatMap(a => a.observedObjectives?.map(goal => goal.text) ?? []))],
                 triedPaths: discoveryResults.flatMap(a => a.checkpoint ? [a.checkpoint.scene] : []),
                 limitations: discoveryResults.filter(a => a.outcome?.stopReason === 'model-error').map(a => a.outcome!.observedOutcome),
               };
@@ -307,8 +346,13 @@ export function createCampaign({
           }
           const moves = journal.run.input.mode !== 'progression' && device.state === 'ready' ? await learnMoves(journal.run, discoveryResults, options) : [];
           await journal.save({ phase: 'planning', ...(moves.length ? { moves } : {}) });
-          const scenarios = await plan(journal.run, options);
-          await journal.save({ phase: 'scored', scenarios: [...journal.run.scenarios, ...scenarios] });
+          const scenarios = journal.run.input.mode === 'progression'
+            ? { count: journal.run.limits.scoredAttempts, plan: (count: number, signal: AbortSignal) =>
+              assignPlaythrough(journal, count, { ...options, signal }) }
+            : await plan(journal.run, options);
+          if (Array.isArray(scenarios)) {
+            await journal.save({ phase: 'scored', scenarios: [...journal.run.scenarios, ...scenarios] });
+          }
           const requestedWidth = journal.run.limits.concurrency ?? 'auto';
           await playScoredQueue(scenarios, requestedWidth, options.signal,
             (scenario, signal) => playScenario(journal, scenario, journal.run.limits, { ...options, signal }),

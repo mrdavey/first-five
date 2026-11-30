@@ -1,11 +1,12 @@
 import {
-  assertCloudFramePolicy, createId, getReportCoverage, getReportNextStep, isRecordId,
-  parseModelOutput, resolveReplayEvidence, validateReportDraft,
+  assertCloudFramePolicy, createId, MAX_CLOUD_FRAMES, getReportCoverage, getReportNextStep, isRecordId,
+  parseModelOutput, buildReplayIndex, validateReportDraft,
 } from '../contracts/index.ts';
 import type {
   AttemptRecord, EvidenceId, EventId, FollowUpRequest, InferenceRequest, InferenceTrace,
   ModelImage, ReportDraft, RunFailure, RunId, RunOptions, RunRecord, RunReport,
 } from '../contracts/index.ts';
+import { auditReport, describePlayCoverage, recoveryTarget } from './play-coverage.ts';
 import { createBrowserFollowUpPlayer } from './player.ts';
 import {
   ensureReportStartupLimitation, hasInteractiveAction, isPersistentStartupFailureAttempt,
@@ -78,14 +79,16 @@ export function validateGroundedReportDraft(
   eligibleEvents: ReadonlyMap<EventId, EligibleReportEvent> = collectEligibleReportEvents(run),
 ): ReportDraft {
   const draft = validateReportDraft(run, value);
+  const items = [...draft.findings, ...draft.leads];
+  const replays = buildReplayIndex(run, new Set(items.flatMap(item => item.eventIds)));
 
-  for (const item of [...draft.findings, ...draft.leads]) {
+  for (const item of items) {
     for (const id of item.eventIds) {
       const eligible = eligibleEvents.get(id);
       if (!eligible) {
         throw new Error(`Report event is not in the eligible synthesis actions: ${id}`);
       }
-      const replay = resolveReplayEvidence(run, id);
+      const replay = replays.get(id);
       if (
         !replay ||
         replay.attemptId !== eligible.attemptId ||
@@ -355,37 +358,43 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
             current = await saveCheckpoint(current, { phase: 'investigating' }, options, true);
           }
 
-          const input = await buildInvestigationInput({
-            run: current,
-            includeFollowUp: false,
-            ...(loadFrame ? { loadFrame } : {}),
-            cachedFrames,
-            ...(maxSelectedEventPairs !== undefined ? { maxEventPairs: maxSelectedEventPairs } : {}),
-            ...(maxSummaryTextLength !== undefined ? { maxSummaryTextLength } : {}),
-            signal: options.signal,
-          });
+          const target = recoveryTarget(current);
+          let draft = target ?? null;
+          let selection: Pick<FollowUpRequest, 'inference' | 'selectedBy'> = { selectedBy: 'visible-failure' };
+          if (!target) {
+            const input = await buildInvestigationInput({
+              run: current,
+              includeFollowUp: false,
+              ...(loadFrame ? { loadFrame } : {}),
+              cachedFrames,
+              ...(maxSelectedEventPairs !== undefined ? { maxEventPairs: maxSelectedEventPairs } : {}),
+              ...(maxSummaryTextLength !== undefined ? { maxSummaryTextLength } : {}),
+              signal: options.signal,
+            });
 
-          if (options.signal.aborted) {
-            return saveStopped(current, options);
+            if (options.signal.aborted) {
+              return saveStopped(current, options);
+            }
+
+            const request: InferenceRequest = {
+              purpose: 'follow-up',
+              route: 'cloud-only',
+              allowCloudFrames: current.input.allowCloudFrames,
+              input,
+            };
+            assertCloudFramePolicy(request);
+
+            const reply = await inference.generate(request, options.signal);
+            if (options.signal.aborted) {
+              return saveStopped(current, options);
+            }
+
+            const cloudTrace = validateCloudTrace(reply.trace);
+            options.onProgress?.({ inference: cloudTrace });
+
+            draft = parseModelOutput('follow-up', reply.output);
+            selection = { inference: cloudTrace };
           }
-
-          const request: InferenceRequest = {
-            purpose: 'follow-up',
-            route: 'cloud-only',
-            allowCloudFrames: current.input.allowCloudFrames,
-            input,
-          };
-          assertCloudFramePolicy(request);
-
-          const reply = await inference.generate(request, options.signal);
-          if (options.signal.aborted) {
-            return saveStopped(current, options);
-          }
-
-          const cloudTrace = validateCloudTrace(reply.trace);
-          options.onProgress?.({ inference: cloudTrace });
-
-          const draft = parseModelOutput('follow-up', reply.output);
           if (draft === null) {
             current = await saveCheckpoint(
               current,
@@ -409,7 +418,7 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
               },
               attemptId: createId('attempt'),
               rationale: draft.rationale,
-              inference: cloudTrace,
+              ...(selection.inference ? { inference: selection.inference } : { selectedBy: 'visible-failure' }),
             };
 
             current = await saveCheckpoint(
@@ -597,10 +606,12 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
             }
 
             const completedAt = now().toISOString();
-            const finalizedDraft = finalizeReportDraft(current, draft);
+            const reviewedFrames = new Set(baseInput.frames.slice(0, MAX_CLOUD_FRAMES).map(f => f.eventId));
+            const finalizedDraft = finalizeReportDraft(current, auditReport(current, draft, reviewedFrames));
             const report: RunReport = {
               ...finalizedDraft,
               coverage: getReportCoverage(current),
+              playCoverage: describePlayCoverage(current),
               inference: cloudTrace,
               completedAt,
             };

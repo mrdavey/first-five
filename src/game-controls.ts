@@ -5,12 +5,50 @@ export function findStartControl(controls: VisibleControl[]) {
   return controls.find(({ label }) => /^(?:start(?: game| run| playing)?|play(?: game| now)?|begin(?: game)?|skip (?:intro|tutorial))$/i.test(label));
 }
 
+/** Canvas OCR has no interaction semantics. Offer clear navigation verbs as shortcuts;
+ * the visual player can still choose any target it sees on the screen. */
+export function isCanvasMenuCaption(label: string): boolean {
+  return /^(?:start(?: game| run| playing)?|play(?: game| now| again)?|begin(?: game)?|continue|resume(?: game)?|skip(?: intro| tutorial)?|how to play|help|controls|settings|options|try again|retry|restart(?: game| level)?|next(?: level)?|main menu|keep playing|back|close|quit|exit)$/i.test(label.trim());
+}
+
+/** Extract bindings only from visible instructions, never HUD letters or ordinary prose. */
+export function visibleGameKeys(lines: readonly string[]): string[] {
+  const keys = new Set<string>();
+  const named = ['Enter', 'Space', 'Escape', 'Tab', 'Shift', 'Backspace', 'Delete', 'Home', 'End', 'PageUp', 'PageDown',
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+  const arrows: Record<string, string> = { '←': 'ArrowLeft', '→': 'ArrowRight', '↑': 'ArrowUp', '↓': 'ArrowDown' };
+  const add = (key: string) => {
+    const canonical = named.find(name => name.toLowerCase() === key.toLowerCase());
+    if (canonical || /^[a-z0-9]$/i.test(key)) keys.add(canonical ?? key.toLowerCase());
+  };
+  for (const text of lines) {
+    for (const match of text.matchAll(/\b(?:press|hold|tap|using|with|use|key)\s+["'\[]?([a-z0-9]+)\b/gi)) {
+      const next = text.slice(match.index + match[0].length);
+      if (match[1] === 'a' && /^\s+(?!to\b|and\b|or\b)\w/i.test(next)) continue;
+      add(match[1]!);
+    }
+    for (const match of text.matchAll(/\b(?:press|hold|tap|use|with)\s+([A-Z0-9])\s+(?:and|or)\s+([A-Z0-9])\b/gi)) {
+      if (match[1] === match[1]!.toUpperCase() && match[2] === match[2]!.toUpperCase()) { add(match[1]!); add(match[2]!); }
+    }
+    for (const match of text.matchAll(/\b([A-Z0-9])\s*[/+]\s*([A-Z0-9])\b/g)) { add(match[1]!); add(match[2]!); }
+    for (const match of text.matchAll(/(?:^|[;.,]\s*|\s{2,})([A-Z0-9]|Shift|Space|Enter|Escape)\s*[:=–—-]\s*\S/g)) add(match[1]!);
+    if (/\bw\s*a\s*s\s*d\b/i.test(text)) for (const key of 'wasd') keys.add(key);
+    if (/\b(?:press|use|with|steer|move|keys?)\b/i.test(text)) {
+      for (const symbol of text.match(/[←→↑↓]/g) ?? []) keys.add(arrows[symbol]!);
+      if (/\barrow keys\b/i.test(text)) for (const value of Object.values(arrows)) keys.add(value);
+    }
+  }
+  return [...keys];
+}
+
 export function formatGameAction(action: GameAction): string {
   switch (action.type) {
-    case 'key':
+    case 'key': {
+      const keys = action.withKey ? action.key + ' + ' + action.withKey : action.key;
       return action.holdMs
-        ? `Key ${action.key} (hold ${action.holdMs} ms)`
-        : `Key ${action.key}`;
+        ? `Key ${keys} (hold ${action.holdMs} ms)`
+        : `Key ${keys}`;
+    }
     case 'click': {
       const pctX = Math.round(action.x * 100);
       const pctY = Math.round(action.y * 100);

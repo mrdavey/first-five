@@ -62,3 +62,49 @@ test('progression honors known pointer-only games and remapped bindings', async 
   run.knowledge!.keys = ['j', ';'];
   assert.deepEqual(controlList(run), ['j', ';']);
 });
+
+test('uses visible instructions and supports two taught keys held at once', async () => {
+  const { visibleGameKeys, formatGameAction } = await import('../../src/game-controls.ts');
+  const keys = visibleGameKeys(['00:45', 'Q', 'Score 1', 'Use J/L to steer. Hold Shift to boost. Press Z to collect.']);
+  assert.deepEqual(new Set(keys), new Set(['j', 'l', 'Shift', 'z']));
+  assert.deepEqual(visibleGameKeys(['Press a button to play.']), []);
+  assert.deepEqual(visibleGameKeys(['Hold J and K together.']), ['j', 'k']);
+  const scroll = parseProgression({ state: 'playing', seen: 'An inventory', move: 'scroll', x: .5, y: .4, deltaY: 180, then: 'observe', advance: false }, []);
+  assert.deepEqual(scroll.actions, [{ type: 'scroll', x: .5, y: .4, deltaX: 0, deltaY: 180 }]);
+  const decision = { state: 'playing', seen: 'A collectible beside the fork', move: 'j', withKey: 'Shift', holdMs: 400, then: 'observe', advance: false };
+  const { actions } = parseProgression(decision, keys);
+  assert.deepEqual(actions, [{ type: 'key', key: 'j', withKey: 'Shift', holdMs: 400 }]);
+  assert.equal(formatGameAction(actions[0]!), 'Key j + Shift (hold 400 ms)');
+  for (const changes of [{ move: 'click' }, { holdMs: 1 }, { withKey: 'k' }, { then: 'l' }, { state: 'menu' }]) {
+    assert.throws(() => parseProgression({ ...decision, ...changes }, keys));
+  }
+});
+
+test('the next planner retains rare landmarks and advertised untried bindings beyond the recent play window', async () => {
+  const { planContext } = await import('../../src/campaign/playthrough.ts');
+  const { RUN_EXAMPLES, PROGRESSION_EXAMPLE } = await import('../../src/contracts/examples.ts');
+  const run = structuredClone(RUN_EXAMPLES.completed);
+  run.knowledge!.keys = ['j', 'k'];
+  run.attempts = Array.from({ length: 15 }, (_, index) => {
+    const a = structuredClone(PROGRESSION_EXAMPLE);
+    a.id = `attempt_visit_${index}`;
+    a.outcome!.endedAt = new Date(index * 1000).toISOString();
+    a.checkpoint!.scene = index ? 'Starting room' : 'Hidden library';
+    a.milestones = [a.checkpoint!];
+    a.events[0]!.action = { type: 'key', key: 'j' };
+    return a;
+  });
+  const { context } = planContext(run, 2);
+  assert.equal(context.recent.length, 8);
+  assert.ok(context.recent.every(play => play.milestone === 'Starting room'));
+  assert.deepEqual(context.coverage, { uniqueMilestones: 2, leastVisited: [
+    { scene: 'Hidden library', sessions: 1 }, { scene: 'Starting room', sessions: 14 },
+  ], appliedKeys: [{ key: 'j', sessions: 15 }], untriedKeys: ['k'] });
+});
+
+test('adaptive objectives preserve directional variants and reject cosmetic rewrites', async () => {
+  const { repeatsObjective } = await import('../../src/campaign/playthrough.ts');
+  const known = [{ description: 'Try the tunnel on the left', observableOutcome: 'Reach the campsite.' }];
+  assert.equal(repeatsObjective({ description: 'Player uses tunnel on left', observableOutcome: 'Reach campsite' }, known), true);
+  assert.equal(repeatsObjective({ description: 'Player uses tunnel on right', observableOutcome: 'Reach campsite' }, known), false);
+});

@@ -164,7 +164,7 @@ function fixture(
 test('discovers the game twice, saves learned controls, then plays and checkpoints the default 20 scenarios', async () => {
   const { campaign, calls, store } = fixture();
   const durable: RunRecord[] = [];
-  const pending = campaign.start({ gameUrl: ' http://localhost:4173 ', instructions: ' Try the arrow keys. ' }, {
+  const pending = campaign.start({ mode: 'scenarios', gameUrl: ' http://localhost:4173 ', instructions: ' Try the arrow keys. ' }, {
     signal: new AbortController().signal,
     onCheckpoint: (run) => durable.push(structuredClone(run)),
   });
@@ -230,7 +230,7 @@ test('discovers the game twice, saves learned controls, then plays and checkpoin
 test('generates a configured 205-scenario batch in bounded groups before any scoring', async () => {
   const { campaign, calls, store } = fixture();
   const count = 205;
-  const run = await campaign.start({ gameUrl: 'https://game.example/', limits: { scoredAttempts: count, concurrency: 1 } }, {
+  const run = await campaign.start({ mode: 'scenarios', gameUrl: 'https://game.example/', limits: { scoredAttempts: count, concurrency: 1 } }, {
     signal: new AbortController().signal,
   });
 
@@ -257,7 +257,7 @@ test('rejects duplicates across planning groups and stops after a bounded invali
     if (call === 6) return [{ ...tileScenario(1), description: '  select  TILE 1 on the opening board.  ' }];
     return { description: 'A batch must be an array.' };
   });
-  const run = await campaign.start({ gameUrl: 'https://game.example/', limits: { scoredAttempts: 51 } }, {
+  const run = await campaign.start({ mode: 'scenarios', gameUrl: 'https://game.example/', limits: { scoredAttempts: 51 } }, {
     signal: new AbortController().signal,
   });
 
@@ -274,7 +274,7 @@ test('rejects duplicates across planning groups and stops after a bounded invali
 test('an unavailable or malformed move set leaves scoring on the full player', async () => {
   for (const learn of [() => [], () => [{ label: 'review' }], () => { throw new Error('Unavailable'); }]) {
     const { campaign, calls } = fixture(undefined, learn);
-    const run = await campaign.start({ gameUrl: 'http://localhost/', limits: { scoredAttempts: 1 } }, {
+    const run = await campaign.start({ mode: 'scenarios', gameUrl: 'http://localhost/', limits: { scoredAttempts: 1 } }, {
       signal: new AbortController().signal,
     });
     assert.equal(run.phase, 'investigating');

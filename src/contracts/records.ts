@@ -63,7 +63,12 @@ export interface ScenarioDraft {
   observableOutcome: string;
 }
 
+export type PlayIntent = 'advance' | 'explore' | 'vary' | 'recover' | 'reproduce';
 export interface Scenario extends ScenarioDraft {
+  /** Assigned as workers become available, using only completed attempts for evidence. */
+  intent?: PlayIntent;
+  /** Independent replay of a previously observed failure. */
+  revisitOf?: AttemptId;
   id: ScenarioId;
   kind: AttemptKind;
 }
@@ -79,7 +84,7 @@ export interface DiscoveryKnowledge {
 }
 
 export type GameAction =
-  | { type: 'key'; key: string; holdMs?: number }
+  | { type: 'key'; key: string; withKey?: string; holdMs?: number }
   | { type: 'click'; x: number; y: number; button?: 'left' | 'middle' | 'right' }
   | { type: 'scroll'; x: number; y: number; deltaX: number; deltaY: number }
   | { type: 'wait'; durationMs: number };
@@ -113,6 +118,8 @@ export type EvidenceFile =
   | { id: EvidenceId; attemptId: AttemptId; kind: 'video'; mimeType: 'video/webm' | 'video/mp4' };
 
 export interface Observation {
+  /** Exact visible system error from rendered text or local OCR. */
+  visibleFailure?: string;
   result?: { kind: 'completed' | 'loss' | 'game-ended'; summary: string; score?: number };
   id: ObservationId;
   frameId: EvidenceId;
@@ -141,7 +148,7 @@ export interface ActionEvent extends ActionExecution {
   /** Several consecutive inputs can share one model decision. */
   decisionNumber?: number;
   learnedFromEvent?: EventId;
-  recovery?: 'visible-start-control';
+  recovery?: 'visible-start-control' | 'visible-retry-control';
   observedChange?: string;
   inference: InferenceTrace;
 }
@@ -157,6 +164,7 @@ export interface AttemptOutcome {
 }
 
 export interface PlayCheckpoint {
+  eventId?: EventId;
   score?: number;
   observationId: ObservationId;
   scene: string;
@@ -166,6 +174,11 @@ export interface PlayCheckpoint {
 export interface AttemptRecord {
   /** The player's best visible milestone, linked to its original frame. */
   checkpoint?: PlayCheckpoint;
+  milestones?: PlayCheckpoint[];
+  /** Short, visible instructions that explicitly teach a binding. */
+  taughtControls?: string[];
+  /** Objective text read from a specific frame, including rendered instructions. */
+  observedObjectives?: Array<{ text: string; observationId: ObservationId }>;
   learnedFrom?: AttemptId[];
   menuRoutes?: Array<{ screen: string; action: GameAction; eventId: EventId }>;
   invalidReplies?: number;
@@ -182,12 +195,14 @@ export interface AttemptRecord {
   outcome?: AttemptOutcome;
 }
 
-export interface FollowUpRequest {
+export type FollowUpRequest = {
   scenario: Scenario & { kind: 'follow-up' };
   attemptId: AttemptId;
   rationale: string;
-  inference: InferenceTrace & { source: 'cloud'; route: 'cloud-only' };
-}
+} & (
+  | { selectedBy: 'visible-failure'; inference?: undefined }
+  | { selectedBy?: 'cloud'; inference: InferenceTrace & { source: 'cloud'; route: 'cloud-only' } }
+);
 
 export type FollowUpCheckpoint =
   | { status: 'pending' }
@@ -215,7 +230,22 @@ export interface ReportCoverage {
   stopReasons: Partial<Record<AttemptStopReason, number>>;
 }
 
+export interface PlayCoverage {
+  attempts: number;
+  observedOutcomes: number;
+  visibleEndings: number;
+  limitStops: number;
+  checkpoints: string[];
+  longestRoute: string[];
+  untriedKeys: string[];
+  inputs: string[];
+  unverifiedObjectives: string[];
+  hudClicks: number;
+}
+
 export interface RunReport extends ReportDraft {
+  /** Evidence from scored and follow-up sessions, including discovery on early reports. */
+  playCoverage?: PlayCoverage;
   coverage: ReportCoverage;
   inference: InferenceTrace & { source: 'cloud'; route: 'cloud-only' };
   completedAt: string;

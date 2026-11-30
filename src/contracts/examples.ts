@@ -148,6 +148,8 @@ export const RUN_EXAMPLES: Record<RunPhase, RunRecord> = {
     report: {
       summary: 'The player moved and opened Help. The Close click left Help open twice.',
       coverage: getReportCoverage(reporting),
+      playCoverage: { attempts: 3, observedOutcomes: 2, visibleEndings: 0, limitStops: 0, checkpoints: [],
+        longestRoute: [], untriedKeys: [], inputs: ['click'], unverifiedObjectives: ['The player tile appears one column to the right.'], hudClicks: 0 },
       findings: [{
         title: 'Help stays open after Close',
         description: 'Two fresh attempts show the Close click leaving Help open.',
@@ -179,7 +181,8 @@ export const RUN_EXAMPLES: Record<RunPhase, RunRecord> = {
 /** A progression checkpoint cites the frame and inputs from that attempt. */
 export const PROGRESSION_EXAMPLE: AttemptRecord = {
   ...helpAttempt(false),
-  checkpoint: { scene: 'Help overlay', observationId: 'observation_help_after', route: ['click 0.85 0.20'] },
+  checkpoint: { scene: 'Help overlay', eventId: 'event_help_close', observationId: 'observation_help_after', route: ['click 0.85 0.20'] },
+  milestones: [{ scene: 'Help overlay', eventId: 'event_help_close', observationId: 'observation_help_after', route: ['click 0.85 0.20'] }],
   learnedFrom: ['attempt_controls'],
   invalidReplies: 1,
   recoveredReplies: 1,
@@ -192,3 +195,6 @@ export const DEMONSTRATION_EXAMPLE: NonNullable<RunRecord['demonstration']> = {
     objectives: ['Reach the goal.'], triedPaths: ['Moved one tile.'], limitations: [] },
   inference: { route: 'device-preferred', source: 'device', durationMs: 110 },
 };
+
+/** Two taught keys may be held together for one bounded gameplay action. */
+export const COMBINED_INPUT_EXAMPLE = { type: 'key', key: 'ArrowRight', withKey: 'Shift', holdMs: 320 } as const;

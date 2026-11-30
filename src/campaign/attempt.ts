@@ -1,10 +1,12 @@
-import { playerInstructions } from '../contracts/index.ts';
+import { visibleGameKeys } from '../game-controls.ts';
+import { isRecoveryCaption, playerInstructions } from '../contracts/index.ts';
 import { createId, parseModelOutput } from '../contracts/index.ts';
 import type {
   ActionEvent, AttemptRecord, AttemptStopReason, AttemptSummary, BrowserRunner,
   CapturedObservation, GameAction, InferenceAdapter, InferenceRequest, RunLimits, RunOptions, RunRecord, Scenario,
 } from '../contracts/index.ts';
 import { checkInferenceTrace, errorMessage, isModelDecodeError, untilAborted } from './model.ts';
+import { recordVisibleObjectives } from './playthrough.ts';
 import { priorPlays } from './lessons.ts';
 import { createStartupTracker, isStartupWaitDecision } from './startup.ts';
 
@@ -59,6 +61,7 @@ export async function playAttempt(
   if (hints.length) attempt.learnedFrom = hints.map(hint => hint.attemptId);
   const controls = progression ? controlList(run) : [];
   if (memory) attempt.learnedFrom = memory.ids;
+  const retriedFailures = new Set<string>();
   let correction: string | undefined;
   let terminal: string | undefined;
   const menus = progression ? new MenuMemory(run) : undefined;
@@ -69,6 +72,7 @@ export async function playAttempt(
       const frame = await runner.capture(attempt.id);
       if (!acceptEvidence) return frame;
       attempt.observations.push(frame.observation);
+      if (progression) recordVisibleObjectives(attempt, frame);
       attempt.evidence.push(frame.evidence);
       if (event && before) {
         event.afterObservationId = frame.observation.id;
@@ -92,12 +96,31 @@ export async function playAttempt(
     let invalidDecisions = 0;
     let sample = progression ? await frameSample(frame.image) : undefined;
     while (true) {
+      const visibleFailure = frame.observation.visibleFailure;
+      const retry = visibleFailure ? frame.visibleControls?.find(c => isRecoveryCaption(c.label)) : undefined;
+      if (visibleFailure && (retriedFailures.has(visibleFailure) || !retry)) {
+        const confirmed = await capture();
+        if (confirmed.observation.visibleFailure === visibleFailure) {
+          stopReason = 'blocked';
+          observedOutcome = retriedFailures.has(visibleFailure)
+            ? 'The game showed the same error after retry: ' + visibleFailure
+            : 'The game showed an error: ' + visibleFailure;
+          break;
+        }
+        frame = confirmed;
+        sample = progression ? await frameSample(frame.image) : undefined;
+        continue;
+      }
       const result = frame.observation.result;
       if (progression && result) {
+        const resultObservationId = frame.observation.id;
         const confirmed = await confirmResult(frame, capture, signal);
         frame = confirmed.frame;
         if (confirmed.result) {
           const outcome = confirmed.result;
+          const last = attempt.events.at(-1);
+          // The first result frame follows the input; the later frames confirm the ending.
+          if (last?.afterObservationId === resultObservationId && result.summary) last.observedChange = result.summary;
           stopReason = outcome.kind;
           observedOutcome = outcome.summary;
           attempt.checkpoint = { scene: outcome.summary.slice(0, 200), observationId: frame.observation.id,
@@ -106,8 +129,18 @@ export async function playAttempt(
         }
         sample = await frameSample(frame.image);
       }
-      if (attempt.decisions >= limits.maxDecisionsPerAttempt) break;
+      if (attempt.decisions >= limits.maxDecisionsPerAttempt) {
+        if (visibleFailure) { stopReason = 'blocked'; observedOutcome = 'The game showed an error: ' + visibleFailure; }
+        break;
+      }
       failure = 'model-error';
+      for (const line of frame.visibleText ?? []) {
+        const bindings = visibleGameKeys([line]);
+        if (!bindings.length) continue;
+        attempt.taughtControls ??= [];
+        if (attempt.taughtControls.length < 8 && !attempt.taughtControls.includes(line)) attempt.taughtControls.push(line);
+        for (const key of bindings) if (!controls.includes(key)) controls.push(key);
+      }
       const request: InferenceRequest = {
         purpose: 'play',
         route: 'device-preferred',
@@ -116,10 +149,11 @@ export async function playAttempt(
           instructions: playerInstructions(run.input.instructions, run.knowledge),
           knowledge: run.knowledge, discovery,
           visibleControls: frame.visibleControls, controlsChanged: frame.controlsChanged,
+          visibleText: [...new Set([...(frame.visibleText ?? []), ...(attempt.taughtControls ?? [])])],
           ...(!progression && run.moves?.length ? { moves: run.moves } : {}),
           ...(hints.length ? { priorPlays: hints } : {}),
           scenario: { description: scenario.description, observableOutcome: scenario.observableOutcome },
-          image: frame.image, correction: correction ?? (tryEscape
+          image: frame.image, correction: visibleFailure ? 'A visible error appeared: ' + visibleFailure + '. Try the visible recovery control once.' : correction ?? (tryEscape
             ? 'Your recent inputs left you stuck. Use a different direction or a control from the instructions to get around the obstacle.' : undefined),
           ...(memory ? { progression: { controls, memory: memory.memory,
             best: attempt.checkpoint?.scene ?? memory.best, objective: scenario.description,
@@ -141,14 +175,21 @@ export async function playAttempt(
         checkInferenceTrace(request, reply);
         attempt.lastInference = reply.trace;
         options.onProgress?.({ inference: reply.trace });
-        if (progression) {
+        if (visibleFailure && retry) {
+          decision = { type: 'act', action: { type: 'click', x: retry.x, y: retry.y },
+            expectedChange: 'Recover from the visible error: ' + visibleFailure,
+            previousObservedChange: visibleFailure } as const;
+        } else if (progression) {
           let plan;
           try { plan = parseProgression(reply.output, controls); }
           catch { throw new Error('Invalid play decision. Choose listed moves and a visible state.'); }
+          if (plan.objectiveQuote) recordVisibleObjectives(attempt, frame, plan.objectiveQuote);
           const currentScreen = screenKey(sample);
           const previousRoute = menus?.resolve(attempt, plan.state, currentScreen);
           if (plan.state === 'menu') menuScreen = currentScreen;
           recordCheckpoint(attempt, plan, frame.observation.id, memory?.best);
+          const preceding = attempt.events.at(-1);
+          if (preceding?.afterObservationId === frame.observation.id && plan.seen) preceding.observedChange = plan.seen;
           if (plan.state === 'won' || plan.state === 'lost' || plan.state === 'blocked') {
             if (terminal !== plan.state) {
               if (invalidDecisions) attempt.recoveredReplies = (attempt.recoveredReplies ?? 0) + invalidDecisions;
@@ -172,7 +213,7 @@ export async function playAttempt(
               rest = [];
               menuScreen = currentScreen;
               recoveredStart = true;
-            } else if (previousRoute && !selectedControl) {
+            } else if (previousRoute?.action.type === 'key' && plan.state === 'menu' && proposed?.type === 'wait') {
               first = previousRoute.action;
               fromEvent = previousRoute.eventId;
               rest = [];
@@ -183,7 +224,7 @@ export async function playAttempt(
             }
             tryEscape = false;
             extraActions = discovery ? [] : rest;
-            decision = { type: 'act', action: first!, expectedChange: plan.state === 'loading' ? 'Wait for game startup.' : 'Continue toward the next visible milestone.', previousObservedChange: plan.seen } as const;
+            decision = { type: 'act', action: first!, expectedChange: plan.state === 'loading' ? 'Wait for game startup.' : plan.expect || scenario.observableOutcome, previousObservedChange: plan.seen } as const;
           }
         } else {
           try { decision = parseModelOutput('play', reply.output); }
@@ -260,7 +301,8 @@ export async function playAttempt(
             id: eventId,
             action, decisionNumber: attempt.decisions, ...(fromEvent ? { learnedFromEvent: fromEvent } : {}),
             beforeObservationId,
-            ...(recoveredStart ? { recovery: 'visible-start-control' as const } : {}),
+            ...(visibleFailure && retry ? { recovery: 'visible-retry-control' as const } :
+              recoveredStart ? { recovery: 'visible-start-control' as const } : {}),
             expectedChange,
             inference: reply.trace,
           };
@@ -270,7 +312,14 @@ export async function playAttempt(
         });
         beforeFixedMove = reply.trace.playMode === 'fixed-move' ? beforeFrame.image : undefined;
         menus?.remember(menuScreen, event);
+        if (visibleFailure && retry && event.result === 'applied') retriedFailures.add(visibleFailure);
         frame = await capture(event, beforeFrame);
+        if (frame.observation.visibleFailure) event.observedChange = frame.observation.visibleFailure;
+        if (event.result === 'stale') {
+          correction = 'The target changed before the input could be applied. Inspect this new frame and choose a current target.';
+          break;
+        }
+        if (frame.observation.visibleFailure) break;
         if (action.type === 'click') {
           const target = beforeFrame.visibleControls?.find(control => Math.abs(action.x - control.x) < 0.01 && Math.abs(action.y - control.y) < 0.01);
           if (target && frame.visibleControls?.some(control => control.label === target.label &&

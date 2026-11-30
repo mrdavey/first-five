@@ -89,6 +89,7 @@ async function runPlaytest(page: Page, options: {
   if (await next.isVisible()) await next.click();
   await page.getByLabel('Game URL').fill(options.gameUrl);
   await page.locator('summary').filter({ hasText: 'Test settings' }).click();
+  await page.getByLabel('Play for progression across attempts').uncheck();
   if (options.concurrency) {
     await page.getByLabel('Concurrent plays', { exact: true }).selectOption('manual');
     await page.getByLabel('Maximum concurrent plays').fill(String(options.concurrency));
