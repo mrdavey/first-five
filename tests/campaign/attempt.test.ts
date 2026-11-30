@@ -30,6 +30,7 @@ function createHarness(
   play: (request: PlayRequest, signal?: AbortSignal) => InferenceReply | Promise<InferenceReply>,
   hooks: {
     prepareDevice?: InferenceAdapter['prepareDevice'];
+    resultScreen?: () => import('../../src/contracts/index.ts').Observation['result'];
     onOpen?: (input: OpenAttempt) => void | Promise<void>;
     onExecute?: (input: ExecuteAction, defaultExecution: ActionExecution) => ActionExecution | Promise<ActionExecution>;
     onClose?: (attemptId: AttemptId, video: Video) => Video | null | Promise<Video | null>;
@@ -57,6 +58,7 @@ function createHarness(
       const evidence = { id: `evidence_${suffix}`, attemptId, kind: 'frame', mimeType: 'image/png' } as const;
       return {
         observation: {
+          ...(hooks.resultScreen ? { result: hooks.resultScreen() } : {}),
           id: `observation_${suffix}`, frameId: evidence.id, capturedAt: at, width: 640, height: 480,
         },
         evidence,
@@ -100,7 +102,7 @@ function createHarness(
         return reply({ controls: ['Click Help or Close.'], objectives: [], triedPaths: [], limitations: [] });
       }
       assert.equal(request.purpose, 'play', 'the campaign leaves cloud investigation to its caller');
-      if (request.input.scenario.description === scenario.description ||
+      if (request.input.progression || request.input.scenario.description === scenario.description ||
           request.input.scenario.description === 'Retry closing Help.') return play(request, signal);
       return reply({ type: 'finish', outcome: 'completed', detail: 'The board and Help button are visible.' });
     },
@@ -791,4 +793,63 @@ test('preserves ordinary gameplay loss after interactive play and cancels cleanl
   assert.equal(stoppedRun.phase, 'stopped');
   assert.equal(stoppedRun.attempts.at(-1)?.outcome?.stopReason, 'cancelled');
   assert.deepEqual(closes, opens.map((o) => o.attemptId));
+});
+
+test('progression recovers on a fresh frame, carries a route to another attempt and confirms a final screen', async () => {
+  let scored = 0;
+  const { campaign, opens, closes } = createHarness(({ input }) => {
+    const p = input.progression!;
+    if (!p.objective.startsWith('Progression attempt')) {
+      return reply({ state: 'lost', seen: 'Game over', advance: false, then: 'observe', move: 'wait' });
+    }
+    if (p.objective.startsWith('Progression attempt 2')) {
+      assert.match(p.memory, /Bridge reached/);
+      return reply({ state: 'won', seen: 'Game complete', advance: false, then: 'observe', move: 'wait' });
+    }
+    scored++;
+    if (scored === 1) return reply({ invalid: true });
+    if (scored === 2) {
+      assert.ok(input.correction);
+      assert.equal(input.history.length, 0);
+      return reply({ state: 'playing', seen: 'Road', advance: false, then: 'observe', move: 'ArrowRight' });
+    }
+    if (scored === 3) return reply({ state: 'playing', seen: 'Bridge reached', advance: true, then: 'observe', move: 'Space' });
+    return reply({ state: 'lost', seen: 'Game over', advance: false, then: 'observe', move: 'wait' });
+  });
+  const run = await campaign.start({ ...game, mode: 'progression', limits: { scoredAttempts: 2 } },
+    { signal: new AbortController().signal });
+  const [first, second] = run.attempts.slice(-2);
+  assert.equal(first?.recoveredReplies, 1);
+  assert.equal(first?.observations.length, 5); // initial, correction, two action results, terminal confirmation
+  assert.deepEqual(first?.checkpoint?.route, ['ArrowRight']);
+  assert.equal(first?.outcome?.stopReason, 'loss');
+  assert.ok(second?.learnedFrom?.includes(first!.id));
+  assert.equal(second?.outcome?.stopReason, 'completed');
+  assert.equal(second.decisions, 2);
+  assert.equal(opens.length, closes.length);
+});
+
+test('a confirmed visible result cancels a queued key, records its score and carries the best route', async () => {
+  let applied = false;
+  let earlierScore = false;
+  let resultFrames = 0;
+  const { campaign } = createHarness(({ input }) => {
+    if (input.progression?.objective.startsWith('Progression attempt')) earlierScore = /6,000/.test(input.progression.memory);
+    return reply({ state: 'playing', move: 'ArrowLeft', then: 'ArrowRight', seen: 'Street', advance: false });
+  }, {
+    onOpen: () => { applied = false; resultFrames = 0; },
+    onExecute: (_, result) => { applied = true; return result; },
+    resultScreen: () => !applied ? undefined : ++resultFrames === 1
+      ? { kind: 'loss', score: 100, summary: 'Game over · 100 points · Run again' }
+      : { kind: 'loss', score: 6000, summary: 'Game over · 6,000 points · Run again' },
+  });
+  const run = await campaign.start({ ...game, mode: 'progression' }, { signal: new AbortController().signal });
+  for (const attempt of run.attempts) {
+    assert.equal(attempt.events.length, 1);
+    assert.equal(attempt.observations.length, 4);
+    assert.equal(attempt.outcome?.stopReason, 'loss');
+    assert.equal(attempt.checkpoint?.score, 6000);
+    assert.equal(attempt.checkpoint.observationId, attempt.observations.at(-1)!.id);
+  }
+  assert.equal(earlierScore, true);
 });

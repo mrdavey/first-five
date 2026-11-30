@@ -218,6 +218,7 @@ function buildMultiFindingCompletedRun(): RunRecord {
   const firstAttempt = cloned.attempts.find((a) => a.id === 'attempt_help');
   if (firstAttempt?.events[0]) {
     firstAttempt.events[0].videoOffsetMs = 700;
+    firstAttempt.checkpoint = { scene: 'Help', observationId: firstAttempt.observations[1]!.id, route: ['click'] };
   }
   const repeatAttempt = cloned.attempts.find((a) => a.id === 'attempt_help_repeat');
   if (repeatAttempt?.events[0]) {
@@ -368,7 +369,13 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       await page.keyboard.press('Enter');
       const scenarios = page.getByLabel('Scenarios', { exact: true });
       await scenarios.fill('4');
-      await page.getByLabel('Control hints (optional)').fill('Arrow keys move tile.');
+      const hints = page.getByLabel('Control hints (optional)');
+      await hints.fill('Arrow keys move tile.');
+      await hints.press('Tab');
+      const progression = page.getByLabel('Play for progression across attempts');
+      assert.equal(await progression.evaluate(el => el === document.activeElement), true);
+      await progression.press('Space');
+      assert.equal(await progression.isChecked(), true);
       await page.locator('summary').filter({ hasText: 'Frame sharing' }).press('Enter');
       const share = page.getByLabel('Share selected game frames with Cloud Gemini');
       await share.press('Space');
@@ -391,6 +398,7 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
         () => (window as unknown as { __testState: { userActivationOnStart: boolean } }).__testState
           .userActivationOnStart,
       );
+      assert.equal(await page.evaluate(() => Reflect.get(window, '__testState').receivedInputs[0].mode), 'progression');
       assert.equal(activationCheck, true, 'Playtest activation must preserve userActivation');
 
       assert.match(
@@ -480,6 +488,8 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       await filters.getByRole('button', { name: /Scored/ }).click();
       const attempt = page.getByTestId('attempt-row-attempt_help');
       await attempt.getByRole('button').first().click();
+      await attempt.getByRole('button', { name: 'Checkpoint frame' }).press('Enter');
+      await attempt.getByRole('img', { name: 'Game screen at the recorded checkpoint' }).waitFor();
       await attempt.getByTestId('inspect-attempt-event-event_help_close').click();
       await attempt.getByTestId('replay-video').waitFor();
       assert.equal(await page.getByTestId('consolidated-report-section').locator('video').count(), 0);
@@ -819,8 +829,9 @@ test('desktop controls keep labels and disclosure icons clear of their edges', a
       });
       assert.ok(row.every(gap => gap >= 10), 'The disclosure marker and trailing count have inset space');
       await summary.press('Enter');
-      assert.equal(await page.getByTestId('attempts-section').isVisible(), true);
+      await page.getByTestId('attempts-section').waitFor({ state: 'visible' });
       await summary.press('Enter');
+      await page.getByTestId('attempts-section').waitFor({ state: 'hidden' });
     }
   } finally {
     await page.close();

@@ -9,7 +9,7 @@ const recordId = <K extends Parameters<typeof isRecordId>[0]>(kind: K) =>
   z.custom<`${K}_${string}`>(id => isRecordId(kind, id), `Invalid ${kind} ID.`);
 const attemptId = recordId('attempt');
 const runId = recordId('run');
-const open = z.strictObject({ runId, attemptId, gameUrl: gameUrlSchema });
+const open = z.strictObject({ runId, attemptId, gameUrl: gameUrlSchema, readResultScreen: z.boolean().optional() });
 const execute = z.strictObject({
   attemptId, actionId: recordId('action'), beforeObservationId: recordId('observation'), action: gameActionSchema,
 });

@@ -174,3 +174,12 @@ export const RUN_EXAMPLES: Record<RunPhase, RunRecord> = {
     failure: { stage: 'report', message: 'Cloud request timed out.', retryable: true },
   },
 };
+
+/** A progression checkpoint cites the frame and inputs from that attempt. */
+export const PROGRESSION_EXAMPLE: AttemptRecord = {
+  ...helpAttempt(false),
+  checkpoint: { scene: 'Help overlay', observationId: 'observation_help_after', route: ['click 0.85 0.20'] },
+  learnedFrom: ['attempt_controls'],
+  invalidReplies: 1,
+  recoveredReplies: 1,
+};

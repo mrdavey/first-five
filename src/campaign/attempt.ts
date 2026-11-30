@@ -6,6 +6,8 @@ import type {
 import { checkInferenceTrace, errorMessage, isModelDecodeError, untilAborted } from './model.ts';
 import { createStartupTracker, isStartupWaitDecision } from './startup.ts';
 
+import { confirmResult, compactRoute, recordCheckpoint, controlList, frameDifference, frameSample, lessons, MenuMemory, ProgressWatch, parseProgression, screenKey } from './progression.ts';
+
 const RECENT_ACTIONS = 8;
 const MAX_INVALID_DECISIONS = 2;
 
@@ -48,6 +50,16 @@ export async function playAttempt(
   let stopReason: AttemptStopReason = 'decision-limit';
   let observedOutcome = 'The decision limit was reached.';
 
+  const progression = run.input.mode === 'progression' && scenario.kind !== 'follow-up';
+  const memory = progression ? lessons(run) : undefined;
+  const controls = progression ? controlList(run) : [];
+  if (memory) attempt.learnedFrom = memory.ids;
+  let correction: string | undefined;
+  let terminal: string | undefined;
+  let inMenu = false;
+  const menus = progression ? new MenuMemory(run) : undefined;
+  const watch = new ProgressWatch(performance.now());
+  let tryEscape = false;
   function capture(event?: ActionEvent, before?: CapturedObservation): Promise<CapturedObservation> {
     return untilAborted(signal, async () => {
       const frame = await runner.capture(attempt.id);
@@ -68,13 +80,29 @@ export async function playAttempt(
   try {
     await untilAborted(signal, () => {
       openingStarted = true;
-      return runner.openAttempt({ runId: run.id, attemptId: attempt.id, gameUrl: run.input.gameUrl });
+      return runner.openAttempt({ runId: run.id, attemptId: attempt.id, gameUrl: run.input.gameUrl, ...(progression ? { readResultScreen: true } : {}) });
     });
     let frame = await capture();
     let beforeFixedMove: CapturedObservation['image'] | undefined;
     startup.observeInitial(frame.diagnostics);
     let invalidDecisions = 0;
-    while (attempt.decisions < limits.maxDecisionsPerAttempt) {
+    let sample = progression ? await frameSample(frame.image) : undefined;
+    while (true) {
+      const result = frame.observation.result;
+      if (progression && result) {
+        const confirmed = await confirmResult(frame, capture, signal);
+        frame = confirmed.frame;
+        if (confirmed.result) {
+          const outcome = confirmed.result;
+          stopReason = outcome.kind;
+          observedOutcome = outcome.summary;
+          attempt.checkpoint = { scene: outcome.summary.slice(0, 200), observationId: frame.observation.id,
+            score: 'score' in outcome ? outcome.score : undefined, route: compactRoute(attempt.events) };
+          break;
+        }
+        sample = await frameSample(frame.image);
+      }
+      if (attempt.decisions >= limits.maxDecisionsPerAttempt) break;
       failure = 'model-error';
       const request: InferenceRequest = {
         purpose: 'play',
@@ -83,45 +111,90 @@ export async function playAttempt(
         input: {
           instructions: run.input.instructions,
           knowledge: run.knowledge,
-          ...(run.moves?.length ? { moves: run.moves } : {}),
+          ...(!progression && run.moves?.length ? { moves: run.moves } : {}),
           scenario: { description: scenario.description, observableOutcome: scenario.observableOutcome },
-          image: frame.image,
+          image: frame.image, correction: correction ?? (tryEscape
+            ? 'Your recent inputs left you stuck. Use a different direction or a control from the instructions to get around the obstacle.' : undefined),
+          ...(memory ? { progression: { controls, memory: memory.memory,
+            best: attempt.checkpoint?.scene ?? memory.best, objective: scenario.description } } : {}),
           ...(beforeFixedMove ? { beforeFixedMove } : {}),
           history: summarizeEvents(attempt.events.slice(-RECENT_ACTIONS)),
         },
       };
       let reply;
+      let decision;
+      let fromEvent: ActionEvent['id'] | undefined;
+      let menuScreen: string | undefined;
+      let extraActions: GameAction[] = [];
+      attempt.decisions++;
       try {
         reply = await untilAborted(signal, () => inference.generate(request, signal));
-      } catch (error) {
-        if (!signal.aborted && isModelDecodeError(error)) {
-          attempt.decisions++;
-          invalidDecisions++;
-          if (invalidDecisions < MAX_INVALID_DECISIONS && attempt.decisions < limits.maxDecisionsPerAttempt) {
-            continue;
+        checkInferenceTrace(request, reply);
+        attempt.lastInference = reply.trace;
+        options.onProgress?.({ inference: reply.trace });
+        if (progression) {
+          let plan;
+          try { plan = parseProgression(reply.output, controls); }
+          catch { throw new Error('Invalid play decision. Choose listed moves and a visible state.'); }
+          const currentScreen = screenKey(sample);
+          const previousRoute = menus?.resolve(attempt, plan.state, currentScreen);
+          if (plan.state === 'menu') menuScreen = currentScreen;
+          recordCheckpoint(attempt, plan, frame.observation.id, memory?.best);
+          if (plan.state === 'won' || plan.state === 'lost' || plan.state === 'blocked') {
+            if (terminal !== plan.state) {
+              if (invalidDecisions) attempt.recoveredReplies = (attempt.recoveredReplies ?? 0) + invalidDecisions;
+              invalidDecisions = 0;
+              terminal = plan.state;
+              correction = 'Check this fresh frame. A result must actually be visible; otherwise continue playing.';
+              failure = 'browser-error';
+              frame = await capture();
+              sample = await frameSample(frame.image);
+              continue;
+            }
+            decision = { type: 'finish', outcome: plan.state === 'won' ? 'completed' : plan.state === 'lost' ? 'loss' : 'blocked', detail: plan.seen } as const;
+          } else {
+            terminal = undefined;
+            let [first, ...rest] = plan.actions;
+            // On first entering a menu, activate its focused button before trying guessed coordinates.
+            if (previousRoute) {
+              first = previousRoute.action;
+              fromEvent = previousRoute.eventId;
+              rest = [];
+            } else if (!inMenu && plan.state === 'menu' && first?.type === 'click') {
+              first = { type: 'key', key: 'Enter' };
+              rest = [];
+            }
+            inMenu = plan.state === 'menu';
+            if (tryEscape && plan.state === 'playing' && first?.type === 'key' && first.key !== 'Enter') {
+              first = { ...first, holdMs: 800 };
+              rest = [];
+            }
+            tryEscape = false;
+            extraActions = rest;
+            decision = { type: 'act', action: first!, expectedChange: plan.state === 'loading' ? 'Wait for game startup.' : 'Continue toward the next visible milestone.', previousObservedChange: plan.seen } as const;
           }
+        } else {
+          try { decision = parseModelOutput('play', reply.output); }
+          catch { throw new Error('Invalid play decision. The player returned an invalid decision.'); }
         }
-        throw error;
-      }
-      attempt.decisions++;
-      checkInferenceTrace(request, reply);
-      attempt.lastInference = reply.trace;
-      options.onProgress?.({ inference: reply.trace });
-
-      let decision;
-      try {
-        decision = parseModelOutput('play', reply.output);
-      } catch {
+      } catch (error) {
+        if (signal.aborted || !(isModelDecodeError(error) || errorMessage(error).startsWith('Invalid play decision.'))) throw error;
+        attempt.invalidReplies = (attempt.invalidReplies ?? 0) + 1;
         invalidDecisions++;
-        if (invalidDecisions >= MAX_INVALID_DECISIONS || attempt.decisions === limits.maxDecisionsPerAttempt) {
-          throw new Error('The player returned an invalid decision.');
-        }
+        if (invalidDecisions >= (progression ? 4 : MAX_INVALID_DECISIONS) || attempt.decisions >= limits.maxDecisionsPerAttempt) throw error;
+        correction = 'Your previous reply was invalid. Use only the specified fields and one allowed input on this fresh frame.';
+        terminal = undefined;
+        failure = 'browser-error';
+        frame = await capture();
+        sample = progression ? await frameSample(frame.image) : undefined;
         continue;
       }
+      if (invalidDecisions) attempt.recoveredReplies = (attempt.recoveredReplies ?? 0) + invalidDecisions;
       invalidDecisions = 0;
+      correction = undefined;
 
       const previousEvent = attempt.events.at(-1);
-      if (previousEvent?.afterObservationId && decision.previousObservedChange) {
+      if (previousEvent?.afterObservationId === frame.observation.id && decision.previousObservedChange) {
         previousEvent.observedChange = decision.previousObservedChange;
       }
 
@@ -158,41 +231,60 @@ export async function playAttempt(
       }
 
       failure = 'browser-error';
-      const actionId = createId('action');
-      const eventId = createId('event');
-      const beforeFrame = frame;
-      const beforeObservationId = beforeFrame.observation.id;
-      const event = await untilAborted(signal, async () => {
-        const execution = await runner.execute({
-          attemptId: attempt.id, actionId, beforeObservationId, action: actionToRun,
+      const batch = isStartupWait ? [actionToRun] : [actionToRun, ...extraActions];
+      for (const action of batch) {
+        signal.throwIfAborted();
+        const actionId = createId('action');
+        const eventId = createId('event');
+        const beforeFrame = frame;
+        const beforeObservationId = beforeFrame.observation.id;
+        const event = await untilAborted(signal, async () => {
+          const execution = await runner.execute({
+            attemptId: attempt.id, actionId, beforeObservationId, action,
+          });
+          if (execution.actionId !== actionId) throw new Error('The browser returned a different action ID.');
+          const event: ActionEvent = {
+            ...execution,
+            id: eventId,
+            action, decisionNumber: attempt.decisions, ...(fromEvent ? { learnedFromEvent: fromEvent } : {}),
+            beforeObservationId,
+            expectedChange,
+            inference: reply.trace,
+          };
+          // Close waits for issued input to settle. Retain its result if Stop arrived mid-action.
+          if (acceptEvidence) attempt.events.push(event);
+          return event;
         });
-        if (execution.actionId !== actionId) throw new Error('The browser returned a different action ID.');
-        const event: ActionEvent = {
-          ...execution,
-          id: eventId,
-          action: actionToRun,
-          beforeObservationId,
-          expectedChange,
-          inference: reply.trace,
-        };
-        // Close waits for issued input to settle. Retain its result if Stop arrived mid-action.
-        if (acceptEvidence) attempt.events.push(event);
-        return event;
-      });
-      beforeFixedMove = reply.trace.playMode === 'fixed-move' ? beforeFrame.image : undefined;
-      frame = await capture(event, beforeFrame);
-      const afterWait = startup.recordAfterWait({
-        beforeBase64: beforeFrame.image.base64,
-        afterBase64: frame.image.base64,
-        afterDiagnostics: frame.diagnostics,
-        isStartupWait,
-        events: attempt.events,
-      });
-      if (afterWait.stopBlockedOutcome) {
-        stopReason = 'blocked';
-        observedOutcome = afterWait.stopBlockedOutcome;
-        break;
+        beforeFixedMove = reply.trace.playMode === 'fixed-move' ? beforeFrame.image : undefined;
+        menus?.remember(menuScreen, event);
+        frame = await capture(event, beforeFrame);
+        if (progression) {
+          const next = await frameSample(frame.image);
+          const change = frameDifference(sample, next);
+          sample = next;
+          const progress = watch.observe(change, beforeFrame.image.base64 === frame.image.base64, action, performance.now());
+          if (progress === 'frozen') {
+            stopReason = 'no-progress';
+            observedOutcome = 'The exact same frame persisted for 45 seconds despite repeated inputs.';
+            break;
+          }
+          if (progress === 'escape') { tryEscape = true; break; }
+          if (frame.observation.result || (batch.length > 1 && (change > 0.12 || event.result !== 'applied'))) break;
+        }
+        const afterWait = startup.recordAfterWait({
+          beforeBase64: beforeFrame.image.base64,
+          afterBase64: frame.image.base64,
+          afterDiagnostics: frame.diagnostics,
+          isStartupWait,
+          events: attempt.events,
+        });
+        if (afterWait.stopBlockedOutcome) {
+          stopReason = 'blocked';
+          observedOutcome = afterWait.stopBlockedOutcome;
+          break;
+        }
       }
+      if (stopReason === 'blocked' || stopReason === 'no-progress') break;
     }
     if (stopReason === 'decision-limit') {
       const startupExhausted = startup.resolveBudgetExhaustion(attempt.events);

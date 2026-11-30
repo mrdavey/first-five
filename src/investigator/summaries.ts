@@ -238,7 +238,7 @@ function hasUnexpectedSignal(event: ActionEvent, attempt: AttemptRecord): boolea
     if (observed.length > 0 && observed !== expected) return true;
   }
   const stopReason = attempt.outcome?.stopReason;
-  return stopReason === 'blocked' || stopReason === 'decision-limit' ||
+  return stopReason === 'blocked' || stopReason === 'no-progress' || stopReason === 'decision-limit' ||
     stopReason === 'time-limit' || stopReason === 'model-error' || stopReason === 'browser-error';
 }
 

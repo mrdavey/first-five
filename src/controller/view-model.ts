@@ -191,6 +191,8 @@ export function formatStopReason(reason: AttemptStopReason | null): string {
     case 'completed': return 'Completed';
     case 'loss': return 'Ordinary loss';
     case 'blocked': return 'Blocked';
+    case 'game-ended': return 'Results screen';
+    case 'no-progress': return 'No visible progress';
     case 'decision-limit': return 'Decision limit';
     case 'time-limit': return 'Time limit';
     case 'cancelled': return 'Cancelled';

@@ -58,6 +58,17 @@ function AttemptEvidence({ row, run, reader }: EvidenceProps & { row: AttemptRow
   const [selected, setSelected] = useState<{ index: number; seek: number } | null>(null);
   const [url, setUrl] = useState('');
   const video = row.videoEvidence;
+  const [showCheckpoint, setShowCheckpoint] = useState(false);
+  const [checkpointUrl, setCheckpointUrl] = useState<string | null>(null);
+  const observation = row.attempt.observations.find(o => o.id === row.attempt.checkpoint?.observationId);
+  useEffect(() => {
+    if (!showCheckpoint || !reader || !observation) return;
+    let active = true;
+    void reader.evidenceUrl(run.id, observation.frameId)
+      .then(url => { if (active) setCheckpointUrl(url); })
+      .catch(() => { if (active) setCheckpointUrl(''); });
+    return () => { active = false; };
+  }, [showCheckpoint, reader, run.id, observation]);
   useEffect(() => {
     if (!video || !reader) return;
     let cancelled = false;
@@ -71,6 +82,18 @@ function AttemptEvidence({ row, run, reader }: EvidenceProps & { row: AttemptRow
     <div className="ff-stack">
       <p><strong>Expected</strong> · {row.observableOutcome}</p>
       <p><strong>Observed</strong> · {row.observedOutcome}</p>
+      {row.attempt.checkpoint && <>
+        <p>{observation?.result ? <strong>Game result</strong> : <strong>Player checkpoint</strong>} · {row.attempt.checkpoint.score !== undefined
+          ? `${row.attempt.checkpoint.score.toLocaleString()} points` : row.attempt.checkpoint.scene}</p>
+        {observation && reader && <div>
+          <button type="button" aria-expanded={showCheckpoint} onClick={() => setShowCheckpoint(!showCheckpoint)}>Checkpoint frame</button>
+          {showCheckpoint && (checkpointUrl
+            ? <div className="ff-stage"><img src={checkpointUrl} alt="Game screen at the recorded checkpoint" /></div>
+            : <p role="status">{checkpointUrl === '' ? 'Frame unavailable.' : 'Opening frame…'}</p>)}
+        </div>}
+      </>}
+      {!!row.attempt.learnedFrom?.length && <p>Used notes from {row.attempt.learnedFrom.length} earlier {row.attempt.learnedFrom.length === 1 ? 'attempt' : 'attempts'}.</p>}
+      {!!row.attempt.invalidReplies && <p>Recovered from {row.attempt.recoveredReplies ?? 0} of {row.attempt.invalidReplies} invalid replies.</p>}
       <p className="ff-muted">{row.decisions} decisions{row.inferenceSource && ` · Model source: ${row.inferenceSource}`}</p>
       <div className="ff-actions">{row.replayEvents.map((action, index) => (
         <button type="button" key={action.event.id} data-testid={`inspect-attempt-event-${action.event.id}`}

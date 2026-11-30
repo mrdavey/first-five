@@ -1,3 +1,4 @@
+import { progressionSchema } from '../../src/campaign/progression.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { describeChangedPixels } from '../../src/inference/frame-change.ts';
@@ -518,4 +519,27 @@ test('click evidence distinguishes a local highlight from changes elsewhere in t
   after[0] = 255;
   assert.equal(compare().confinedToPointer, false);
   assert.match(compare().description, /2 of 100 pixels changed, within a 8 by 6 pixel rectangle at \(0, 0\)/);
+});
+
+test('private progression decisions use the constrained on-device model and include route and correction feedback', async () => {
+  const log = newLog();
+  const onDevice = fakeModel({ reply: { state: 'playing', seen: 'Bridge', advance: false, then: 'observe', move: 'ArrowRight' }, source: 'on_device' });
+  const binding = fakeBinding({ selector: onDevice, prefer: fakeModel() }, log);
+  const adapter = new FirebaseInferenceAdapter({ config, binding });
+  await adapter.prepareDevice(() => {});
+  const request = playRequest(false);
+  assert.ok(request.purpose === 'play');
+  request.input.progression = { controls: ['ArrowRight'], objective: 'Go further', memory: 'Take the red bridge', best: 'Bridge', };
+  request.input.correction = 'Use a listed move.';
+  request.input.moves = [{ label: 'Jump', action: { type: 'key', key: 'Space' }, expectedChange: 'Jump.' }];
+  const result = await adapter.generate(request);
+  assert.equal(result.trace.source, 'device');
+  assert.equal(log.modelParams.at(-1)?.mode, 'only_on_device');
+  const params = log.modelParams.at(-1)?.onDeviceParams;
+  assert.deepEqual(params, { promptOptions: { responseConstraint: progressionSchema(['ArrowRight']) } });
+  assert.equal(onDevice.calls.length, 1);
+  const prompt = onDevice.calls.at(-1)!.parts;
+  assert.match(prompt[0]?.text ?? '', /Take the red bridge/);
+  assert.match(prompt[0]?.text ?? '', /Use a listed move/);
+  assert.ok(prompt[1]?.inlineData);
 });

@@ -38,6 +38,7 @@ export const gameUrlSchema = z.string().trim().max(4_096).transform((value, ctx)
 
 const runInputSchema: z.ZodType<RunInput> = z.strictObject({
   gameUrl: gameUrlSchema,
+  mode: z.enum(['progression', 'scenarios']).optional(),
   instructions: z.string().trim().max(8_000).optional(),
   allowCloudFrames: z.boolean().optional(),
   limits: z.strictObject({
@@ -48,14 +49,14 @@ const runInputSchema: z.ZodType<RunInput> = z.strictObject({
 });
 
 export function normalizeRunInput(value: unknown): Pick<RunRecord, 'input' | 'limits'> {
-  const { gameUrl, instructions, allowCloudFrames, limits } = runInputSchema.parse(value);
+  const { gameUrl, mode, instructions, allowCloudFrames, limits } = runInputSchema.parse(value);
   const resolved: RunLimits = {
     scoredAttempts: limits?.scoredAttempts ?? DEFAULT_RUN_LIMITS.scoredAttempts,
-    maxDecisionsPerAttempt: limits?.maxDecisionsPerAttempt ?? DEFAULT_RUN_LIMITS.maxDecisionsPerAttempt,
-    maxAttemptMs: limits?.maxAttemptMs ?? DEFAULT_RUN_LIMITS.maxAttemptMs,
+    maxDecisionsPerAttempt: limits?.maxDecisionsPerAttempt ?? (mode === 'progression' ? 100 : DEFAULT_RUN_LIMITS.maxDecisionsPerAttempt),
+    maxAttemptMs: limits?.maxAttemptMs ?? (mode === 'progression' ? 300_000 : DEFAULT_RUN_LIMITS.maxAttemptMs),
   };
   return {
-    input: { gameUrl, allowCloudFrames: allowCloudFrames ?? false, ...(instructions ? { instructions } : {}) },
+    input: { gameUrl, ...(mode ? { mode } : {}), allowCloudFrames: allowCloudFrames ?? false, ...(instructions ? { instructions } : {}) },
     limits: resolved,
   };
 }

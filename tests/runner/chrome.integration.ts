@@ -559,3 +559,21 @@ test('headed controller launcher starts Chrome on-device model service for produ
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('progression reads the score only from a visible results panel with a replay control', async () => {
+  const { readVisibleResult } = await import('../../src/runner/visible-result.ts');
+  const browser = await chromium.launch({ channel: 'chrome' });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<main>Pause <button>Restart game</button></main><section hidden><h1>Game over</h1><b>8,525</b> POINTS <button>Run again</button></section>');
+    assert.equal(await page.evaluate(readVisibleResult), undefined);
+    await page.locator('section').evaluate(panel => { panel.removeAttribute('hidden'); });
+    const result = await page.evaluate(readVisibleResult);
+    assert.equal(result?.kind, 'loss');
+    assert.equal(result?.score, 8525);
+    await page.locator('section').evaluate(panel => { panel.style.opacity = '0'; });
+    assert.equal(await page.evaluate(readVisibleResult), undefined);
+    await page.setContent('<main>Victory! Final score: 16 <button>Play again</button></main>');
+    assert.equal((await page.evaluate(readVisibleResult))?.kind, 'completed');
+  } finally { await browser.close(); }
+});

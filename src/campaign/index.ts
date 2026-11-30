@@ -7,6 +7,7 @@ import type {
   InferenceRequest, RunInput, RunLimits, RunOptions, RunRecord, RunStore, Scenario, ScenarioDraft,
 } from '../contracts/index.ts';
 import { moveCandidates, resolveMoveDefinitions } from './moves.ts';
+import { actionLabel } from './progression.ts';
 import { playAttempt, summarizeAttempt } from './attempt.ts';
 import { checkInferenceTrace, errorMessage, isModelDecodeError, untilAborted } from './model.ts';
 import { ensureDiscoveryStartupLimitation } from './startup.ts';
@@ -130,6 +131,13 @@ export function createCampaign({ runner, inference, store }: CampaignDependencie
   async function plan(run: RunRecord, options: RunOptions): Promise<Scenario[]> {
     const { input, knowledge, limits } = run;
     if (!knowledge) throw new Error('Discovery knowledge must be saved before planning.');
+    if (input.mode === 'progression') {
+      return Array.from({ length: limits.scoredAttempts }, (_, index) => ({
+        id: createId('scenario'), kind: 'scored',
+        description: `Progression attempt ${index + 1}. Use earlier routes and try to reach a new milestone.`,
+        observableOutcome: 'Reach a visible win or loss, or record the furthest verified checkpoint.',
+      }));
+    }
     const drafts: ScenarioDraft[] = [];
     while (drafts.length < limits.scoredAttempts) {
       const count = Math.min(PLAN_GROUP_SIZE, limits.scoredAttempts - drafts.length);
@@ -204,6 +212,17 @@ export function createCampaign({ runner, inference, store }: CampaignDependencie
             const result = await playScenario(journal, scenario, discoveryLimits, options);
             discoveryResults.push(result);
             summaries.push(summarizeAttempt(scenario, result));
+            if (journal.run.input.mode === 'progression') {
+              // The play decisions already describe their visible checkpoints. Avoid another model turn.
+              const knowledge = {
+                controls: [...new Set(discoveryResults.flatMap(a => a.events.filter(e => e.result === 'applied').map(e => actionLabel(e.action))))],
+                objectives: ['Reach the furthest visible milestone.'],
+                triedPaths: discoveryResults.flatMap(a => a.checkpoint ? [a.checkpoint.scene] : []),
+                limitations: discoveryResults.filter(a => a.outcome?.stopReason === 'model-error').map(a => a.outcome!.observedOutcome),
+              };
+              await journal.save({ knowledge: ensureDiscoveryStartupLimitation(knowledge, discoveryResults) });
+              continue;
+            }
             let parsedKnowledge: DiscoveryKnowledge | undefined;
             for (let replyNumber = 1; replyNumber <= MAX_PLAN_REPLIES; replyNumber++) {
               try {
@@ -226,7 +245,7 @@ export function createCampaign({ runner, inference, store }: CampaignDependencie
               knowledge: ensureDiscoveryStartupLimitation(parsedKnowledge!, discoveryResults),
             });
           }
-          const moves = device.state === 'ready' ? await learnMoves(journal.run, discoveryResults, options) : [];
+          const moves = journal.run.input.mode !== 'progression' && device.state === 'ready' ? await learnMoves(journal.run, discoveryResults, options) : [];
           await journal.save({ phase: 'planning', ...(moves.length ? { moves } : {}) });
           const scenarios = await plan(journal.run, options);
           await journal.save({ phase: 'scored', scenarios: [...journal.run.scenarios, ...scenarios] });

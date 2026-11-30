@@ -32,6 +32,7 @@ export interface CapturedObservation {
 }
 
 export interface OpenAttempt {
+  readResultScreen?: boolean;
   runId: RunId;
   attemptId: AttemptId;
   gameUrl: string;
@@ -121,7 +122,8 @@ export type InferenceRequest =
       input: { instructions?: string; knowledge: DiscoveryKnowledge; count: number; existing: ScenarioDraft[] } }
   | { purpose: 'play'; route: 'device-preferred'; allowCloudFrames: boolean;
       input: { instructions?: string; knowledge?: DiscoveryKnowledge; moves?: LearnedMove[]; scenario: ScenarioDraft;
-        image: ModelImage; beforeFixedMove?: ModelImage; history: AttemptSummary['events'] } }
+        image: ModelImage; beforeFixedMove?: ModelImage; history: AttemptSummary['events']; correction?: string;
+        progression?: { objective: string; memory: string; best: string; controls: string[] } } }
   | { purpose: 'follow-up' | 'report'; route: 'cloud-only'; allowCloudFrames: boolean;
       input: InvestigationInput };
 

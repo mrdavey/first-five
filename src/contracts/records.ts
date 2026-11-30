@@ -42,6 +42,7 @@ export interface RunLimits {
 
 export interface RunInput {
   gameUrl: string;
+  mode?: 'progression' | 'scenarios';
   instructions?: string;
   /** The user authorized cloud fallback and sharing selected frames for analysis. */
   allowCloudFrames?: boolean;
@@ -102,6 +103,7 @@ export type EvidenceFile =
   | { id: EvidenceId; attemptId: AttemptId; kind: 'video'; mimeType: 'video/webm' | 'video/mp4' };
 
 export interface Observation {
+  result?: { kind: 'completed' | 'loss' | 'game-ended'; summary: string; score?: number };
   id: ObservationId;
   frameId: EvidenceId;
   capturedAt: string;
@@ -126,13 +128,16 @@ export interface ActionEvent extends ActionExecution {
   /** Capture can fail or be interrupted after an input has started. */
   afterObservationId?: ObservationId;
   expectedChange: string;
+  /** Several consecutive inputs can share one model decision. */
+  decisionNumber?: number;
+  learnedFromEvent?: EventId;
   observedChange?: string;
   inference: InferenceTrace;
 }
 
 export type AttemptStopReason =
   | 'completed' | 'loss' | 'blocked' | 'decision-limit' | 'time-limit'
-  | 'cancelled' | 'model-error' | 'browser-error';
+  | 'game-ended' | 'no-progress' | 'cancelled' | 'model-error' | 'browser-error';
 
 export interface AttemptOutcome {
   stopReason: AttemptStopReason;
@@ -140,7 +145,20 @@ export interface AttemptOutcome {
   endedAt: string;
 }
 
+export interface PlayCheckpoint {
+  score?: number;
+  observationId: ObservationId;
+  scene: string;
+  route: string[];
+}
+
 export interface AttemptRecord {
+  /** The player's best visible milestone, linked to its original frame. */
+  checkpoint?: PlayCheckpoint;
+  learnedFrom?: AttemptId[];
+  menuRoutes?: Array<{ screen: string; action: GameAction; eventId: EventId }>;
+  invalidReplies?: number;
+  recoveredReplies?: number;
   id: AttemptId;
   scenarioId: ScenarioId;
   startedAt: string;

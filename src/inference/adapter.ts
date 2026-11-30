@@ -1,4 +1,5 @@
 import { describePointerChange } from './frame-change.ts';
+import { progressionSchema } from '../campaign/progression.ts';
 import {
   assertCloudFramePolicy, MAX_CLOUD_FRAMES, modelOutputSchemas, parseReportCorrection, requiresDeviceOnly,
   selectCloudEvidenceAttempts,
@@ -104,6 +105,19 @@ function compactDiscoveryAttempts(attempts: AttemptSummary[]) {
  */
 export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
   const parts: ModelPart[] = [];
+  if (request.purpose === 'play' && request.input.progression) {
+    const { progression: p, instructions, image, history, correction } = request.input;
+    const recent = history.slice(-5).map(e => e.action.type === 'key' ? e.action.key : e.action.type);
+    return [{ text: [
+      'Play the pictured game as far as possible. Read the current screenshot. Reply as JSON.',
+      'Read the HUD. In seen, quote the visible score or a place name. advance = beyond the previous best landmark or score. Only report won/lost when the end screen is visible.',
+      'Choose move and then, the two consecutive inputs to execute. In gameplay steer first and use the second key to jump, interact or sprint as appropriate. Use then=observe to inspect before more input. For Start/Skip use Enter. A click requires normalized x,y within 0..1. At game over choose wait.',
+      `Keys: ${p.controls.join(', ')}. move also accepts click or wait.`,
+      `Controls supplied by player: ${instructions ?? ''}. Goal: ${p.objective}`,
+      `Repeat moves from the highest-scoring route and change moves that got you stuck. Previous attempts: ${p.memory || 'None'}. Best so far: ${p.best || 'None'}. Recent inputs: ${recent.join(', ')}.`,
+      correction,
+    ].filter(Boolean).join('\n') }, imagePart(image)];
+  }
   const rules = `You are a careful game playtester. Reply with ONLY valid JSON matching ${SHAPES[request.purpose]}. `
     + 'No prose, no markdown fences. Keep every string short and grounded in what you can observe.';
   if (request.purpose === 'discovery') {
@@ -146,7 +160,7 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
       ];
     }
     parts.push({ text: `${rules}\nInstructions: ${instructions ?? 'None supplied.'}\n`
-      + `Scenario: ${compact(scenario)}\nRelevant controls: ${compact(knowledge ?? {})}\n`
+      + `Scenario: ${compact(scenario)}\nRelevant controls: ${compact(knowledge ?? {})} ${request.input.correction ?? ''}\n`
       + `Recent actions: ${compact(history.slice(-8))}\n`
       + 'The next part is the current visible game frame. Every action reply MUST have top-level "type":"act" with an "action" object and "expectedChange" string (never put wait/key/click/scroll at the top level, and never output a key named observedChange). '
       + 'For arrow controls, use action.type "key" and put the chosen direction in action.key as ArrowUp, ArrowDown, ArrowLeft or ArrowRight. '
@@ -306,6 +320,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
   private readonly now: () => number;
   private ai: unknown = null;
   private deviceModel: GenerativeModelLike | null = null;
+  private progressionModels = new Map<boolean, { keys: string; model: GenerativeModelLike }>();
   private onDeviceModel: GenerativeModelLike | null = null;
   private cloudModel: GenerativeModelLike | null = null;
   private reviewModel?: GenerativeModelLike;
@@ -355,7 +370,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
       throw new Error('On-device model is unavailable. The screenshot was not sent to the cloud.');
     }
     const started = this.now();
-    const moves = request.purpose === 'play' ? request.input.moves : undefined;
+    const moves = request.purpose === 'play' && !request.input.progression ? request.input.moves : undefined;
     const tryFixed = request.purpose === 'play' && moves?.length &&
       this.status.state === 'ready' && !needsFullReview(request.input);
     if (tryFixed) {
@@ -372,12 +387,14 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
           mode: this.binding.modes.ONLY_ON_DEVICE,
           onDeviceParams: { promptOptions: { responseConstraint: moveDefinitionSchema(request.input.candidates) } },
         })
+      : request.purpose === 'play' && request.input.progression
+        ? this.getProgressionModel(deviceOnly, request.input.progression.controls)
       : request.route === 'cloud-only' ? this.getCloudModel()
         : deviceOnly ? this.getOnDeviceModel() : this.getDeviceModel();
     const parts = buildInferencePrompt(request);
     let measuredChange;
     const lastInput = request.purpose === 'play' ? request.input.history.at(-1) : undefined;
-    if (request.purpose === 'play' && request.input.beforeFixedMove &&
+    if (request.purpose === 'play' && !request.input.progression && request.input.beforeFixedMove &&
         lastInput?.action.type === 'click') {
       measuredChange = await describePointerChange(request.input.beforeFixedMove, request.input.image, lastInput.action);
       if (measuredChange) parts.push({ text: `Measured from these two images: ${measuredChange.description} `
@@ -386,7 +403,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     }
     let result: Awaited<ReturnType<GenerativeModelLike['generateContent']>>;
     try {
-      const compareFrames = request.purpose === 'play' && request.input.beforeFixedMove && this.status.state === 'ready';
+      const compareFrames = request.purpose === 'play' && !request.input.progression && request.input.beforeFixedMove && this.status.state === 'ready';
       const review = compareFrames ? await this.reviewMove(parts, signal) : undefined;
       result = review ?? await model.generateContent(parts, { signal });
     } catch (error) {
@@ -507,6 +524,19 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
       });
     }
     return this.deviceModel;
+  }
+
+  private getProgressionModel(privateFrames: boolean, controls: string[]): GenerativeModelLike {
+    const existing = this.progressionModels.get(privateFrames);
+    const keys = controls.join(' ');
+    if (existing?.keys === keys) return existing.model;
+    const model = this.binding.createModel(this.ensureAI(), {
+      mode: privateFrames ? this.binding.modes.ONLY_ON_DEVICE : this.binding.modes.PREFER_ON_DEVICE,
+      onDeviceParams: { promptOptions: { responseConstraint: progressionSchema(controls) } },
+      ...(!privateFrames ? { inCloudParams: { model: this.cloudModelName } } : {}),
+    });
+    this.progressionModels.set(privateFrames, { keys, model });
+    return model;
   }
 
   private getOnDeviceModel(): GenerativeModelLike {

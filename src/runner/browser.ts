@@ -1,3 +1,4 @@
+import { readVisibleResult } from './visible-result.ts';
 import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -23,6 +24,7 @@ class Attempt {
   readonly inflightRequests = new Set<object>();
   readonly video: VideoEvidence;
   readonly origin: string;
+  readonly readResultScreen: boolean;
   opening: Promise<void> = Promise.resolve();
   pending?: Promise<unknown>;
   closing?: Promise<VideoEvidence | null>;
@@ -42,6 +44,7 @@ class Attempt {
 
   constructor(input: OpenAttempt, root: string) {
     this.id = input.attemptId;
+    this.readResultScreen = input.readResultScreen === true;
     this.origin = new URL(input.gameUrl).origin;
     this.media = join(root, input.runId, 'media');
     this.journal = join(root, input.runId, this.id + '.jsonl');
@@ -249,7 +252,10 @@ export class ChromeRunner implements BrowserRunner {
       ...(attempt.webglAvailable !== undefined ? { webglAvailable: attempt.webglAvailable } : {}),
     };
     const evidence = { id: createId('evidence'), kind: 'frame', attemptId: attempt.id, mimeType: 'image/png' } as const;
-    const observation = { id: createId('observation'), frameId: evidence.id, capturedAt, ...viewport };
+    const result = attempt.readResultScreen ? await page.evaluate(readVisibleResult).catch(() => undefined) : undefined;
+    // Closing an attempt deliberately captures one last frame after Stop.
+    if (URL.parse(page.url())?.origin !== attempt.origin) throw new Error('The game left its original origin.');
+    const observation = { id: createId('observation'), frameId: evidence.id, capturedAt, ...viewport, ...(result ? { result } : {}) };
     await writeFile(join(attempt.media, evidence.id + '.png'), buffer, { flag: 'wx', mode: 0o600 });
     await attempt.log({ type: 'frame', observation, evidence, afterActionId: attempt.afterAction, diagnostics });
     attempt.latest = { id: observation.id, time };

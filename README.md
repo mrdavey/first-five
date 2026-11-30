@@ -2,6 +2,8 @@
 
 First Five playtests browser games using Gemini Nano 4 in desktop Chrome and Cloud Gemini through Firebase AI Logic. Paste a playable game URL and click **Start playtest**. The AI learns the controls from the screen, plays 20 scenarios by default, and records what happens. Choose **View evidence** beneath a finding to replay the cited action and compare its before and after screenshots.
 
+Open **Test settings** and select **Play for progression across attempts** to keep playing beyond individual scenario goals. Each fresh attempt receives earlier checkpoint and route notes. Nano can choose a short sequence of inputs per decision. The attempt history shows how it ended, the game’s visible final score when available, the player's checkpoint, and any invalid replies it recovered from.
+
 Built for the **Firebase Hybrid AI Hackathon (#BuildHybridAI 2026)** ([official competition rules](https://firebasehybridaihackathon.devpost.com/rules)). Licensed under the [Apache License 2.0](LICENSE).
 
 ## Local setup

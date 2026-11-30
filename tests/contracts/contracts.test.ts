@@ -223,3 +223,15 @@ test('learned moves have distinct bounded labels and executable inputs', () => {
     input: { controls: ['right'], candidates: [] },
   }), true);
 });
+
+test('progression defaults, explicit budgets and checkpoint references survive storage', async () => {
+  const { PROGRESSION_EXAMPLE } = await import('../../src/contracts/examples.ts');
+  const input = { gameUrl: 'http://localhost:4173', mode: 'progression' };
+  const defaults = normalizeRunInput(input);
+  assert.equal(defaults.limits.maxDecisionsPerAttempt, 100);
+  assert.equal(defaults.limits.maxAttemptMs, 300_000);
+  assert.equal(normalizeRunInput({ ...input, limits: { maxDecisionsPerAttempt: 10 } }).limits.maxDecisionsPerAttempt, 10);
+  const attempt = structuredClone(PROGRESSION_EXAMPLE);
+  assert.ok(attempt.observations.some(o => o.id === attempt.checkpoint?.observationId));
+  assert.ok(attempt.learnedFrom?.includes('attempt_controls'));
+});

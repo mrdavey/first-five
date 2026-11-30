@@ -61,6 +61,7 @@ export function ControllerApp({
   const [allowCloudFrames, setAllowCloudFrames] = useState<boolean>(
     () => initialRun?.input.allowCloudFrames ?? false,
   );
+  const [progression, setProgression] = useState(initialRun?.input.mode === 'progression');
   const [scoredAttemptsInput, setScoredAttemptsInput] = useState<string>(
     () => String(initialRun?.limits.scoredAttempts ?? DEFAULT_RUN_LIMITS.scoredAttempts),
   );
@@ -130,6 +131,7 @@ export function ControllerApp({
   function applyLoadedRun(loaded: RunRecord): void {
     setRun(loaded);
     setGameUrl(loaded.input.gameUrl);
+    setProgression(loaded.input.mode === 'progression');
     setInstructions(loaded.input.instructions ?? '');
     setAllowCloudFrames(loaded.input.allowCloudFrames);
     setScoredAttemptsInput(String(loaded.limits.scoredAttempts));
@@ -194,6 +196,7 @@ export function ControllerApp({
         gameUrl,
         ...(instructions.trim() ? { instructions } : {}),
         allowCloudFrames,
+        ...(progression ? { mode: 'progression' } : {}),
         limits: { scoredAttempts: parsedBudget },
       });
     } catch (error) {
@@ -225,9 +228,7 @@ export function ControllerApp({
     // preserves transient user activation for on-device Gemini Nano preparation.
     const runPromise = service.start(
       {
-        gameUrl: normalized.input.gameUrl,
-        ...(normalized.input.instructions ? { instructions: normalized.input.instructions } : {}),
-        allowCloudFrames: normalized.input.allowCloudFrames,
+        ...normalized.input,
         limits: normalized.limits,
       },
       {
@@ -454,6 +455,8 @@ export function ControllerApp({
                   <label className="ff-field">Control hints (optional)
                     <textarea name="instructions" rows={2} value={instructions} onChange={e => setInstructions(e.target.value)} />
                   </label>
+                  <label className="ff-checkbox"><input type="checkbox" checked={progression}
+                    onChange={e => setProgression(e.target.checked)} />Play for progression across attempts</label>
                 </div>
               </details>
               <details>
