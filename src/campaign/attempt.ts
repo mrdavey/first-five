@@ -6,7 +6,7 @@ import type {
 import { checkInferenceTrace, errorMessage, isModelDecodeError, untilAborted } from './model.ts';
 import { createStartupTracker, isStartupWaitDecision } from './startup.ts';
 
-import { confirmResult, compactRoute, recordCheckpoint, controlList, frameDifference, frameSample, lessons, MenuMemory, ProgressWatch, parseProgression, screenKey } from './progression.ts';
+import { confirmResult, compactRoute, holdEscapeKey, recordCheckpoint, controlList, frameDifference, frameSample, lessons, MenuMemory, ProgressWatch, parseProgression, screenKey } from './progression.ts';
 
 const RECENT_ACTIONS = 8;
 const MAX_INVALID_DECISIONS = 2;
@@ -56,7 +56,6 @@ export async function playAttempt(
   if (memory) attempt.learnedFrom = memory.ids;
   let correction: string | undefined;
   let terminal: string | undefined;
-  let inMenu = false;
   const menus = progression ? new MenuMemory(run) : undefined;
   const watch = new ProgressWatch(performance.now());
   let tryEscape = false;
@@ -155,18 +154,13 @@ export async function playAttempt(
           } else {
             terminal = undefined;
             let [first, ...rest] = plan.actions;
-            // On first entering a menu, activate its focused button before trying guessed coordinates.
             if (previousRoute) {
               first = previousRoute.action;
               fromEvent = previousRoute.eventId;
               rest = [];
-            } else if (!inMenu && plan.state === 'menu' && first?.type === 'click') {
-              first = { type: 'key', key: 'Enter' };
-              rest = [];
             }
-            inMenu = plan.state === 'menu';
             if (tryEscape && plan.state === 'playing' && first?.type === 'key' && first.key !== 'Enter') {
-              first = { ...first, holdMs: 800 };
+              first = holdEscapeKey(first);
               rest = [];
             }
             tryEscape = false;

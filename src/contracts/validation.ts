@@ -87,6 +87,7 @@ export function parseReportCorrection(value: unknown): ReportCorrectionFeedback 
 export const modelOutputSchemas: { [Purpose in keyof InferenceOutputs]: z.ZodType<InferenceOutputs[Purpose]> } = {
   discovery: z.strictObject({
     controls: z.array(text),
+    keys: z.array(text).optional(),
     objectives: z.array(text),
     triedPaths: z.array(text),
     limitations: z.array(text),

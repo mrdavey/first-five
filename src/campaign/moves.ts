@@ -1,11 +1,15 @@
-import type { ActionEvent, GameAction, LearnedMove, MoveCandidate, MoveDefinition } from '../contracts/index.ts';
+import { gameActionSchema } from '../contracts/index.ts';
+import type { ActionEvent, DiscoveryKnowledge, GameAction, LearnedMove, MoveCandidate, MoveDefinition } from '../contracts/index.ts';
 
 const arrowKeys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
 const namedKeys = [...arrowKeys, 'Enter', 'Escape', 'Tab', 'Backspace', 'Delete', 'Shift', 'Home', 'End', 'PageUp', 'PageDown', 'Space'];
 const namedKeyLookup = new Map(namedKeys.map(key => [key.toLowerCase(), key]));
 
 /** Bind model choices to inputs the player saw or learned during discovery. */
-export function moveCandidates(controls: string[], observed: Array<Pick<ActionEvent, 'action' | 'expectedChange'>>): MoveCandidate[] {
+export function moveCandidates(
+  { controls, keys }: Pick<DiscoveryKnowledge, 'controls' | 'keys'>,
+  observed: Array<Pick<ActionEvent, 'action' | 'expectedChange'>>,
+): MoveCandidate[] {
   const candidates = new Map<string, MoveCandidate>();
   function add(action: GameAction, hint?: string) {
     const identity = JSON.stringify(action);
@@ -14,7 +18,18 @@ export function moveCandidates(controls: string[], observed: Array<Pick<ActionEv
       action.type + ' ' + (candidates.size + 1);
     candidates.set(identity, { id, action, hint });
   }
-  for (const { action, expectedChange } of observed) add(action, expectedChange);
+  for (const { action, expectedChange } of observed) {
+    if (action.type === 'key' && keys && !keys.includes(action.key)) continue;
+    add(action, expectedChange);
+  }
+  if (keys !== undefined) {
+    for (const key of keys) {
+      const parsed = gameActionSchema.safeParse({ type: 'key', key });
+      if (parsed.success) add(parsed.data);
+    }
+    return [...candidates.values()];
+  }
+  // Discovery replies from earlier versions express keyboard bindings in prose.
   for (const control of controls) {
     for (const token of control.match(/[A-Za-z0-9]+/g) ?? []) {
       const canonical = namedKeyLookup.get(token.toLowerCase());

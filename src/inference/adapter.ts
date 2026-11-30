@@ -27,13 +27,10 @@ export interface FirebaseAdapterOptions {
 }
 
 const SHAPES: Record<InferenceRequest['purpose'], string> = {
-  discovery: '{"controls":["..."],"objectives":["..."],"triedPaths":["..."],"limitations":["..."]}',
+  discovery: '{"controls":["..."],"keys":["..."],"objectives":["..."],"triedPaths":["..."],"limitations":["..."]}',
   'learn-moves': 'an array of move definitions',
   plan: '[{"description":"...","observableOutcome":"..."}]',
-  play: '{"type":"act","action":{"type":"wait","durationMs":2000},"expectedChange":"..."} or '
-    + '{"type":"act","action":{"type":"key","key":"Enter"},"expectedChange":"...","previousObservedChange":"..."} or '
-    + '{"type":"act","action":{"type":"key","key":"d","holdMs":400},"expectedChange":"...","previousObservedChange":"..."} or '
-    + '{"type":"act","action":{"type":"click","x":0.25,"y":0.58},"expectedChange":"...","previousObservedChange":"..."} or '
+  play: '{"type":"act","action":{"type":"key","key":"<learned key>"},"expectedChange":"...","previousObservedChange":"..."} or '
     + '{"type":"finish","outcome":"completed"|"loss"|"blocked","detail":"...","previousObservedChange":"..."}',
   'follow-up': '{"description":"...","observableOutcome":"...","rationale":"..."} or null',
   report: '{"summary":"...","findings":[{"title":"...","description":"...","eventIds":[]}],'
@@ -111,7 +108,7 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
     return [{ text: [
       'Play the pictured game as far as possible. Read the current screenshot. Reply as JSON.',
       'Read the HUD. In seen, quote the visible score or a place name. advance = beyond the previous best landmark or score. Only report won/lost when the end screen is visible.',
-      'Choose move and then, the two consecutive inputs to execute. In gameplay steer first and use the second key to jump, interact or sprint as appropriate. Use then=observe to inspect before more input. For Start/Skip use Enter. A click requires normalized x,y within 0..1. At game over choose wait.',
+      'Choose move and then, the two consecutive inputs to execute. Choose inputs supported by the visible game or player hints. Use then=observe to inspect before more input. Start or skip using the visible control. A click requires normalized x,y within 0..1. At game over choose wait.',
       `Keys: ${p.controls.join(', ')}. move also accepts click or wait.`,
       `Controls supplied by player: ${instructions ?? ''}. Goal: ${p.objective}`,
       `Repeat moves from the highest-scoring route and change moves that got you stuck. Previous attempts: ${p.memory || 'None'}. Best so far: ${p.best || 'None'}. Recent inputs: ${recent.join(', ')}.`,
@@ -124,6 +121,8 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
     const { instructions, attempts } = request.input;
     parts.push({ text: `${rules}\nInstructions: ${instructions ?? 'None supplied.'}\n`
       + `Opening attempts: ${compact(compactDiscoveryAttempts(attempts))}\n`
+      + 'List the individual keyboard bindings shown or confirmed in this game in keys. Use the actual key names, '
+      + 'including letters or punctuation, and [] when no keyboard binding was learned. '
       + 'Report controls, objectives, tried paths and limitations, recording any persistent startup or loading failure in limitations.' });
   } else if (request.purpose === 'learn-moves') {
     const { instructions, controls } = request.input;
@@ -163,13 +162,13 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
       + `Scenario: ${compact(scenario)}\nRelevant controls: ${compact(knowledge ?? {})} ${request.input.correction ?? ''}\n`
       + `Recent actions: ${compact(history.slice(-8))}\n`
       + 'The next part is the current visible game frame. Every action reply MUST have top-level "type":"act" with an "action" object and "expectedChange" string (never put wait/key/click/scroll at the top level, and never output a key named observedChange). '
-      + 'For arrow controls, use action.type "key" and put the chosen direction in action.key as ArrowUp, ArrowDown, ArrowLeft or ArrowRight. '
+      + 'Use a key action with the learned key name and optional holdMs, or a click or scroll action at the '
+      + 'visible target. Use normalized x and y from 0 to 1. For scrolling include deltaX and deltaY in pixels. '
       + 'If the frame shows a loading bar, loading/splash screen, or blank startup frame without an error message, '
       + 'do NOT finish: return {"type":"act","action":{"type":"wait","durationMs":2000},"expectedChange":"The game finishes loading and shows a menu or gameplay."}. '
-      + 'If a title panel or visible start/play/skip/continue button is covering gameplay, do NOT use click until key "Enter" appears in Recent actions: '
-      + 'first return {"type":"act","action":{"type":"key","key":"Enter"},"expectedChange":"Activate the visible start or skip button."}; '
-      + 'only if key "Enter" is already in Recent actions and the same menu stayed open, click the button center at its true position (never repeat a missed click coordinate). '
-      + 'Once in live gameplay with HUD or active scene and no menu button covering play, do NOT click or press Enter — use the gameplay controls from Instructions (for example steering or sprint keys with holdMs 400, or action keys). '
+      + 'For menus and gameplay, choose the input indicated by the current screen, learned controls, and user '
+      + 'instructions. Click a visible button at its center or use its indicated shortcut. If an input missed, '
+      + 'recheck the target and the result before trying again. '
       + 'Use finish with "loss" ONLY after gameplay began and reached an ordinary defeat/game-over state; '
       + 'use "blocked" only for an explicit load/runtime error or startup stuck after repeated waits.' });
     if (request.input.moves?.length) {
@@ -428,7 +427,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     const source = mapInferenceSource(result.response.inferenceSource, request.route, deviceOnly);
     return {
       output: request.purpose === 'play' && request.input.knowledge
-        ? normalizeArrowControl(output, request.input.knowledge.controls) : output,
+        ? normalizeArrowControl(output, request.input.knowledge.keys ?? request.input.knowledge.controls) : output,
       trace: {
         route: request.route,
         source,

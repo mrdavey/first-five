@@ -853,3 +853,12 @@ test('a confirmed visible result cancels a queued key, records its score and car
   }
   assert.equal(earlierScore, true);
 });
+
+test('progression respects a visible menu click in a pointer-driven game', async () => {
+  const { campaign } = createHarness(({ input }) => reply(input.history.length
+    ? { state: 'won', move: 'wait', then: 'observe', seen: 'Victory screen', advance: true }
+    : { state: 'menu', move: 'click', then: 'observe', x: 0.3, y: 0.7, seen: 'Start button', advance: false }));
+  const run = await campaign.start({ ...game, mode: 'progression', instructions: 'Click the red button.' },
+    { signal: new AbortController().signal });
+  for (const a of run.attempts) assert.deepEqual(a.events.map(e => e.action), [{ type: 'click', x: 0.3, y: 0.7 }]);
+});

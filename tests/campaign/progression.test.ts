@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { frameDifference, parseProgression, ProgressWatch } from '../../src/campaign/progression.ts';
+import { gameActionSchema, INPUT_LIMITS } from '../../src/contracts/index.ts';
+import { controlList, frameDifference, holdEscapeKey, parseProgression, ProgressWatch } from '../../src/campaign/progression.ts';
 
 test('batches bounded gameplay controls and returns to the model at menus, waits and clicks', () => {
   const parse = (move: string, then = 'observe', state = 'playing') => parseProgression({
@@ -43,10 +44,21 @@ test('reuses a menu choice only after it led to gameplay and the same screen ret
 
 test('a changing HUD keeps a stalled game running and gives the player chances to escape', () => {
   const key = { type: 'key', key: 'ArrowLeft' } as const;
+  assert.equal(gameActionSchema.safeParse(holdEscapeKey(key)).success, true);
+  assert.deepEqual(holdEscapeKey(key), { ...key, holdMs: INPUT_LIMITS.holdMs });
   const watch = new ProgressWatch(0);
   const outcomes = Array.from({ length: 40 }, (_, i) => watch.observe(0.001, false, key, 2000 * (i + 1)));
   assert.ok(outcomes.includes('escape'));
   assert.ok(!outcomes.includes('frozen'));
   for (let i = 1; i <= 22; i++) assert.notEqual(watch.observe(0, true, key, 80_000 + i * 2000), 'frozen');
   assert.equal(watch.observe(0, true, key, 126_000), 'frozen');
+});
+
+test('progression honors known pointer-only games and remapped bindings', async () => {
+  const { RUN_EXAMPLES } = await import('../../src/contracts/examples.ts');
+  const run = structuredClone(RUN_EXAMPLES.completed);
+  run.knowledge!.keys = [];
+  assert.deepEqual(controlList(run), []);
+  run.knowledge!.keys = ['j', ';'];
+  assert.deepEqual(controlList(run), ['j', ';']);
 });

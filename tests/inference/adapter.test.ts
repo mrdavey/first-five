@@ -291,7 +291,8 @@ test('prompts include the image once, cap selected frames, and reject invalid sc
   assert.match(play[0]?.text ?? '', /"type":"wait","durationMs":2000/);
   assert.match(play[0]?.text ?? '', /"outcome":"completed"\|"loss"\|"blocked"/);
   assert.match(play[0]?.text ?? '', /loading bar, loading\/splash screen/i);
-  assert.match(play[0]?.text ?? '', /visible start\/play\/skip\/continue button/i);
+  assert.match(play[0]?.text ?? '', /menus and gameplay, choose the input indicated by the current screen/i);
+  assert.doesNotMatch(play[0]?.text ?? '', /do NOT (?:use click|click or press Enter)|steering or sprint|"x":0\.25/i);
   const discoveryPrompt = buildInferencePrompt({
     purpose: 'discovery',
     route: 'device-preferred',
@@ -450,7 +451,7 @@ test('Nano builds its own move set from discovered inputs, preserving holds and 
   const traceInput = { type: 'key', key: 'd', holdMs: 400 } as const;
   const close = { type: 'click', x: 0.875, y: 0.125 } as const;
   const controls = ['Arrow keys and WASD steer.', 'Close Help with a click.'];
-  const candidates = moveCandidates(controls, [
+  const candidates = moveCandidates({ controls }, [
     { action: traceInput, expectedChange: 'The car turns.' }, { action: close, expectedChange: 'Help closes.' },
   ]);
   const reply = await adapter.generate({
@@ -542,4 +543,28 @@ test('private progression decisions use the constrained on-device model and incl
   assert.match(prompt[0]?.text ?? '', /Take the red bridge/);
   assert.match(prompt[0]?.text ?? '', /Use a listed move/);
   assert.ok(prompt[1]?.inlineData);
+});
+
+test('a remapped rhythm game keeps its discovered keys and filters unsupported inputs', () => {
+  const observed = { type: 'key', key: 'j', holdMs: 180 } as const;
+  const candidates = moveCandidates({
+    controls: ['Hit the left and right notes on the beat.'],
+    keys: ['j', ';', '[', 'Control+L'],
+  }, [{ action: observed, expectedChange: 'The sustained note lights up.' }]);
+  assert.deepEqual(candidates.map(candidate => candidate.action), [
+    observed, { type: 'key', key: 'j' }, { type: 'key', key: ';' }, { type: 'key', key: '[' },
+  ]);
+});
+
+test('a pointer-only game can click and scroll without inheriting keyboard bindings from its UI text', () => {
+  const click = { type: 'click', x: 0.22, y: 0.67 } as const;
+  const scroll = { type: 'scroll', x: 0.42, y: 0.67, deltaX: 0, deltaY: 320 } as const;
+  const candidates = moveCandidates({
+    controls: ['A click selects a card. Scroll to the end of the Space deck.'], keys: [],
+  }, [
+    { action: { type: 'key', key: 'Enter' }, expectedChange: 'The card flips.' },
+    { action: click, expectedChange: 'The card flips.' },
+    { action: scroll, expectedChange: 'The next row appears.' },
+  ]);
+  assert.deepEqual(candidates.map(candidate => candidate.action), [click, scroll]);
 });

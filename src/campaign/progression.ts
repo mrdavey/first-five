@@ -1,6 +1,7 @@
 import { z } from 'zod';
+import { moveCandidates } from './moves.ts';
 import { untilAborted } from './model.ts';
-import { gameActionSchema } from '../contracts/index.ts';
+import { gameActionSchema, INPUT_LIMITS } from '../contracts/index.ts';
 import type { AttemptRecord, CapturedObservation, GameAction, ModelImage, ObservationId, RunRecord } from '../contracts/index.ts';
 
 // A single required choice also works on small models that otherwise return an empty action list.
@@ -23,9 +24,13 @@ const replySchema = z.strictObject({
 });
 
 export function controlList(run: RunRecord): string[] {
-  const described = [run.input.instructions, ...(run.knowledge?.controls ?? [])].join(' ');
-  const letters = [...described.matchAll(/\b([a-z0-9])\b/gi)].map(m => m[1]!.toLowerCase());
-  return [...new Set(['Enter', 'Space', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Shift', ...letters])];
+  const controls = [...(run.knowledge?.controls ?? [])];
+  if (run.input.instructions) controls.unshift(run.input.instructions);
+  const candidates = moveCandidates({ controls, keys: run.knowledge?.keys }, []);
+  const keys = candidates.flatMap(move => move.action.type === 'key' ? [move.action.key] : []);
+  if (run.knowledge?.keys !== undefined) return keys;
+  // Preserve ordinary menu/navigation inputs while discovery is incomplete.
+  return [...new Set(['Enter', 'Space', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Shift', ...keys])];
 }
 
 export function parseProgression(value: unknown, controls: readonly string[]) {
@@ -41,6 +46,10 @@ export function parseProgression(value: unknown, controls: readonly string[]) {
   });
   const batch = reply.state === 'playing' ? actions : actions.slice(0, 1);
   return { ...reply, actions: batch };
+}
+
+export function holdEscapeKey(action: Extract<GameAction, { type: 'key' }>): GameAction {
+  return { ...action, holdMs: INPUT_LIMITS.holdMs };
 }
 
 export function actionLabel(a: GameAction): string {

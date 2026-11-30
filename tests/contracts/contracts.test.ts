@@ -235,3 +235,10 @@ test('progression defaults, explicit budgets and checkpoint references survive s
   assert.ok(attempt.observations.some(o => o.id === attempt.checkpoint?.observationId));
   assert.ok(attempt.learnedFrom?.includes('attempt_controls'));
 });
+
+test('discovery accepts new keyboard bindings, pointer-only knowledge and older summaries', () => {
+  const knowledge = { controls: ['Strike a note.'], objectives: [], triedPaths: [], limitations: [] };
+  for (const value of [knowledge, { ...knowledge, keys: ['j', ';'] }, { ...knowledge, keys: [] }]) {
+    assert.deepEqual(parseModelOutput('discovery', value), value);
+  }
+});
