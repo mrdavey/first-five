@@ -81,6 +81,7 @@ async function openSession(query: string): Promise<Session> {
 async function runPlaytest(page: Page, options: {
   gameUrl: string;
   scored: number;
+  direct?: boolean;
   concurrency?: number;
   instructions?: string;
   allowCloudFrames?: boolean;
@@ -102,7 +103,11 @@ async function runPlaytest(page: Page, options: {
     await page.locator('summary').filter({ hasText: 'Frame sharing' }).click();
     await page.getByLabel('Share selected game frames with Cloud Gemini').check();
   }
-  await page.getByTestId('playtest-button').click();
+  if (options.direct) {
+    await page.getByRole('button', { name: 'Start playtest' }).press('Enter');
+    return;
+  }
+  await page.getByRole('button', { name: 'Demonstrate play' }).click();
   await page.getByAltText('Playable game').press('ArrowRight');
   await page.getByRole('button', { name: 'Finished demonstrating', exact: true }).click();
   await page.getByRole('heading', { name: 'What First Five learned' }).waitFor();
@@ -258,24 +263,28 @@ test('broken fixture: one autonomous discovery attempt, 20 scored attempts, one 
   }
 });
 
-test('clean twin: no stuck-Help claim and ordinary losses stay out of the report', {
+test('direct start learns the clean twin without a demonstration or control hints and reports ordinary losses correctly', {
   timeout: 240_000,
 }, async () => {
   const session = await openSession('actionDelayMs=140');
   try {
     await runPlaytest(session.page, {
       gameUrl: `${fixtureUrl}/tap-a?seed=1`,
-      scored: 3,
-      instructions: 'Close the Help dialog with the visible x button, then click a tile.',
+      scored: 3, direct: true,
     });
     await waitForPhase(session.page, 'Completed');
     const run = await latestRun(session.page);
     assert.equal(run.phase, 'completed');
+    assert.equal(run.demonstration, undefined);
+    assert.equal(run.input.instructions, undefined);
+    assert.equal(run.scenarios.filter(scenario => scenario.kind === 'discovery').length, 2);
+    assert.ok(run.attempts[0]?.observations.length && run.attempts[1]?.observations.length);
     assert.equal(run.report?.findings.length, 0, 'a working Help close produces no finding');
     assert.equal(run.followUp.status, 'skipped');
     assert.ok(!/stays open|stuck|defect/i.test(run.report!.summary));
-    assert.equal(contextOpenings(session.root, run.id), 4);
+    assert.equal(contextOpenings(session.root, run.id), 5);
     const state = await readFakeState(session.page);
+    assert.equal(state.cloudFrameRequests, 0);
     assert.deepEqual(state.leaks, []);
   } finally {
     await session.close();

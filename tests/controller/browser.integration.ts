@@ -35,7 +35,7 @@ async function demonstrateAndStart(page: Page) {
       async learn(_capture, input) { return { ...lesson, gameUrl: input.gameUrl }; },
     };
   }, { lesson: DEMONSTRATION_EXAMPLE, jpeg: liveFrameBase64 });
-  await page.getByTestId('playtest-button').press('Enter');
+  await page.getByRole('button', { name: 'Demonstrate play' }).press('Enter');
   await page.getByAltText('Playable game').press('ArrowRight');
   await page.getByRole('button', { name: 'Finished demonstrating', exact: true }).click();
   await page.getByRole('button', { name: 'Start playtest' }).press('Enter');
@@ -337,6 +337,7 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
           },
           service: {
             async start(input, options) {
+              if (options.demonstration) throw new Error('Unexpected demonstration in direct start.');
               state.userActivationOnStart = Boolean(navigator.userActivation?.isActive);
               state.receivedInputs.push(input);
 
@@ -443,6 +444,8 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       await urlInput.press('Tab');
       assert.equal(await page.getByTestId('playtest-button').evaluate(el => el === document.activeElement), true);
       await page.keyboard.press('Tab');
+      assert.equal(await page.getByRole('button', { name: 'Demonstrate play' }).evaluate(el => el === document.activeElement), true);
+      await page.keyboard.press('Tab');
       await page.keyboard.press('Enter');
       const scenarios = page.getByLabel('Scenarios', { exact: true });
       await scenarios.fill('4');
@@ -476,7 +479,7 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       await share.press('Space');
       assert.match(await page.getByTestId('cloud-frame-disclosure').innerText(), /may receive text and game frames/);
       await share.press('Space');
-      await demonstrateAndStart(page);
+      await page.getByTestId('playtest-button').press('Enter');
       await page.getByRole('button', { name: 'Metrics', exact: true }).press('Enter');
       await page.getByRole('heading', { name: 'Run metrics' }).waitFor();
       assert.match(await page.locator('.ff-metrics').innerText(), /40 MiB/);
@@ -634,7 +637,7 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
 });
 
 test('exercises Stop cancellation, strict local-only unavailability, cloud fallback, empty findings, and reopening a failed run to Retry Report', async () => {
-  const context = await browser.newContext({ viewport: { width: 1200, height: 820 } });
+  const context = await browser.newContext({ viewport: { width: 1200, height: 820 }, hasTouch: true });
 
   try {
     await context.addInitScript(
@@ -790,8 +793,13 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
       await page.goto(controllerBaseUrl, { waitUntil: 'networkidle' });
 
       // 1. Run #1: Cloud Frames OFF (default) -> verify strict privacy unavailability notice & no retry on setup failure.
+      await page.setViewportSize({ width: 375, height: 812 });
       await page.getByLabel('Game URL').fill('http://localhost:4173/tap-a');
-      await demonstrateAndStart(page);
+      for (const name of ['Start playtest', 'Demonstrate play']) {
+        const box = await page.getByRole('button', { name, exact: true }).boundingBox();
+        assert.ok(box && box.x >= 0 && box.x + box.width <= 375);
+      }
+      await page.getByRole('button', { name: 'Start playtest' }).tap();
       await page.getByTestId('fallback-notice').waitFor({ state: 'visible' });
       assert.match(
         await page.getByTestId('fallback-notice').innerText(),

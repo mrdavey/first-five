@@ -76,6 +76,8 @@ p, span, strong, li { overflow-wrap: anywhere; }
 .ff-field .ff-select-wrap { justify-self: start; }
 .ff-field { display: grid; gap: 5px; color: var(--secondary); }
 .ff-entry { align-items: stretch; margin: -4px 0 4px; }
+.ff-entry-actions { display: flex; gap: 8px; flex-wrap: wrap; flex: none; }
+.ff-entry-actions button { white-space: nowrap; }
 .ff-entry input, textarea { width: 100%; min-width: 0; }
 input[type="number"] { width: 8em; }
 input[type="checkbox"], progress { accent-color: var(--accent); }
@@ -138,7 +140,8 @@ progress { width: 100%; height: 7px; }
   .ff-header .ff-actions, .ff-entry { flex-wrap: wrap; }
   .ff-history { flex-wrap: wrap; }
   .ff-select { max-width: 180px; }
-  .ff-entry .ff-primary { flex-grow: 1; }
+  .ff-entry-actions { width: 100%; }
+  .ff-entry-actions button { flex-grow: 1; }
   .ff-frames-pair, .ff-attempt-trigger { grid-template-columns: 1fr; }
   .ff-attempt-trigger { gap: 4px; }
 }

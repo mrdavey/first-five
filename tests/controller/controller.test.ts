@@ -386,13 +386,13 @@ test('private report retry plays one reserved follow-up and reuses its result af
   }
 });
 
-test('a new controller playtest requires a reviewed demonstration of the same game', async () => {
+test('an optional demonstration must contain an input from the same game', async () => {
   const service = createPlaytestService(reportOnlyBridge(RUN_EXAMPLES.setup), {
     async prepareDevice() { throw new Error('Should not prepare'); },
     async generate() { throw new Error('Should not generate'); },
   });
   const input = { gameUrl: 'https://game.test/' };
   const options = { signal: new AbortController().signal };
-  await assert.rejects(service.start(input, options), /Demonstrate this game/);
-  await assert.rejects(service.start(input, { ...options, demonstration: DEMONSTRATION_EXAMPLE }), /Demonstrate this game/);
+  await assert.rejects(service.start(input, { ...options, demonstration: DEMONSTRATION_EXAMPLE }), /input from this game/);
+  await assert.rejects(service.start(input, { ...options, demonstration: { ...DEMONSTRATION_EXAMPLE, gameUrl: input.gameUrl, actions: [] } }), /input from this game/);
 });

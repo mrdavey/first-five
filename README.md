@@ -2,7 +2,7 @@
 
 <img src="docs/submission/first-five-logo.png" alt="First Five logo" width="480">
 
-First Five playtests browser games using Gemini Nano 4 in desktop Chrome and Cloud Gemini through Firebase AI Logic. Paste a playable game URL, choose **Demonstrate play**, and play in the First Five window. Select **Finished demonstrating** to see what the model learned. Choose **Keep demonstrating** for another fresh round or **Start playtest** to hand over. First Five checks the demonstrated controls, then spends its budget of 20 scored attempts on playthroughs, exploration and fresh attempts to reproduce failures. Choose **View evidence** beneath a finding to replay the cited action and compare its before and after screenshots.
+First Five playtests browser games using Gemini Nano 4 in desktop Chrome and Cloud Gemini through Firebase AI Logic. Paste a playable game URL and choose **Start playtest**. First Five reads the game screen, tries the visible controls in two discovery plays, then spends its default budget of 20 scored attempts on playthroughs, exploration and fresh attempts to reproduce failures. Choose **View evidence** beneath a finding to replay the cited action and compare its before and after screenshots.
 
 Progression is on by default. The first player pursues the game's visible objective. As plays finish, later players try new milestones, approaches and recovery paths. They locate targets again on each layout. For a batch of short preplanned checks, clear **Play for progression across attempts** in **Test settings**.
 
@@ -12,7 +12,7 @@ Built for the **Firebase Hybrid AI Hackathon (#BuildHybridAI 2026)** ([official 
 
 ## Local setup
 
-The default playtest needs Gemini Nano downloaded in the Chrome profile that First Five opens. On first use, choose **Finished demonstrating** after demonstrating a control to start the download. [Gemini Nano setup and troubleshooting](docs/setup.md#download-and-check-gemini-nano)
+The default playtest needs Gemini Nano downloaded in the Chrome profile that First Five opens. On first use, **Start playtest** can start the model download. [Gemini Nano setup and troubleshooting](docs/setup.md#download-and-check-gemini-nano)
 
 Configure Firebase once and reuse it across games. First Five and the game can both run on your computer.
 
@@ -25,13 +25,13 @@ From a coding agent with access to the checkout, paste this prompt.
 
 ## After setup
 
-Notes under **What First Five learned** become the playtest instructions. For example, “Open Controls first” gives discovery a different first goal. On a menu, the model can select a visible caption and click its position. First Five can also read English captions drawn on a canvas locally.
+To guide discovery, add **Control hints (optional)** in **Test settings**. For example, “Open Controls first” gives discovery a different first goal. Leave hints empty to let the player learn from the game. On a menu, the model can select a visible caption and click its position. First Five can also read English captions drawn on a canvas locally.
 
 In preplanned scenario mode, Nano builds a move set for the game. During play it can choose a learned move locally or ask the full player to inspect the screen.
 
-Run `npm start` and paste a playable URL into the Chrome window it opens. Open **Test settings** and set **Scenarios** to **1** for a short first run. Show a move and review the learned controls before starting.
+Run `npm start` and paste a playable URL into the Chrome window it opens. Open **Test settings** and set **Scenarios** to **1** for a short first run. Choose **Start playtest** to begin.
 
-**Play game sound** in Test settings controls local playback during the demonstration and automated play. Answer any questions after demonstrating. First Five saves game lessons by URL and reloads them for the next playtest. **Finish and report** ends active play and asks Cloud Gemini to review the evidence collected so far. Open **Recent runs** to revisit a saved report.
+**Play game sound** in Test settings controls local playback during the demonstration and automated play. To show a move yourself, choose **Demonstrate play**, then **Finished demonstrating**. Review the learned controls or edit your notes before starting. Demonstration review can reuse lessons saved for the same game URL. **Finish and report** ends active play and asks Cloud Gemini to review the evidence collected so far. Open **Recent runs** to revisit a saved report.
 
 For a read-only review of a saved run, use `node bin/audit-run.ts <run-id>`. It checks local media and prints coverage, visible failures and cited event IDs. Older runs may need several minutes of local text recognition. Supply the runs directory as a second argument if it differs from `.first-five/runs`.
 

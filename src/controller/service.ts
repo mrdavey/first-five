@@ -161,8 +161,8 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
   return {
     teaching,
     async start(input, options) {
-      if (!options.demonstration?.actions.length || options.demonstration.gameUrl !== gameUrlSchema.parse(input.gameUrl)) {
-        throw new Error('Demonstrate this game before starting the playtest.');
+      if (options.demonstration && (!options.demonstration.actions.length || options.demonstration.gameUrl !== gameUrlSchema.parse(input.gameUrl))) {
+        throw new Error('The demonstration must include an input from this game.');
       }
       const active = playOptions(options);
       const played = await campaign.start(input, active);

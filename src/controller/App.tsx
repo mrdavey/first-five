@@ -214,7 +214,7 @@ export function ControllerApp({
     setSessionFrames(prev => new Map(prev).set(frame.evidence.attemptId, frame));
   }
 
-  function handleDemonstrate(event: FormEvent<HTMLFormElement>): void {
+  function handleSetupSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     if (isRunning) return;
 
@@ -258,16 +258,22 @@ export function ControllerApp({
       return;
     }
 
+    const input = { ...normalized.input, limits: normalized.limits };
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    if (!(submitter instanceof HTMLButtonElement) || submitter.value !== 'demonstrate') {
+      startPlaytest(input);
+      return;
+    }
     if (!service.teaching) {
       setActionError('The demonstration recorder is unavailable. Restart First Five with npm start.');
       return;
     }
     navigation.current++;
-    setTeachingInput({ ...normalized.input, limits: normalized.limits });
+    setTeachingInput(input);
   }
 
-  function startAfterDemo(demonstration: Demonstration) {
-    if (!service || !teachingInput) return;
+  function startPlaytest(input: RunInput, demonstration?: Demonstration) {
+    if (!service) return;
     setTeachingInput(null);
     setSessionFrames(new Map());
     const controller = new AbortController();
@@ -289,9 +295,9 @@ export function ControllerApp({
     // Invoke service.start synchronously inside the submit gesture so Chrome
     // preserves transient user activation for on-device Gemini Nano preparation.
     const runPromise = service.start(
-      teachingInput,
+      input,
       {
-        demonstration,
+        ...(demonstration ? { demonstration } : {}),
         signal: controller.signal, finishEarly: finish.signal,
         onCheckpoint: recordCheckpoint,
         onProgress: (update) => {
@@ -520,15 +526,18 @@ export function ControllerApp({
         {teachingInput && service?.teaching && <DemonstrationPanel service={service.teaching} input={teachingInput}
           onEditInstructions={value => setTeachingInput({ ...teachingInput, instructions: value })}
           onCancel={() => { setTeachingInput(null); requestAnimationFrame(() => urlRef.current?.focus()); }}
-          onStart={startAfterDemo} />}
+          onStart={lesson => startPlaytest(teachingInput, lesson)} />}
 
         {screen === 'setup' && !teachingInput && (
-          <form onSubmit={handleDemonstrate} noValidate className="ff-stack">
+          <form onSubmit={handleSetupSubmit} noValidate className="ff-stack">
             <label htmlFor={`${formIdPrefix}-url`}>Game URL</label>
             <div className="ff-entry">
               <input ref={urlRef} id={`${formIdPrefix}-url`} name="gameUrl" type="url" placeholder="https://your-game.example"
                 required value={gameUrl} onChange={e => setGameUrl(e.target.value)} />
-              <button className="ff-primary" data-testid="playtest-button">Demonstrate play</button>
+              <div className="ff-entry-actions">
+                <button type="submit" className="ff-primary" data-testid="playtest-button">Start playtest</button>
+                <button type="submit" value="demonstrate">Demonstrate play</button>
+              </div>
             </div>
             {formError && <p role="alert" className="ff-error" data-testid="form-error">{formError}</p>}
             <div>

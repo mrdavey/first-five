@@ -350,7 +350,7 @@ export function deriveRunProgress(run: RunRecord | null): RunProgressView {
     return {
       phase: {
         label: 'Ready',
-        detail: 'Enter a game URL to demonstrate play.',
+        detail: 'Enter a game URL to start a playtest.',
         tone: 'neutral',
         active: false,
       },
