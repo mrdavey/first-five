@@ -321,6 +321,55 @@ test('controller launcher and hybrid probe preserve unrelated disabled features 
 const headlessLinuxWithoutDisplay =
   process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
 
+test('secondary input reaches the game and both sound modes finish their recordings', { timeout: 30_000 }, async t => {
+  const controllerUrl = await serve(t, (_req, res) => res.end('<title>Controller</title>'));
+  const received: string[] = [];
+  let delivered = Promise.withResolvers<void>();
+  const gameUrl = await serve(t, (req, res) => {
+    if (req.url?.startsWith('/event/')) {
+      received.push(req.url.slice('/event/'.length));
+      if (received.length === 3) delivered.resolve();
+      res.writeHead(204).end();
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html' }).end(`<body style="min-height:100vh">
+      <script>for (const type of ['pointerdown', 'pointerup', 'contextmenu']) {
+        addEventListener(type, e => {
+          if (e.button === 2 && e.isTrusted && !e.defaultPrevented) navigator.sendBeacon('/event/' + type);
+        });
+      }</script></body>`);
+  });
+  const root = await mkdtemp(join(tmpdir(), 'first-five-secondary-input-'));
+  const launches = t.mock.method(chromium, 'launch');
+  try {
+    const session = await launchController({ controllerUrl, root, headless: headlessLinuxWithoutDisplay });
+    try {
+      for (const [index, sound] of [true, false].entries()) {
+        const runId = createId('run');
+        const attemptId = createId('attempt');
+        await call(session.page, 'openAttempt', { attemptId, runId, gameUrl, sound });
+        const launch = launches.mock.calls[index]!;
+        assert.equal(launch.arguments[0]?.headless, true);
+        if (sound) assert.deepEqual(launch.arguments[0]?.ignoreDefaultArgs, ['--mute-audio']);
+        else assert.ok(launch.arguments[0]?.args?.includes('--mute-audio'));
+        const browser = await launch.result!;
+        const frame = await call(session.page, 'capture', attemptId);
+        const result = await call(session.page, 'execute', { attemptId, actionId: createId('action'),
+          beforeObservationId: frame.observation.id, action: { type: 'click', x: 0.5, y: 0.5, button: 'right' } });
+        assert.equal(result.result, 'applied');
+        await call(session.page, 'capture', attemptId);
+        await delivered.promise;
+        assert.deepEqual(received.splice(0).sort(), ['contextmenu', 'pointerdown', 'pointerup']);
+        delivered = Promise.withResolvers<void>();
+        const video = await call(session.page, 'closeAttempt', attemptId);
+        assert.ok(video);
+        assert.ok((await readFile(join(root, 'runs', runId, 'media', video.id + '.webm'))).length);
+        assert.equal(browser.contexts().length, 0);
+      }
+    } finally { await session.close(); }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test('headed controller launcher starts Chrome on-device model service for production text-and-image inputs from a user gesture', {
   timeout: 60_000,
   skip: headlessLinuxWithoutDisplay,
@@ -704,10 +753,11 @@ test('play reads visible instructions, holds two keys together and re-observes a
   const gameUrl = await serve(t, (_req, res) => {
     res.writeHead(200, { 'content-type': 'text/html' }).end(`<p>Hold J and K to activate the beacon.</p>
       <p hidden>Secret objective</p><button style="position:absolute;left:100px;top:80px;background:navy;color:white;padding:30px">Beacon</button>
+      <button id="clock" style="position:absolute;top:5px;right:10px">00:06</button>
       <script>
       const down=new Set(); const button=document.querySelector('button');
       onkeydown=e=>{down.add(e.key); if(down.has('j') && down.has('k')) document.querySelector('p').textContent='Beacon activated';};
-      onkeyup=e=>down.delete(e.key);
+      onkeyup=e=>{down.delete(e.key); document.querySelector('#clock').textContent='00:07';};
       button.onclick=()=>document.querySelector('p').textContent='Beacon clicked';
       </script>`);
   });
@@ -726,9 +776,11 @@ test('play reads visible instructions, holds two keys together and re-observes a
     assert.equal((await apply(first, { type: 'key', key: 'k', withKey: 'j', holdMs: 100 })).result, 'applied');
     const next = await runner.capture(attemptId);
     assert.ok(next.visibleText?.includes('Beacon activated'));
+    assert.ok(next.visibleText?.includes('00:07'));
+    assert.equal(next.controlsChanged, false, 'a ticking DOM clock alone does not start a fresh menu decision');
     const old = next.visibleControls!.find(c => c.label === 'Beacon')!;
     assert.equal(old.color, 'blue', 'ground control appearance in actual visible pixels');
-    await browser.contexts()[0]!.pages()[0]!.locator('button').evaluate(button => { button.style.left = '500px'; });
+    await browser.contexts()[0]!.pages()[0]!.getByRole('button', { name: 'Beacon' }).evaluate((button: HTMLElement) => { button.style.left = '500px'; });
     await delay(425);
     assert.equal((await apply(next, { type: 'click', x: old.x, y: old.y })).result, 'stale');
     const fresh = await runner.capture(attemptId);

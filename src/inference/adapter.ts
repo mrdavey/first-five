@@ -1,4 +1,4 @@
-import { findStartControl, isCanvasMenuCaption } from '../game-controls.ts';
+import { findStartControl, isCanvasMenuCaption, isClockCaption } from '../game-controls.ts';
 import { describePointerChange } from './frame-change.ts';
 import { progressionSchema } from '../campaign/progression.ts';
 import {
@@ -68,12 +68,25 @@ function moveDefinitionSchema(candidates: MoveCandidate[]) {
 
 const MAX_PROMPT_CHARS = 14_000;
 
+function gameplayTargets(input: Extract<InferenceRequest, { purpose: 'play' }>['input']) {
+  const goal = [input.scenario.description, input.scenario.observableOutcome, input.instructions].filter(Boolean).join(' ');
+  const testPause = /\bpause\b/i.test(goal);
+  const selectTime = /\b(?:click|tap|select|choose|set|change|press)\b[^.!?]{0,48}\b(?:timer|clock|duration|time limit|\d+:\d{2})\b/i.test(goal);
+  return (input.visibleControls ?? []).filter(control => {
+    if (control.source === 'image' && !isCanvasMenuCaption(control.label)) return false;
+    if (isClockCaption(control.label)) return testPause || selectTime;
+    if (/^pause(?: game)?$/i.test(control.label)) return testPause;
+    if (/^(?:quit|exit|main menu)$/i.test(control.label)) return /\b(?:quit|main menu|leave (?:the |this )?(?:game|run)|exit (?:the |this )?(?:run|game))\b/i.test(goal);
+    return true;
+  });
+}
+
 function screenGuidance(input: Extract<InferenceRequest, { purpose: 'play' }>['input']) {
-  const points = input.visibleControls?.map(({ label, x, y, source, color }) => ({ label, color, ...(source ? { source } : {}), x: +x.toFixed(4), y: +y.toFixed(4) }));
+  const points = gameplayTargets(input).map(({ label, x, y, source, color }) => ({ label, color, ...(source ? { source } : {}), x: +x.toFixed(4), y: +y.toFixed(4) }));
   return [
     'Identify the current screen first. On a title or menu, use the visible option or shortcut that advances the requested goal. To enter gameplay, activate its start/play option before trying gameplay moves. For a menu-specific goal, choose that option instead.',
     input.visibleText?.length ? 'Text visible or taught during this play (instructions and HUD can be read without clicking): ' + compact(input.visibleText, 2400) : '',
-    'In active play, react to the actual position and state of objects. A timer, score, heading, subtitle or loading message alone is never a click target.',
+    'In active play, react to the actual position and state of objects. Read timers and scores as status. Only click a clock to test its control or choose a time when the goal calls for it. A heading, subtitle or loading message alone is never a click target.',
     'Use the player’s latest instructions to resolve ambiguous learned controls. Check the next screen for the expected transition.',
     points?.length ? 'Visible captions and normalized click points on this frame: ' + JSON.stringify(points) +
       '. Copy the coordinates of your chosen caption for a click. Other targets may be drawn in the game image.' : '',
@@ -137,7 +150,7 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
       p.discovery ? 'Choose the single most useful next move for the discovery goal on this screenshot. Set then=observe to inspect the result.'
         : 'Choose move and then, the two consecutive inputs to execute. Use then=observe to inspect before more input.',
       'Set expect to the visible effect you will check after your input. If the instructions ask for keys together, supply both keys: move is one key, withKey is the other, then=observe. For a single input set withKey=none when offered. Choose holdMs for the task: about 80 ms for a tap, 220 ms to steer, and up to 750 ms to sustain an action. Decide from this scene what the player needs to do next.',
-      'Choose inputs supported by the visible game or player hints. Start or skip using the visible control. A click requires normalized x,y within 0..1. At game over choose wait.',
+      'Choose inputs supported by the visible game or player hints. Use start or skip to enter gameplay. Once playing, pursue the objective using the taught controls. If you paused unintentionally, resume and try a gameplay move. A click requires normalized x,y within 0..1. At game over choose wait.',
       `Keys: ${p.controls.join(', ')}. move also accepts click, scroll or wait. For scroll set x, y and deltaY (up is negative). For a click include button only when a different mouse button is indicated.`,
       `Demonstrated controls: ${compact(request.input.knowledge?.controls ?? [])}. Controls supplied by player: ${instructions ?? ''}. Goal: ${p.objective}`,
       `Revisit promising situations and choose a strategy for the current layout. Objects and obstacles may move or spawn elsewhere each play. Reacquire them visually before acting. Previous attempts: ${p.memory || 'None'}. Best so far: ${p.best || 'None'}. Recent decisions: ${compact(recent)}.`,
@@ -535,15 +548,8 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
   }
 
   private async selectVisibleControl(request: Extract<InferenceRequest, { purpose: 'play' }>, privateFrames: boolean, signal?: AbortSignal) {
-    const { visibleControls = [], instructions, scenario, image, history, knowledge } = request.input;
-    const goal = [scenario.description, scenario.observableOutcome, instructions].filter(Boolean).join(' ');
-    const actionable = visibleControls.filter(control => {
-      if (control.source === 'image' && !isCanvasMenuCaption(control.label)) return false;
-      // During normal play a persistent pause/quit button is available on every frame.
-      if (/^pause(?: game)?$/i.test(control.label) && !/\bpause\b/i.test(goal)) return false;
-      if (/^(?:quit|exit|main menu)$/i.test(control.label) && !/\b(?:quit|main menu|leave (?:the |this )?(?:game|run)|exit (?:the |this )?(?:run|game))\b/i.test(goal)) return false;
-      return true;
-    });
+    const { instructions, scenario, image, history, knowledge } = request.input;
+    const actionable = gameplayTargets(request.input);
     if (!actionable.length) return;
     const entry = request.input.discovery && !instructions?.trim() ? findStartControl(actionable) : undefined;
     const candidates = entry ? [entry] : actionable;

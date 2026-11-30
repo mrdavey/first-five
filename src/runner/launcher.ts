@@ -69,9 +69,11 @@ export async function launchController({ controllerUrl, root, headless = false }
       join(root, 'profile'),
       controllerLaunchOptions(headless),
     );
-    games = await chromium.launch({ ...gameBrowserLaunchOptions(headless), ignoreDefaultArgs: ['--mute-audio'] });
+    // A native context menu in a headed game window can hold Chrome's event loop
+    // during teardown. The controller shows live frames, so only it needs a window.
+    games = await chromium.launch({ ...gameBrowserLaunchOptions(true), ignoreDefaultArgs: ['--mute-audio'] });
     runner = new ChromeRunner(games, runs, () => quietGames ??= chromium.launch({
-      ...gameBrowserLaunchOptions(headless), args: ['--mute-audio'],
+      ...gameBrowserLaunchOptions(true), args: ['--mute-audio'],
     }).catch(error => { quietGames = undefined; throw error; }));
     const page = controller.pages()[0] ?? await controller.newPage();
     await installEvidenceRoute(page, store, url.href);

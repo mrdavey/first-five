@@ -1,7 +1,7 @@
 import { gameViewport as viewport, restrictGamePage } from './game-page.ts';
 import { describeControlSurfaces } from './control-appearance.ts';
 import { ScreenTextReader } from './screen-text.ts';
-import { findStartControl, isCanvasMenuCaption } from '../game-controls.ts';
+import { findStartControl, isCanvasMenuCaption, isClockCaption } from '../game-controls.ts';
 import { readGameInterface, readVisibleResult } from './visible-result.ts';
 import { classifyVisibleFailure } from '../contracts/visible-failure.ts';
 import { viewportTargetChanged } from './stale-input.ts';
@@ -279,7 +279,9 @@ export class ChromeRunner implements BrowserRunner {
     const visibleControls = describeControlSurfaces(targets, buffer);
     const startControl = findStartControl(visibleControls);
     const visibleFailure = classifyVisibleFailure(visibleText);
-    const labels = JSON.stringify(visibleControls.map(c => [c.label, c.color, Math.round(c.x * 64), Math.round(c.y * 64)]));
+    const labels = JSON.stringify(visibleControls.map(c => [
+      ...(isClockCaption(c.label) ? ['clock'] : [c.label, c.color]), Math.round(c.x * 64), Math.round(c.y * 64),
+    ]));
     const controlsChanged = captionsComplete && attempt.visibleLabels !== labels;
     if (captionsComplete) attempt.visibleLabels = labels;
     // Closing an attempt deliberately captures one last frame after Stop.

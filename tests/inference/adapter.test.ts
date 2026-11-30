@@ -692,11 +692,16 @@ test('a HUD clock, loading message and pause button cannot preempt an ordinary g
   await adapter.prepareDevice(() => {});
   const req = playRequest(false);
   req.input.scenario = { description: 'Reach the exit.', observableOutcome: 'Door opens.' };
-  req.input.visibleControls = [{ label: '00:07', x: .5, y: .05, source: 'image' }, { label: 'Loading...', x: .4, y: .5, source: 'image' }, { label: 'Pause', x: .95, y: .05 }];
+  req.input.visibleControls = [{ label: '00:07', x: .5, y: .05 }, { label: 'Loading...', x: .4, y: .5, source: 'image' }, { label: 'Pause', x: .95, y: .05 }];
   req.input.visibleText = ['Press J to jump.'];
   assert.deepEqual((await adapter.generate(req)).output, move);
   assert.equal(selector.calls.length, 0);
-  assert.match(player.calls.at(-1)?.parts[0]?.text ?? '', /Press J to jump/);
+  const prompt = player.calls.at(-1)?.parts[0]?.text ?? '';
+  assert.match(prompt, /Press J to jump/);
+  assert.doesNotMatch(prompt, /"x":0.5,"y":0.05/);
+  req.input.scenario = { description: 'Select the clock to pause gameplay.', observableOutcome: 'Pause menu appears.' };
+  assert.deepEqual((await adapter.generate(req)).output, { type: 'act', action: { type: 'click', x: .5, y: .05 },
+    expectedChange: 'Activate the visible “00:07” option and inspect the next screen.' });
 });
 
 test('the adaptive planner requests the wave size from the device-preferred model and sends finished play evidence', async () => {

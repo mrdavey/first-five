@@ -1,6 +1,6 @@
 # Architecture
 
-First Five runs a React controller in a dedicated desktop Chrome profile. The Node launcher builds the Vite client, serves it on loopback, and gives the trusted controller page a Playwright bridge. A separate Chrome process hosts a fresh browser context for each game attempt. The game receives ordinary keyboard and mouse input.
+First Five runs a React controller in a dedicated desktop Chrome profile. The Node launcher builds the Vite client, serves it on loopback, and gives the trusted controller page a Playwright bridge. A separate headless Chrome process hosts a fresh browser context for each automated game attempt. The controller displays its live frames. Games receive ordinary keyboard and mouse input, including secondary clicks and game-defined context menus. Running the game headless prevents a desktop browser menu from holding a session open after recording.
 
 | Component | Responsibility |
 | --- | --- |
@@ -56,6 +56,8 @@ A playthrough can hold two learned keys together for a bounded duration, scroll,
 The runner records each input and its before/after frames independently, including inputs that share a model decision. Clicks, waits, menus, failed input and major frame changes return control to the player. Each new progress checkpoint includes a screenshot observation ID and a bounded record of applied inputs. The next player receives a prior visible win or checkpoint and recent actions and endings. The planner also sees counts for observed milestones and advertised keys. When a matching menu previously responded to a key and the player proposes waiting, the controller can reuse that key once. Pointer targets are grounded again on the current layout. The new event references its source event. These are model observations to verify against the recording. Frame sharing and inference provenance use the same rules as scenario runs.
 
 ## Report evidence
+
+Planning discards objective quotes copied from loading messages. During ordinary play the player reads a clock as status, including clocks rendered as buttons. A scenario about pausing or selecting a time can still target the clock.
 
 Visible system errors are saved with the observation that showed them. The player can try a visible recovery control and capture its result. A repeat in a fresh session or after an applied recovery can establish a finding with replayable evidence. A one-off error can remain a lead. The controller presents observed outcomes, milestones, endings, inputs tried, untested bindings and budget stops alongside the report. A run can exhaust its budget with limited coverage.
 

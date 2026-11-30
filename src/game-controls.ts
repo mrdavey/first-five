@@ -11,6 +11,11 @@ export function isCanvasMenuCaption(label: string): boolean {
   return /^(?:start(?: game| run| playing)?|play(?: game| now| again)?|begin(?: game)?|continue|resume(?: game)?|skip(?: intro| tutorial)?|how to play|help|controls|settings|options|try again|retry|restart(?: game| level)?|next(?: level)?|main menu|keep playing|back|close|quit|exit)$/i.test(label.trim());
 }
 
+/** A clock can itself be a pause button. Its changing readout is still HUD text. */
+export function isClockCaption(label: string): boolean {
+  return /^(?:(?:time(?: left| remaining| elapsed)?|timer)\s*[:–-]?\s*)?\d{1,3}(?::[0-5]\d){1,2}(?:[.,]\d{1,3})?$/i.test(label.trim());
+}
+
 /** Extract bindings only from visible instructions, never HUD letters or ordinary prose. */
 export function visibleGameKeys(lines: readonly string[]): string[] {
   const keys = new Set<string>();

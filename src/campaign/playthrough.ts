@@ -25,7 +25,10 @@ export function recordVisibleObjectives(attempt: AttemptRecord, frame: CapturedO
     if (label) candidates.push(line.slice(label[0].length).trim() || lines[index + 1] || '');
     else if (imperative.test(line)) candidates.push(line);
   }
-  if (quote && lines.some(line => line.toLowerCase().includes(quote.trim().toLowerCase()))) candidates.push(quote);
+  // A model can copy a real place name from a loading screen before play starts.
+  // Keep explicitly labeled objectives, but never promote that status via a model quote.
+  if (quote?.trim() && lines.some(line => !/^(?:loading|initiali[sz]ing|connecting|please wait)\b/i.test(line.trim()) &&
+      line.toLowerCase().includes(quote.trim().toLowerCase()))) candidates.push(quote);
   for (const text of candidates.map(s => s.trim())) {
     if (text.length < 8 || text.length > 220 || !/\p{L}{2}.*\s+.*\p{L}{2}/u.test(text) ||
         captions.has(text.toLowerCase()) || /^(?:score|time(?:r)?|points?|loading|fps)\b.*\d/i.test(text)) continue;

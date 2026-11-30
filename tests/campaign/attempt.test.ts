@@ -1028,3 +1028,17 @@ test('adaptive planning receives objective instructions grounded in the discover
     assert.ok(attempt.observedObjectives!.every(g => attempt.observations.some(o => o.id === g.observationId)));
   }
 });
+
+test('a model quote from a loading screen does not become the next player objective', async () => {
+  const place = 'Mountain Valley';
+  let planningGoals: string[] | undefined;
+  const { campaign } = createHarness(({ input }) => reply(input.history.length
+    ? { state: 'lost', move: 'wait', then: 'observe', seen: 'Game over', advance: false }
+    : { state: 'playing', move: 'Space', then: 'observe', seen: 'Opening screen', advance: false,
+      objectiveQuote: place }), {
+    visibleText: ['Loading ' + place + '…', 'Goal: Reach the summit.'],
+    onPlan({ input }) { planningGoals = input.knowledge.objectives; return [scenario]; },
+  });
+  await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1 } }, { signal: new AbortController().signal });
+  assert.deepEqual(planningGoals, ['Reach the summit.']);
+});
