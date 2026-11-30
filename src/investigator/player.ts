@@ -137,6 +137,7 @@ export function createBrowserFollowUpPlayer(config: BrowserFollowUpPlayerOptions
               allowCloudFrames: run.input.allowCloudFrames,
               input: {
                 ...(run.input.instructions ? { instructions: run.input.instructions } : {}),
+                ...(invalidDecisions ? { correction: 'Use the requested play decision format on this fresh screenshot.' } : {}),
                 ...(run.knowledge ? { knowledge: run.knowledge } : {}),
                 ...(lessons.length ? { priorPlays: lessons } : {}),
                 ...(run.moves?.length ? { moves: run.moves } : {}),

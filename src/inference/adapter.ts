@@ -378,7 +378,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     }
     const started = this.now();
     const moves = request.purpose === 'play' && !request.input.progression ? request.input.moves : undefined;
-    const tryFixed = request.purpose === 'play' && moves?.length &&
+    const tryFixed = request.purpose === 'play' && !request.input.correction && moves?.length &&
       this.status.state === 'ready' && !needsFullReview(request.input);
     if (tryFixed) {
       const move = await this.selectMove(request, moves, signal);
@@ -410,8 +410,9 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     }
     let result: Awaited<ReturnType<GenerativeModelLike['generateContent']>>;
     try {
-      const compareFrames = request.purpose === 'play' && !request.input.progression && request.input.beforeFixedMove && this.status.state === 'ready';
-      const review = compareFrames ? await this.reviewMove(parts, signal) : undefined;
+      const needsSchema = request.purpose === 'play' && !request.input.progression && this.status.state === 'ready'
+        && (request.input.beforeFixedMove || request.input.correction);
+      const review = needsSchema ? await this.reviewMove(parts, signal) : undefined;
       result = review ?? await model.generateContent(parts, { signal });
     } catch (error) {
       if (signal?.aborted) throw abortError();

@@ -568,3 +568,22 @@ test('a pointer-only game can click and scroll without inheriting keyboard bindi
   ]);
   assert.deepEqual(candidates.map(candidate => candidate.action), [click, scroll]);
 });
+
+test('a fresh-frame retry uses a constrained decision even for a follow-up with learned moves', async () => {
+  const log = newLog();
+  const reply = { type: 'finish', outcome: 'loss', detail: 'Game over.' };
+  const reviewer = fakeModel({ reply, source: 'on_device' });
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({
+    onDevice: fakeModel(), prefer: fakeModel(), reviewer,
+  }, log) });
+  await adapter.prepareDevice(() => {});
+  const request = playRequest(false);
+  assert.ok(request.purpose === 'play');
+  request.input.moves = [{ label: 'Tap', action: { type: 'click', x: 0.4, y: 0.5 }, expectedChange: 'Open.' }];
+  request.input.correction = 'Use the requested play decision format on this fresh screenshot.';
+  const answer = await adapter.generate(request);
+  assert.deepEqual(answer.output, reply);
+  assert.equal(answer.trace.source, 'device');
+  assert.equal(reviewer.calls.length, 1);
+  assert.match(reviewer.calls[0]!.parts[0]!.text ?? '', /fresh screenshot/);
+});
