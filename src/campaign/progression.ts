@@ -5,12 +5,12 @@ import { gameActionSchema, INPUT_LIMITS } from '../contracts/index.ts';
 import type { AttemptRecord, CapturedObservation, GameAction, ModelImage, ObservationId, RunRecord } from '../contracts/index.ts';
 
 // A single required choice also works on small models that otherwise return an empty action list.
-export const progressionSchema = (controls: readonly string[]) => ({
+export const progressionSchema = (controls: readonly string[], discovery = false) => ({
   type: 'object', additionalProperties: false,
   properties: {
     state: { type: 'string', enum: ['loading', 'menu', 'playing', 'won', 'lost', 'blocked'] },
     move: { type: 'string', enum: [...controls, 'click', 'wait'] },
-    then: { type: 'string', enum: [...controls, 'observe'] },
+    then: { type: 'string', enum: discovery ? ['observe'] : [...controls, 'observe'] },
     seen: { type: 'string' }, advance: { type: 'boolean' },
     x: { type: 'number' }, y: { type: 'number' },
   },

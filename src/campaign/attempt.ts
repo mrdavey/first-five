@@ -52,6 +52,7 @@ export async function playAttempt(
   let observedOutcome = 'The decision limit was reached.';
 
   const progression = run.input.mode === 'progression';
+  const discovery = scenario.kind === 'discovery';
   const memory = progression ? lessons(run) : undefined;
   const hints = progression ? [] : priorPlays(run, scenario);
   if (hints.length) attempt.learnedFrom = hints.map(hint => hint.attemptId);
@@ -120,6 +121,7 @@ export async function playAttempt(
             ? 'Your recent inputs left you stuck. Use a different direction or a control from the instructions to get around the obstacle.' : undefined),
           ...(memory ? { progression: { controls, memory: memory.memory,
             best: attempt.checkpoint?.scene ?? memory.best, objective: scenario.description,
+            ...(discovery ? { discovery: true } : {}),
             ...(scenario.kind === 'follow-up' ? { followUpTarget: scenario.observableOutcome } : {}) } } : {}),
           ...(beforeFixedMove ? { beforeFixedMove } : {}),
           history: summarizeEvents(attempt.events.slice(-RECENT_ACTIONS)),
@@ -175,7 +177,7 @@ export async function playAttempt(
               rest = [];
             }
             tryEscape = false;
-            extraActions = rest;
+            extraActions = discovery ? [] : rest;
             decision = { type: 'act', action: first!, expectedChange: plan.state === 'loading' ? 'Wait for game startup.' : 'Continue toward the next visible milestone.', previousObservedChange: plan.seen } as const;
           }
         } else {

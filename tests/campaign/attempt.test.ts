@@ -918,3 +918,20 @@ test('stalled progression clicks a visible start button and records the recovery
     assert.equal(a.events[1]?.recovery, 'visible-start-control');
   }
 });
+
+test('progression discovery consults the model after each input even if a reply includes another key', async () => {
+  const { campaign } = createHarness(({ input }) => {
+    if (!input.progression?.discovery || input.history.length >= 2) {
+      return reply({ state: 'lost', seen: 'Game over', advance: false, then: 'observe', move: 'wait' });
+    }
+    return reply({ state: 'playing', seen: 'On the board', advance: false,
+      move: input.history.length ? 'Space' : 'ArrowRight', then: 'ArrowLeft' });
+  });
+  const run = await campaign.start({ ...game, mode: 'progression' }, { signal: new AbortController().signal });
+  const discovery = run.attempts.filter(a => run.scenarios.find(s => s.id === a.scenarioId)?.kind === 'discovery');
+  assert.ok(discovery.length);
+  for (const { events } of discovery) {
+    assert.deepEqual(events.map(e => [e.decisionNumber, e.action.type === 'key' && e.action.key]), [[1, 'ArrowRight'], [2, 'Space']]);
+    assert.equal(events[1]!.beforeObservationId, events[0]!.afterObservationId);
+  }
+});

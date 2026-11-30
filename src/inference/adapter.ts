@@ -118,7 +118,9 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
       'Read the HUD. In seen, quote the visible score or a place name. advance = beyond the previous best landmark or score.',
       p.followUpTarget ? 'Choose won when the follow-up target is visibly achieved, or lost on a visible loss screen.'
         : 'Only report won/lost when the end screen is visible.',
-      'Choose move and then, the two consecutive inputs to execute. Choose inputs supported by the visible game or player hints. Use then=observe to inspect before more input. Start or skip using the visible control. A click requires normalized x,y within 0..1. At game over choose wait.',
+      p.discovery ? 'Choose the single most useful next move for the discovery goal on this screenshot. Set then=observe to inspect the result.'
+        : 'Choose move and then, the two consecutive inputs to execute. Use then=observe to inspect before more input.',
+      'Choose inputs supported by the visible game or player hints. Start or skip using the visible control. A click requires normalized x,y within 0..1. At game over choose wait.',
       `Keys: ${p.controls.join(', ')}. move also accepts click or wait.`,
       `Demonstrated controls: ${compact(request.input.knowledge?.controls ?? [])}. Controls supplied by player: ${instructions ?? ''}. Goal: ${p.objective}`,
       `Repeat moves from the highest-scoring route and change moves that got you stuck. Previous attempts: ${p.memory || 'None'}. Best so far: ${p.best || 'None'}. Recent inputs: ${recent.join(', ')}.`,
@@ -414,7 +416,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
           ...(!deviceOnly ? { inCloudParams: { model: this.cloudModelName } } : {}),
         })
       : request.purpose === 'play' && request.input.progression
-        ? this.getProgressionModel(deviceOnly, request.input.progression.controls)
+        ? this.getProgressionModel(deviceOnly, request.input.progression.controls, request.input.progression.discovery)
       : request.route === 'cloud-only' ? this.getCloudModel()
         : deviceOnly ? this.getOnDeviceModel() : this.getDeviceModel();
     const parts = buildInferencePrompt(request);
@@ -554,13 +556,13 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     return this.deviceModel;
   }
 
-  private getProgressionModel(privateFrames: boolean, controls: string[]): GenerativeModelLike {
+  private getProgressionModel(privateFrames: boolean, controls: string[], discovery = false): GenerativeModelLike {
     const existing = this.progressionModels.get(privateFrames);
-    const keys = controls.join(' ');
+    const keys = JSON.stringify([controls, discovery]);
     if (existing?.keys === keys) return existing.model;
     const model = this.binding.createModel(this.ensureAI(), {
       mode: privateFrames ? this.binding.modes.ONLY_ON_DEVICE : this.binding.modes.PREFER_ON_DEVICE,
-      onDeviceParams: { promptOptions: { responseConstraint: progressionSchema(controls) } },
+      onDeviceParams: { promptOptions: { responseConstraint: progressionSchema(controls, discovery) } },
       ...(!privateFrames ? { inCloudParams: { model: this.cloudModelName } } : {}),
     });
     this.progressionModels.set(privateFrames, { keys, model });

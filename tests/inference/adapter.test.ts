@@ -543,6 +543,12 @@ test('private progression decisions use the constrained on-device model and incl
   assert.match(prompt[0]?.text ?? '', /Take the red bridge/);
   assert.match(prompt[0]?.text ?? '', /Use a listed move/);
   assert.ok(prompt[1]?.inlineData);
+  request.input.progression.discovery = true;
+  await adapter.generate(request);
+  const discoverySchema = progressionSchema(['ArrowRight'], true);
+  assert.deepEqual(discoverySchema.properties.then.enum, ['observe']);
+  assert.deepEqual(log.modelParams.at(-1)?.onDeviceParams, { promptOptions: { responseConstraint: discoverySchema } });
+  assert.match(onDevice.calls.at(-1)!.parts[0]?.text ?? '', /single most useful next move/);
 });
 
 test('a remapped rhythm game keeps its discovered keys and filters unsupported inputs', () => {
