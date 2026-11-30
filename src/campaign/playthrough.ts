@@ -1,4 +1,5 @@
 import { findStartControl, formatGameAction, visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
+import { INPUT_LIMITS } from '../contracts/index.ts';
 import type { AttemptRecord, CapturedObservation, GameAction, InferenceRequest, PlayIntent, RunRecord, Scenario, ScenarioDraft, ScreenQuote } from '../contracts/index.ts';
 
 type Context = NonNullable<Extract<InferenceRequest, { purpose: 'plan' }>['input']['playthrough']>;
@@ -73,7 +74,7 @@ export function discoveryGuide() {
           for (const line of frame.renderedText?.length ? frame.renderedText : frame.visibleText ?? []) {
             const keys = visibleGameKeys([line]);
             const key = keys.find(k => !practiced.has(line + k));
-            if (key) return { action: { type: 'key', key, holdMs: /\bhold\b/i.test(line) ? 1500 : 500 },
+            if (key) return { action: { type: 'key', key, holdMs: /\bhold\b/i.test(line) ? INPUT_LIMITS.holdMs : 500 },
               purpose: 'Follow the current tutorial instruction: “' + line + '”', after: 'reading', practice: line + key };
           }
         }

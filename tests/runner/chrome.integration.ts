@@ -752,6 +752,48 @@ test('a canvas-only game receives a click at the caption found in its screenshot
   }
 });
 
+test('tutorial hold goes through the real input bridge and advances to the next instruction', async t => {
+  const { ChromeRunner } = await import('../../src/runner/browser.ts');
+  const { discoveryGuide } = await import('../../src/campaign/playthrough.ts');
+  const { dispatchCommand } = await import('../../src/runner/bridge.ts');
+  const gameUrl = await serve(t, (_req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(`<main>
+    <button>Start</button><button onclick="showGuide()">How to play</button></main>
+    <script>
+    function showGuide() {
+      document.querySelector('main').innerHTML = '<p>Hold Shift to boost.</p><button>Skip tutorial</button>';
+      let down;
+      onkeydown = e => { if(e.key === 'Shift' && !e.repeat) down = performance.now(); };
+      onkeyup = e => { if(e.key === 'Shift' && performance.now() - down >= 400)
+        document.querySelector('p').textContent = 'Reach the dock.'; };
+    }</script>`));
+  const root = await mkdtemp(join(tmpdir(), 'first-five-tutorial-hold-'));
+  const browser = await chromium.launch({ channel: 'chrome' });
+  const runner = new ChromeRunner(browser, root);
+  const store = new LocalRunStore(root);
+  try {
+    const attemptId = createId('attempt');
+    await runner.openAttempt({ attemptId, runId: createId('run'), gameUrl });
+    const guide = discoveryGuide();
+    for (const expected of ['click', 'key']) {
+      const frame = await runner.capture(attemptId);
+      const step = guide.next(frame, 8);
+      assert.equal(step?.action.type, expected);
+      assert.ok(step);
+      const result = await dispatchCommand({ version: 1, method: 'execute',
+        args: [{ attemptId, actionId: createId('action'), beforeObservationId: frame.observation.id, action: step.action }],
+      }, runner, store);
+      assert.ok(result && typeof result === 'object' && 'result' in result && result.result === 'applied');
+      guide.applied(step);
+    }
+    assert.ok((await runner.capture(attemptId)).visibleText?.includes('Reach the dock.'));
+  } finally {
+    await runner.shutdown();
+    await browser.close();
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('play reads visible instructions, holds two keys together and re-observes a moved pointer target', async t => {
   const { ChromeRunner } = await import('../../src/runner/browser.ts');
   const gameUrl = await serve(t, (_req, res) => {
