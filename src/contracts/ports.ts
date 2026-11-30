@@ -1,5 +1,5 @@
 import type {
-  ActionEvent, ActionExecution, ActionId, AttemptId, AttemptKind, AttemptStopReason,
+  ActionEvent, ActionExecution, ActionId, AttemptId, AttemptKind, AttemptRecord, AttemptStopReason,
   DiscoveryKnowledge, EvidenceFile, EvidenceId, EventId, GameAction, ImageMimeType,
   InferenceTrace, LearnedMove, Observation, ObservationId, PlayerDecision, ReportBriefSections, ReportCoverage, ReportDraft,
   RunId, RunInput, RunRecord, ScenarioDraft, ScenarioId,
@@ -29,6 +29,8 @@ export interface StartupDiagnostics {
 export interface VisibleControl { label: string; x: number; y: number; color?: string; source?: 'image' }
 
 export interface CapturedObservation {
+  /** Local spatial sample for detecting movement stalls. Never sent to model requests. */
+  sceneSample?: string;
   /** Visible instructions, status and captions. Text alone does not imply a clickable control. */
   visibleText?: string[];
   renderedText?: string[];
@@ -126,6 +128,8 @@ export interface MoveDefinition {
 
 /** Each call is single-turn. Images are inline and full recordings stay local. */
 export type InferenceRequest =
+  | { purpose: 'review-progress'; route: 'cloud-only'; allowCloudFrames: boolean;
+      input: { frames: Array<{ elapsedMs: number; inputs: string; image: ModelImage }> } }
   | { purpose: 'demonstration'; route: 'device-preferred'; allowCloudFrames: boolean;
       input: { action: GameAction; instructions?: string; measuredMotion?: string; frames?: { before: ModelImage; after: ModelImage } } }
   | { purpose: 'review-controls'; route: 'device-preferred'; allowCloudFrames: boolean;
@@ -152,6 +156,7 @@ export type InferenceRequest =
       input: InvestigationInput };
 
 export interface InferenceOutputs {
+  'review-progress': Pick<NonNullable<AttemptRecord['progressReview']>, 'state' | 'observation' | 'nextExperiment'>;
   'review-controls': { bindings: Array<{ observation: number; supported: boolean; effect: string }>; objectives: string[]; questions: string[] };
   demonstration: { observed: boolean; effect: string };
   discovery: DiscoveryKnowledge;

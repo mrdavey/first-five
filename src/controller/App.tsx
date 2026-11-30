@@ -34,7 +34,7 @@ import { DemonstrationPanel } from './Demonstration.tsx';
 import { RunMetricsScreen } from './RunMetrics.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { LiveSessions } from './LiveSessions.tsx';
-import { Findings, RecordedAttempts } from './RunEvidence.tsx';
+import { Findings, RecordedAttempts, RoundResults } from './RunEvidence.tsx';
 
 export interface ControllerAppProps {
   service?: ControllerPlaytestService | null;
@@ -618,6 +618,7 @@ export function ControllerApp({
               <img src={liveFrameSrc} alt="Latest captured game frame" data-testid="latest-game-frame-img" />
               {latestActionEvent && <figcaption>Latest action · {formatGameAction(latestActionEvent.action)}</figcaption>}
             </figure>}
+            {run && (scoredQueue || progress.scoredCompleted > 0) && <RoundResults run={run} reader={evidence} />}
           </section>
         )}
         {screen === 'review' && run && report && <Findings key={run.id} run={run} reader={evidence} regenerateBrief={service?.regenerateBrief && (async signal => {

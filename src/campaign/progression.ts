@@ -120,7 +120,8 @@ export function lessons(run: RunRecord) {
   // observed advances are stronger cross-game evidence than the largest number.
   const best = completed.findLast(a => a.outcome?.stopReason === 'completed' && a.checkpoint) ??
     completed.findLast(a => a.milestones?.length) ?? completed.findLast(a => a.checkpoint);
-  const selected = [...new Set([best, ...completed.slice(-2)])].filter((a): a is AttemptRecord => !!a);
+  const latestReview = completed.findLast(a => a.progressReview);
+  const selected = [...new Set([latestReview, best, ...completed.slice(-2)])].filter((a): a is AttemptRecord => !!a);
   return {
     ids: selected.map(a => a.id),
     best: best?.checkpoint?.scene ?? '',
@@ -129,7 +130,9 @@ export function lessons(run: RunRecord) {
       const route = checkpoint ? `Reached: ${checkpoint.scene}.` : '';
       const lastInputs = a.events.filter(e => e.result === 'applied').slice(-4)
         .map(e => e.action.type === 'click' ? 'click a visible target' : actionLabel(e.action)).join(', ');
-      return `${route} Last inputs: ${lastInputs || 'none'}. End: ${a.outcome!.stopReason}. ${a.outcome!.observedOutcome.slice(0, 180)}`;
+      const review = a.progressReview;
+      const feedback = review ? `Prior frame sequence (${review.state}): ${review.observation} Suggested experiment if the current scene fits: ${review.nextExperiment}. ` : '';
+      return `${feedback}${route} Last inputs: ${lastInputs || 'none'}. End: ${a.outcome!.stopReason}. ${a.outcome!.observedOutcome.slice(0, 180)}`;
     }).join('\n'),
   };
 }

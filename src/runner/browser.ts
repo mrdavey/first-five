@@ -1,3 +1,5 @@
+import { PNG } from 'pngjs';
+import { sampleLuminance } from '../scene-sample.ts';
 import { gameViewport as viewport, restrictGamePage } from './game-page.ts';
 import { describeControlSurfaces } from './control-appearance.ts';
 import { ScreenTextReader } from './screen-text.ts';
@@ -276,7 +278,10 @@ export class ChromeRunner implements BrowserRunner {
       targets.push(...(captions ?? []).filter(c => isCanvasMenuCaption(c.label) && !ui.controls.some(other => other.label === c.label &&
         Math.abs(other.x - c.x) < 0.03 && Math.abs(other.y - c.y) < 0.03)));
     }
-    const visibleControls = describeControlSurfaces(targets, buffer);
+    const pixels = targets.length || attempt.readResultScreen ? PNG.sync.read(buffer) : undefined;
+    const visibleControls = pixels ? describeControlSurfaces(targets, pixels) : [];
+    const sceneSample = attempt.readResultScreen && pixels
+      ? Buffer.from(sampleLuminance(pixels.data, pixels.width, pixels.height)).toString('base64') : undefined;
     const startControl = findStartControl(visibleControls);
     const visibleFailure = classifyVisibleFailure(visibleText);
     const labels = JSON.stringify(visibleControls.map(c => [
@@ -294,6 +299,7 @@ export class ChromeRunner implements BrowserRunner {
     return {
       evidence,
       observation,
+      ...(sceneSample ? { sceneSample } : {}),
       image: { mimeType: 'image/png', base64: buffer.toString('base64') },
       ...(ui.text?.length ? { renderedText: ui.text } : {}),
       ...(visibleText.length ? { visibleText: [...new Set(visibleText)] } : {}),

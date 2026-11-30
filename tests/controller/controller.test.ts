@@ -208,6 +208,12 @@ test('resolves citations, attempt rows, retry steps, and renders ControllerApp m
   };
   const cleanHtml = renderToStaticMarkup(createElement(ControllerApp, { initialRun: cleanRun }));
   assert.match(cleanHtml, /No reproducible defects found/);
+  const withLead = { ...cleanRun, report: { ...cleanRun.report!, leads: [{
+    title: 'Possible movement obstruction', description: 'Steering left the playfield unchanged.', eventIds: ['event_help_close' as const],
+  }] } };
+  const leadHtml = renderToStaticMarkup(createElement(ControllerApp, { initialRun: withLead }));
+  assert.match(leadHtml, /One observation to investigate/);
+  assert.doesNotMatch(leadHtml, /No reproducible defects found/);
 
   // Verify failed run renders Retry Report button.
   const failedHtml = renderToStaticMarkup(

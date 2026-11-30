@@ -185,7 +185,25 @@ export interface PlayCheckpoint {
   route: string[];
 }
 
+export interface StallEvidence {
+  kind: 'movement' | 'control';
+  spanMs: number;
+  inputCount: number;
+  keys: string[];
+  /** Up to four time-separated applied inputs with paired observations. */
+  eventIds: EventId[];
+}
+
 export interface AttemptRecord {
+  stallEvidence?: StallEvidence;
+  /** Optional interpretation of a chronological sample, with links to its original frames. */
+  progressReview?: {
+    state: 'stalled' | 'progressing' | 'scripted' | 'uncertain';
+    observation: string;
+    nextExperiment: string;
+    frameIds: EvidenceId[];
+    inference: InferenceTrace;
+  };
   /** The player's best visible milestone, linked to its original frame. */
   checkpoint?: PlayCheckpoint;
   milestones?: PlayCheckpoint[];
@@ -215,7 +233,7 @@ export type FollowUpRequest = {
   attemptId: AttemptId;
   rationale: string;
 } & (
-  | { selectedBy: 'visible-failure'; inference?: undefined }
+  | { selectedBy: 'visible-failure' | 'local-stall'; inference?: undefined }
   | { selectedBy?: 'cloud'; inference: InferenceTrace & { source: 'cloud'; route: 'cloud-only' } }
 );
 

@@ -7,6 +7,7 @@ import type {
 } from '../contracts/index.ts';
 import { checkInferenceTrace, errorMessage, isModelDecodeError, untilAborted } from './model.ts';
 import { appliedGameplayKeys, discoveryGuide, gameplayFrame, readBindings, recordVisibleObjectives } from './playthrough.ts';
+import { alternateMovement, describeStall, StallWatch } from './stall.ts';
 import { priorPlays } from './lessons.ts';
 import { createStartupTracker, isStartupWaitDecision } from './startup.ts';
 
@@ -70,6 +71,9 @@ export async function playAttempt(
   const menus = progression ? new MenuMemory(run) : undefined;
   const watch = new ProgressWatch(performance.now());
   let tryEscape = false;
+  const stallWatch = new StallWatch();
+  let lastStallPrompt = -Infinity;
+  let movementRecovery = false;
   const scoredIds = new Set(run.scenarios.filter(s => s.kind === 'scored').map(s => s.id));
   const previouslyTried = appliedGameplayKeys(run.attempts.filter(a => a.outcome && scoredIds.has(a.scenarioId)));
   const localGameplayKeys = new Set<string>();
@@ -251,11 +255,14 @@ export async function playAttempt(
               fromEvent = previousRoute.eventId;
               rest = [];
             }
+            let probeExpectation: string | undefined;
             if (tryEscape && plan.state === 'playing' && first?.type === 'key' && first.key !== 'Enter') {
-              first = holdEscapeKey(first);
+              const alternate = movementRecovery && alternateMovement(first.key, attempt.events, attempt.observedBindings);
+              if (alternate) probeExpectation = 'Try the displayed ' + alternate + ' binding to leave the obstruction.';
+              first = holdEscapeKey(alternate ? { type: 'key', key: alternate } : first);
               rest = [];
             }
-            let probeExpectation: string | undefined;
+            movementRecovery = false;
             if (playState === 'gameplay') {
               activeDecisions++;
               if (scenario.kind === 'scored' && scenario.intent !== 'reproduce') {
@@ -392,6 +399,19 @@ export async function playAttempt(
           }
         }
         if (frame.observation.visibleFailure) event.observedChange = frame.observation.visibleFailure;
+        if (progression && !discovery) {
+          const stall = stallWatch.observe(event, beforeFrame, frame, attempt.observedBindings);
+          if (stall) {
+            if (!attempt.stallEvidence || stall.spanMs > attempt.stallEvidence.spanMs) attempt.stallEvidence = stall;
+            if (event.videoOffsetMs - lastStallPrompt >= 30_000) {
+              lastStallPrompt = event.videoOffsetMs;
+              correction = describeStall(stall) + ' Look for a visible obstruction, prompt, or different way out. Try a different direction or interaction and verify that the player changes position.';
+              movementRecovery = stall.kind === 'movement';
+              tryEscape = true;
+              break;
+            }
+          }
+        }
         if (event.result === 'stale') {
           correction = 'The target changed before the input could be applied. Inspect this new frame and choose a current target.';
           break;

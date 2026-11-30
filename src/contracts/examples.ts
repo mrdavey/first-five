@@ -190,6 +190,12 @@ export const PROGRESSION_EXAMPLE: AttemptRecord = {
   recoveredReplies: 1,
 };
 
+/** A possible movement stall retains the real action references selected across its duration. */
+export const STALL_EXAMPLE: NonNullable<AttemptRecord['stallEvidence']> = {
+  kind: 'movement', keys: ['j', 'k'], inputCount: 12, spanMs: 58_000,
+  eventIds: ['event_move_start', 'event_move_middle', 'event_move_end'],
+};
+
 /** A reviewed human demonstration. Only the learned controls and model provenance are saved. */
 export const DEMONSTRATION_EXAMPLE: NonNullable<RunRecord['demonstration']> = {
   gameUrl: setup.input.gameUrl, rounds: 1, questions: ['What marks the end of a level?'], actions: [{ type: 'key', key: 'ArrowRight' }],

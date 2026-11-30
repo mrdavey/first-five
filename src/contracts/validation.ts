@@ -90,6 +90,8 @@ export function parseReportCorrection(value: unknown): ReportCorrectionFeedback 
 }
 
 export const modelOutputSchemas: { [Purpose in keyof InferenceOutputs]: z.ZodType<InferenceOutputs[Purpose]> } = {
+  'review-progress': z.strictObject({ state: z.enum(['stalled', 'progressing', 'scripted', 'uncertain']),
+    observation: z.string().trim().min(1).max(240), nextExperiment: z.string().trim().min(1).max(180) }),
   'report-brief': z.strictObject({ tested: z.int().nonnegative(), issues: z.int().nonnegative(), nextAction: z.int().nonnegative() }),
   'review-controls': z.strictObject({
     bindings: z.array(z.strictObject({ observation: z.number().int().nonnegative(), supported: z.boolean(), effect: text })).max(32),
@@ -151,7 +153,7 @@ export function requiresDeviceOnly(request: InferenceRequest): boolean {
 }
 
 export function assertCloudFramePolicy(request: InferenceRequest): void {
-  if ((request.purpose === 'follow-up' || request.purpose === 'report') &&
+  if ((request.purpose === 'review-progress' || request.purpose === 'follow-up' || request.purpose === 'report') &&
       !request.allowCloudFrames && request.input.frames.length > 0) {
     throw new Error('Cloud frame sharing was not authorized.');
   }

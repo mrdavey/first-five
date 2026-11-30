@@ -1,3 +1,4 @@
+import { describeStall } from './stall.ts';
 import { findStartControl, formatGameAction, visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
 import { INPUT_LIMITS } from '../contracts/index.ts';
 import type { AttemptRecord, CapturedObservation, GameAction, InferenceRequest, PlayIntent, RunRecord, Scenario, ScenarioDraft, ScreenQuote } from '../contracts/index.ts';
@@ -130,6 +131,8 @@ export function gameplayFrame(frame: CapturedObservation, state: string) {
 
 function outcomeSignature(attempt: AttemptRecord) {
   return attempt.observations.find(o => o.visibleFailure)?.visibleFailure ??
+    (attempt.stallEvidence && !['progressing', 'scripted'].includes(attempt.progressReview?.state ?? '') ?
+      'Repeated inputs left the visible playfield nearly unchanged.' : undefined) ??
     (['blocked', 'no-progress'].includes(attempt.outcome?.stopReason ?? '') ? attempt.outcome?.observedOutcome : undefined);
 }
 
@@ -247,7 +250,13 @@ export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof pla
       reproduce: 'Check the earlier failure in this fresh session.',
     }[slot.intent];
     if (slot.revisitOf) {
-      const frame = done.find(a => a.id === slot.revisitOf)?.observations.find(o => o.visibleFailure);
+      const prior = done.find(a => a.id === slot.revisitOf);
+      const frame = prior?.observations.find(o => o.visibleFailure);
+      if (!frame && prior?.stallEvidence) {
+        const stall = prior.stallEvidence;
+        return [{ description: 'Play from a fresh start. ' + describeStall(stall) + ' Check whether that obstruction recurs on the current layout.',
+          observableOutcome: 'Look for a change in position or screen after the input, then try another route or control.' }];
+      }
       return [{ description: playerStep + (frame ? ' Look for “' + frame.visibleFailure + '”.' : ''),
         observableOutcome: 'Observe whether the obstruction recurs or the player recovers.',
         ...(frame?.visibleFailure ? { goalEvidence: { text: frame.visibleFailure, observationId: frame.id } } : {}) }];

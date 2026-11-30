@@ -1,4 +1,4 @@
-import { PNG } from 'pngjs';
+import type { PNG } from 'pngjs';
 import type { VisibleControl } from '../contracts/index.ts';
 
 function colorName(r: number, g: number, b: number) {
@@ -17,9 +17,9 @@ function colorName(r: number, g: number, b: number) {
 }
 
 /** Describe visually distinct targets using pixels, including games drawing their own buttons. */
-export function describeControlSurfaces(controls: VisibleControl[], screenshot: Buffer): VisibleControl[] {
+export function describeControlSurfaces(controls: VisibleControl[], pixels: PNG): VisibleControl[] {
   if (!controls.length) return controls;
-  const { width, height, data } = PNG.sync.read(screenshot);
+  const { width, height, data } = pixels;
   return controls.map(control => {
     const x = Math.round(control.x * (width - 1)), y = Math.round(control.y * (height - 1));
     const votes = new Map<string, number>();

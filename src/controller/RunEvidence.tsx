@@ -4,11 +4,45 @@ import { deriveAttemptRows, deriveSelectableFindings, formatStopReason, formatVi
 import type { AttemptRowView } from './view-model.ts';
 import { briefChoices, recordedBrief } from '../investigator/report-brief.ts';
 import { describePlayCoverage } from '../investigator/play-coverage.ts';
+import { scoredRoundResults, scoreDistribution } from '../investigator/round-results.ts';
 import { EvidenceReplay } from './EvidenceReplay.tsx';
 
 interface EvidenceProps {
   run: RunRecord;
   reader: EvidenceReader | null;
+}
+
+export function RoundResults({ run, reader }: EvidenceProps) {
+  const totals = useMemo(() => scoredRoundResults(run), [run.scenarios, run.attempts]);
+  const distribution = useMemo(() => scoreDistribution(totals.scores), [totals]);
+  const missing = totals.rows.length - totals.scores.length;
+  return <section aria-label="Scored round results" className="ff-stack">
+    <h2>Scored rounds</h2>
+    {!totals.rows.length ? <p className="ff-muted">{run.phase === 'scored' ? 'Waiting for a finished scored round.' : 'No finished scored rounds.'}</p> : <>
+      <dl className="ff-stats">
+        <div><dt>Wins</dt><dd>{totals.wins}</dd></div><div><dt>Losses</dt><dd>{totals.losses}</dd></div>
+        <div><dt>Unknown outcome</dt><dd>{totals.unknown}</dd></div>
+        {totals.high !== undefined && <>
+          <div><dt>Highest final score</dt><dd>{totals.high.toLocaleString()}</dd></div>
+          <div><dt>Median final score</dt><dd>{totals.median!.toLocaleString()}</dd></div>
+        </>}
+      </dl>
+      {distribution.length ? <div className="ff-metric-table"><table className="ff-score-distribution">
+        <caption>Final score distribution · {totals.scores.length} of {totals.rows.length} rounds</caption>
+        <thead><tr><th scope="col">Score</th><th scope="col">Rounds</th></tr></thead>
+        <tbody>{distribution.map(bin => <tr key={bin.label}><th scope="row">{bin.label}</th>
+          <td><span className="ff-score-bar" aria-hidden="true" style={{ width: 65 * bin.count / totals.scores.length + '%' }} />{bin.count}</td>
+        </tr>)}</tbody>
+      </table></div> : <p className="ff-muted">No final score was recorded.</p>}
+      {missing > 0 && distribution.length > 0 && <p className="ff-muted">{missing} {missing === 1 ? 'round has' : 'rounds have'} no recorded final score.</p>}
+      <details><summary>Round evidence <span>{totals.rows.length}</span></summary>
+        <div className="ff-stack ff-details">{totals.rows.map(row => <div key={row.round} className="ff-actions">
+          <span>Round {row.round} · {row.outcome}{row.frameId && row.outcome === 'Unknown' && ' (game ended)'} · {row.score === undefined ? 'No score' : 'Score ' + row.score.toLocaleString()}</span>
+          {reader && row.frameId && <FrameDisclosure runId={run.id} frameId={row.frameId} reader={reader} label={'Result frame ' + row.round} alt={'Final game screen for scored round ' + row.round} />}
+        </div>)}</div>
+      </details>
+    </>}
+  </section>;
 }
 
 export function Findings({ run, reader, regenerateBrief }: EvidenceProps & { regenerateBrief?: (signal: AbortSignal) => Promise<boolean> }) {
@@ -54,7 +88,9 @@ export function Findings({ run, reader, regenerateBrief }: EvidenceProps & { reg
         {notice && <p role="status">{notice}</p>}
       </article>
       <p className="ff-accent">{count} {count === 1 ? 'finding' : 'findings'}</p>
-      {count === 0 && <h2 data-testid="empty-findings">{limited ? 'Limited gameplay coverage' : 'No reproducible defects found'}</h2>}
+      {count === 0 && <h2 data-testid="empty-findings">{run.report.leads.length
+        ? (run.report.leads.length === 1 ? 'One observation to investigate' : `${run.report.leads.length} observations to investigate`)
+        : limited ? 'Limited gameplay coverage' : 'No reproducible defects found'}</h2>}
       <details>
         <summary>Gameplay coverage <span>{coverage.checkpoints.length} milestones</span></summary>
         <div className="ff-stack ff-details">
@@ -104,6 +140,7 @@ export function Findings({ run, reader, regenerateBrief }: EvidenceProps & { reg
           </article>
         );
       })}
+      <RoundResults run={run} reader={reader} />
     </section>
   );
 }
@@ -158,6 +195,13 @@ function AttemptEvidence({ row, run, reader }: EvidenceProps & { row: AttemptRow
       {goal && goalFrame && reader && <FrameDisclosure key={goalFrame} runId={run.id} frameId={goalFrame} reader={reader}
         label="Goal source" alt="Game screen that supplied the goal" quote={goal.text} />}
       <p><strong>Observed</strong> · {row.observedOutcome}</p>
+      {row.attempt.progressReview && <details>
+        <summary>Cloud frame review · {row.attempt.progressReview.state}</summary>
+        <p>{row.attempt.progressReview.observation}</p>
+        <p><strong>Suggested test</strong> · {row.attempt.progressReview.nextExperiment}</p>
+        {reader && row.attempt.progressReview.frameIds.map((frameId, i) => <FrameDisclosure key={frameId}
+          runId={run.id} frameId={frameId} reader={reader} label={`Frame ${i + 1}`} alt={`Game screen in sequence at sample ${i + 1}`} />)}
+      </details>}
       {row.attempt.checkpoint && <>
         <p>{observation?.result ? <strong>Game result</strong> : <strong>Player checkpoint</strong>} · {row.attempt.checkpoint.score !== undefined
           ? `${row.attempt.checkpoint.score.toLocaleString()} points` : row.attempt.checkpoint.scene}</p>

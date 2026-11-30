@@ -1,3 +1,4 @@
+import { describeStall } from '../campaign/stall.ts';
 import { visibleGameKeys } from '../game-controls.ts';
 import { buildReplayIndex, classifyVisibleFailure, isRecoveryCaption, MAX_FINDINGS } from '../contracts/index.ts';
 import type { ActionEvent, AttemptId, EventId, PlayCoverage, ReportDraft, ReportFinding, RunRecord } from '../contracts/index.ts';
@@ -147,6 +148,18 @@ export function visibleFailures(run: RunRecord): FailureEvidence[] {
     b.repeatedRetries - a.repeatedRetries);
 }
 
+function replayableStalls(run: RunRecord) {
+  const candidates = terminalAttempts(run).filter(a => a.stallEvidence &&
+    !['scripted', 'progressing'].includes(a.progressReview?.state ?? ''));
+  const ids = new Set(candidates.flatMap(a => a.stallEvidence!.eventIds));
+  const replays = buildReplayIndex(run, ids);
+  return candidates.flatMap(attempt => {
+    const evidence = attempt.stallEvidence!;
+    const events = evidence.eventIds.filter(id => replays.get(id)?.attemptId === attempt.id);
+    return new Set(events).size >= 2 ? [{ attempt, evidence, events }] : [];
+  }).sort((a, b) => b.evidence.spanMs - a.evidence.spanMs);
+}
+
 export function recoveryTarget(run: RunRecord) {
   for (const issue of visibleFailures(run)) {
     if (issue.attempts.size !== 1 || !issue.events.length) continue;
@@ -155,11 +168,19 @@ export function recoveryTarget(run: RunRecord) {
     const attempt = run.attempts.find(a => a.id === attemptId)!;
     const scenario = run.scenarios.find(s => s.id === attempt.scenarioId)!;
     return {
+      selectedBy: 'visible-failure' as const,
       description: `Retry from a fresh session. Original goal: ${scenario.description.slice(0, 400)}`,
       observableOutcome: `Check whether “${issue.label}” returns. If it does, use the visible recovery control once and observe the result.`,
       rationale: 'An earlier session displayed an explicit game error. Check whether it recurs independently.',
     };
   }
+  const candidate = replayableStalls(run).find(row => !run.scenarios.some(s => s.revisitOf === row.attempt.id));
+  if (candidate) return {
+    selectedBy: 'local-stall' as const,
+    description: 'Check this possible obstruction from a fresh start. ' + describeStall(candidate.evidence),
+    observableOutcome: 'Observe whether the input changes the visible scene. If movement stops, try another route or control and record whether play resumes.',
+    rationale: 'A series of recorded inputs left the playfield nearly unchanged. The recording needs a fresh check.',
+  };
 }
 
 /** A replay establishes that an input occurred. The claim must also identify an
@@ -210,6 +231,18 @@ export function auditReport(run: RunRecord, draft?: ReportDraft, reviewedFrames:
     const item = { title: issue.label, description: text + recurrence, eventIds: issue.events };
     (issue.citedAttempts.size > 1 || issue.repeatedRetries ? findings : leads).push(item);
   }
+  const stalls = replayableStalls(run);
+  for (const kind of ['movement', 'control'] as const) {
+    const matches = stalls.filter(row => row.evidence.kind === kind);
+    const longest = matches[0];
+    if (!longest) continue;
+    const ids = matches.slice(0, 5).flatMap(row => row.events);
+    const review = longest.attempt.progressReview;
+    leads.push({ title: kind === 'movement' ? 'Possible movement obstruction' : 'Repeated control activation',
+      description: describeStall(longest.evidence) + (matches.length > 1 ? ' Similar delays were recorded in ' + matches.length + ' sessions.' : '') +
+        (review?.state === 'stalled' ? ' Frame review: ' + review.observation.slice(0, 240) : '') +
+        ' Check for a scripted wait, a blocked route, or missing input feedback.', eventIds: ids });
+  }
   const cited = new Set([...(draft?.findings ?? []), ...(draft?.leads ?? [])].flatMap(item => item.eventIds));
   const replays = buildReplayIndex(run, cited);
   const concrete = (item: ReportFinding) => item.eventIds.some(id => {
@@ -219,8 +252,11 @@ export function auditReport(run: RunRecord, draft?: ReportDraft, reviewedFrames:
   const additional = (item: ReportFinding) => concrete(item) && !errors.some(error =>
     item.eventIds.some(id => error.events.includes(id)) &&
     (classifyVisibleFailure([item.title, item.description]) || /load(?:ing)? failure|failed recover/i.test(item.title)));
-  for (const item of draft?.findings ?? []) if (additional(item)) findings.push(item);
-  for (const item of draft?.leads ?? []) if (additional(item)) leads.push(item);
+  const stallCitations = new Set(stalls.flatMap(row => row.events));
+  const repeatsStall = (item: ReportFinding) => item.eventIds.some(id => stallCitations.has(id)) &&
+    /\b(?:stall(?:ed)?|movement|obstruction|stuck|unresponsive|blocked route)\b/i.test(item.title + ' ' + item.description);
+  for (const item of draft?.findings ?? []) if (additional(item) && !repeatsStall(item)) findings.push(item);
+  for (const item of draft?.leads ?? []) if (additional(item) && !repeatsStall(item)) leads.push(item);
   if (coverage.hudClicks) limitations.push(`The tester targeted an on-screen timer ${coverage.hudClicks} times. Those clicks provide no evidence of gameplay progress.`);
   const limited = coverage.attempts === 0 || coverage.observedOutcomes === 0 && coverage.visibleEndings === 0 && !coverage.checkpoints.length;
   const coverageText = `${coverage.observedOutcomes} of ${coverage.attempts} ${run.endedEarly ? 'recorded' : 'scored and follow-up'} attempts recorded a completed test with frame evidence. ${coverage.limitStops} reached a time or decision limit.`;
@@ -229,5 +265,6 @@ export function auditReport(run: RunRecord, draft?: ReportDraft, reviewedFrames:
   if (limited) summary = 'Limited gameplay coverage. ' + coverageText;
   if (errors.length) summary = (limited ? summary : coverageText) + ' ' +
     errors.slice(0, 2).map(issue => `A saved frame showed “${issue.label.replace(/[.!?]+$/, '')}”.`).join(' ');
+  if (stalls.length) summary = (errors.length ? summary : coverageText) + ' A possible input stall has replayable evidence for review.';
   return { summary, findings: findings.slice(0, MAX_FINDINGS), leads: [...findings.slice(MAX_FINDINGS), ...leads], limitations: [...new Set(limitations)] };
 }

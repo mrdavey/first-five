@@ -360,8 +360,8 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
           }
 
           const target = recoveryTarget(current);
-          let draft = target ?? null;
-          let selection: Pick<FollowUpRequest, 'inference' | 'selectedBy'> = { selectedBy: 'visible-failure' };
+          let draft: ReturnType<typeof parseModelOutput<'follow-up'>> = target ?? null;
+          let selection: Pick<FollowUpRequest, 'inference' | 'selectedBy'> = { selectedBy: target?.selectedBy ?? 'visible-failure' };
           if (!target) {
             const input = await buildInvestigationInput({
               run: current,
@@ -419,7 +419,7 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
               },
               attemptId: createId('attempt'),
               rationale: draft.rationale,
-              ...(selection.inference ? { inference: selection.inference } : { selectedBy: 'visible-failure' }),
+              ...(selection.inference ? { inference: selection.inference } : { selectedBy: selection.selectedBy === 'local-stall' ? 'local-stall' : 'visible-failure' }),
             };
 
             current = await saveCheckpoint(

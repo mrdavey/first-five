@@ -288,7 +288,8 @@ function buildMultiFindingCompletedRun(): RunRecord {
     const scenario = cloned.scenarios.find(s => s.id === firstAttempt.scenarioId)!;
     const earlier = cloned.attempts.find(a => a.id !== firstAttempt.id && a.observations.length)!;
     scenario.goalEvidence = { text: 'Open Help', observationId: earlier.observations[0]!.id };
-    firstAttempt.checkpoint = { scene: 'Help', observationId: firstAttempt.observations[1]!.id, route: ['click'] };
+    firstAttempt.observations[1]!.result = { kind: 'game-ended', summary: 'Final score: 0', score: 0 };
+    firstAttempt.checkpoint = { scene: 'Final score: 0', observationId: firstAttempt.observations[1]!.id, route: ['click'], score: 0 };
   }
   const repeatAttempt = cloned.attempts.find((a) => a.id === 'attempt_help_repeat');
   if (repeatAttempt?.events[0]) {
@@ -410,7 +411,7 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
               options.onCheckpoint?.(inFlight);
               Reflect.set(window, '__completeHelp', () => options.onCheckpoint?.({
                 ...inFlight, attempts: inFlight.attempts.map(a => a.id === 'attempt_help'
-                  ? { ...a, outcome: { stopReason: 'completed', observedOutcome: 'Help closed.', endedAt: inFlight.updatedAt } }
+                  ? sample.attempts.find(finished => finished.id === a.id)!
                   : a),
               }));
               await new Promise<void>(resolve => { Reflect.set(window, '__finishPlaytest', resolve); });
@@ -516,6 +517,7 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       await page.keyboard.press('Escape');
       assert.equal(await help.evaluate(el => el === document.activeElement), true);
       await page.setViewportSize({ width: 375, height: 812 });
+      assert.match(await page.getByRole('region', { name: 'Scored round results' }).innerText(), /Waiting for a finished scored round/);
       await help.tap();
       assert.equal(await page.getByRole('dialog').isVisible(), true);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -523,6 +525,9 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       await page.evaluate(() => Reflect.get(window, '__completeHelp')());
       await page.getByRole('dialog').waitFor({ state: 'hidden' });
       assert.equal(await help.count(), 0);
+      const liveResults = page.getByRole('region', { name: 'Scored round results' });
+      assert.match(await liveResults.innerText(), /Final score distribution · 1 of 1 rounds/);
+      assert.match(await liveResults.innerText(), /Unknown outcome\s+1/);
       await page.setViewportSize({ width: 1280, height: 840 });
       assert.equal(await urlInput.count(), 0);
       assert.equal(await page.getByTestId('stop-button').isVisible(), true);
@@ -532,6 +537,13 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       assert.equal(await page.getByTestId('stop-button').count(), 0);
       assert.equal(await page.getByTestId('replay-video').count(), 0);
       await page.setViewportSize({ width: 375, height: 812 });
+      const rounds = page.getByRole('region', { name: 'Scored round results' });
+      assert.match(await rounds.innerText(), /Highest final score\s+0/);
+      assert.match(await rounds.innerText(), /Final score distribution · 1 of 2 rounds/);
+      await rounds.locator('summary').press('Enter');
+      await rounds.getByRole('button', { name: 'Result frame 2' }).press('Enter');
+      await rounds.getByRole('img', { name: 'Final game screen for scored round 2' }).waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       await page.getByRole('button', { name: 'Metrics', exact: true }).tap();
       await page.getByRole('heading', { name: 'Compute' }).waitFor();
       assert.equal(await page.getByRole('table', { name: 'Model requests by purpose' }).isVisible(), true);

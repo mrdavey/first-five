@@ -812,11 +812,13 @@ test('play reads visible instructions, holds two keys together and re-observes a
   const runner = new ChromeRunner(browser, root);
   try {
     const attemptId = createId('attempt');
-    await runner.openAttempt({ attemptId, runId: createId('run'), gameUrl });
+    await runner.openAttempt({ attemptId, runId: createId('run'), gameUrl, readResultScreen: true });
     const apply = (frame: CapturedObservation, action: GameAction) => runner.execute({
       attemptId, actionId: createId('action'), beforeObservationId: frame.observation.id, action,
     });
     const first = await runner.capture(attemptId);
+    assert.equal(Buffer.from(first.sceneSample!, 'base64').length, 32 * 24);
+    assert.ok(!('sceneSample' in first.observation), 'transient local samples stay out of saved observations');
     assert.ok(first.visibleText?.includes('Hold J and K to activate the beacon.'));
     assert.ok(!first.visibleText?.includes('Secret objective'));
     assert.equal((await apply(first, { type: 'key', key: 'k', withKey: 'j', holdMs: 100 })).result, 'applied');

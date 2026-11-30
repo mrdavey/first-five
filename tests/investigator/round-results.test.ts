@@ -1,0 +1,63 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { RUN_EXAMPLES } from '../../src/contracts/examples.ts';
+import type { Observation } from '../../src/contracts/index.ts';
+import { scoreDistribution, scoredRoundResults } from '../../src/investigator/round-results.ts';
+
+function withEnding(result: NonNullable<Observation['result']>) {
+  const run = structuredClone(RUN_EXAMPLES.completed);
+  const scored = run.attempts.find(a => a.id === 'attempt_help')!;
+  scored.observations[1]!.result = result;
+  const followUp = run.attempts.at(-1)!;
+  for (const frame of followUp.observations) frame.result = { kind: 'completed', score: 1000, summary: 'Victory' };
+  return { run, scored };
+}
+
+test('scores each finished scored round once, with an owned ending and a settled or independently corroborated score', () => {
+  const { run, scored } = withEnding({ kind: 'loss', summary: 'Out of lives. 0 points / New best attempt 0 pts', score: 0 });
+  scored.observations[0]!.result = { kind: 'loss', summary: 'Out of lives. 375 points', score: 375 };
+  run.attempts.push(structuredClone(scored));
+  assert.equal(scoredRoundResults(run).rows.length, 2);
+  run.attempts.pop();
+  let result = scoredRoundResults(run);
+  assert.deepEqual([result.wins, result.losses, result.unknown, result.scores, result.high, result.median], [0, 1, 1, [0], 0, 0]);
+  assert.equal(result.rows[1]!.frameId, scored.observations[1]!.frameId);
+  scored.observations[1]!.result!.summary = 'Out of lives. 0 points. Previous high score: 0.';
+  assert.deepEqual(scoredRoundResults(run).scores, []);
+  scored.observations[1]!.result!.summary = 'Out of lives. 0 points. New record: 0 seconds.';
+  assert.deepEqual(scoredRoundResults(run).scores, []);
+  scored.observations[1]!.result!.summary = 'Out of lives. 0 points. Personal best: 0.';
+  assert.deepEqual(scoredRoundResults(run).scores, []);
+  scored.observations[1]!.result!.summary = 'Out of lives. 0 points. New high score: 400.';
+  assert.deepEqual(scoredRoundResults(run).scores, []);
+  scored.observations[0]!.result!.score = 0;
+  assert.deepEqual(scoredRoundResults(run).scores, [0]);
+  scored.evidence = scored.evidence.filter(f => f.id !== scored.observations[1]!.frameId);
+  result = scoredRoundResults(run);
+  assert.deepEqual([result.wins, result.losses, result.unknown, result.scores], [0, 0, 2, []]);
+});
+
+test('separates verified wins from unclassified endings, incomplete rounds and test completion', () => {
+  const { run, scored } = withEnding({ kind: 'completed', summary: 'Victory! Final score: -20', score: -20 });
+  const final = scored.observations[1]!;
+  scored.outcome!.stopReason = 'time-limit';
+  scored.checkpoint = { scene: final.result!.summary, observationId: final.id, route: [], score: -20 };
+  const initial = scoredRoundResults(run);
+  assert.deepEqual([initial.wins, initial.losses, initial.unknown, initial.high], [1, 0, 1, -20]);
+  for (const kind of ['game-ended', 'completed'] as const) {
+    final.result = { kind, summary: 'Game complete. Final score: -20.', score: -20 };
+    assert.equal(scoredRoundResults(run).unknown, 2);
+  }
+  delete scored.outcome;
+  assert.equal(scoredRoundResults(run).rows.length, 1);
+});
+
+test('score distribution conserves rounds and separates real zeros and negative values', () => {
+  assert.deepEqual(scoreDistribution([]), []);
+  assert.deepEqual(scoreDistribution([-2, 0, 0, 1.5]), [
+    { label: '-2', count: 1 }, { label: '0', count: 2 }, { label: '1.5', count: 1 },
+  ]);
+  const many = scoreDistribution([-10, -7, -3, 0, 0, 2, 6, 12, 15, 20]);
+  assert.ok(many.length <= 6);
+  assert.equal(many.reduce((n, b) => n + b.count, 0), 10);
+});

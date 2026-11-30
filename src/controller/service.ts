@@ -5,7 +5,7 @@ import { moveCandidates } from '../campaign/moves.ts';
 import { reviewControls } from '../campaign/review-controls.ts';
 import { mergeKnowledge } from '../contracts/index.ts';
 import { createCampaign } from '../campaign/index.ts';
-import { createCloudInvestigator } from '../investigator/index.ts';
+import { createCloudInvestigator, createEvidenceFrameLoader } from '../investigator/index.ts';
 import {
   appCheckFromEnv, FirebaseInferenceAdapter, firebaseConfigFromEnv,
 } from '../inference/index.ts';
@@ -66,7 +66,8 @@ export function createPlaytestService(
 }
 
 function composePlaytestService(bridge: ControllerBridge, inference: InferenceAdapter): ControllerPlaytestService {
-  const campaign = createCampaign({ runner: bridge, inference, store: bridge, hasComputeHeadroom: bridge.hasComputeHeadroom });
+  const campaign = createCampaign({ runner: bridge, inference, store: bridge, hasComputeHeadroom: bridge.hasComputeHeadroom,
+    loadFrame: createEvidenceFrameLoader(bridge) });
   function createInvestigator(prepareForRetry?: () => Promise<DeviceStatus>) {
     return createCloudInvestigator({
       inference,

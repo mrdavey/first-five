@@ -10,6 +10,8 @@ During progression the player tries advertised controls in active gameplay. Open
 
 The saved report opens with a **TL;DR** covering what was tested, bugs or unusual results, and a next action. The device model selects from statements supported by the run. If the model is unavailable, the report shows a recorded-evidence summary. Choose **Summarize on device** to generate the brief later.
 
+**Scored rounds** shows observed wins, losses, unknown outcomes and the distribution of verified final scores. Inspect a round to see the source frame. When repeated inputs stop producing progress, the tester can try another direction and schedule a fresh attempt. With frame sharing on, Cloud Gemini can compare four frames and their intervening inputs to help the next player decide what to try.
+
 Open **Metrics** while playing or from the saved report to see total run time including reporting, host CPU and memory, local and cloud replies by purpose, failed requests, context recoveries and frame-to-input delay.
 
 Built for the **Firebase Hybrid AI Hackathon (#BuildHybridAI 2026)** ([official competition rules](https://firebasehybridaihackathon.devpost.com/rules)). Licensed under the [Apache License 2.0](LICENSE).
@@ -43,7 +45,7 @@ Run `npm start` and paste a playable URL into the Chrome window it opens. Open *
 
 **Play game sound** in Test settings controls local playback during the demonstration and automated play. To show a move yourself, choose **Demonstrate play**, then **Finished demonstrating**. Review the learned controls or edit your notes before starting. Demonstration review can reuse lessons saved for the same game URL. **Finish and report** ends active play and asks Cloud Gemini to review the evidence collected so far. Open **Recent runs** to revisit a saved report.
 
-For a read-only review of a saved run, use `node bin/audit-run.ts <run-id>`. It checks local media and prints coverage, visible failures and cited event IDs. Older runs may need several minutes of local text recognition. Supply the runs directory as a second argument if it differs from `.first-five/runs`.
+For a read-only review of a saved run, use `node bin/audit-run.ts <run-id>`. It checks local media and prints coverage, visible failures and cited event IDs. Older runs may need several minutes of local text recognition. Supply the runs directory as a second argument if it differs from `.first-five/runs`. Add `--stalls` to replay local movement-stall detection over saved PNG frames and print the affected attempts and event IDs.
 
 **Concurrent plays** starts on **Auto**. Progression starts with one baseline play, then increases parallel play while the machine has capacity and play stays responsive. Choose **Manual limit** to set a maximum (initially 5). Each session tests the same game in a fresh context. Select its tile to follow it, or press Escape to return to the overview. Later sessions receive relevant observations from finished plays.
 

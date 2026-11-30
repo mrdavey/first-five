@@ -5,11 +5,15 @@ import { classifyVisibleFailure, isRecordId } from '../src/contracts/index.ts';
 import type { RunRecord } from '../src/contracts/index.ts';
 import { visibleGameKeys } from '../src/game-controls.ts';
 import { findSavedMedia } from '../src/runner/storage.ts';
+import { auditMovementStalls } from '../src/runner/audit-stalls.ts';
 import { ScreenTextReader } from '../src/runner/screen-text.ts';
 import { auditReport, describePlayCoverage } from '../src/investigator/play-coverage.ts';
 
-const [id, directory] = process.argv.slice(2);
-if (!isRecordId('run', id) || process.argv.length > 4) throw new Error('Usage: node bin/audit-run.ts <run-id> [runs-directory]');
+const args = process.argv.slice(2);
+const stallsOnly = args.at(-1) === '--stalls';
+if (stallsOnly) args.pop();
+const [id, directory] = args;
+if (!isRecordId('run', id) || args.length > 2) throw new Error('Usage: node bin/audit-run.ts <run-id> [runs-directory] [--stalls]');
 const root = resolve(directory ?? '.first-five/runs');
 const db = new DatabaseSync(join(root, 'checkpoints.sqlite'), { readOnly: true });
 let run: RunRecord;
@@ -21,7 +25,8 @@ try {
   db.close();
 }
 if (run.id !== id || run.schemaVersion !== 1) throw new Error('Unsupported checkpoint.');
-const reader = new ScreenTextReader();
+const movement = await auditMovementStalls(root, run);
+const reader = stallsOnly ? undefined : new ScreenTextReader();
 let scanned = 0, unavailable = 0;
 try {
   for (const attempt of run.attempts) {
@@ -30,7 +35,7 @@ try {
       if (!isRecordId('evidence', evidence.id) || evidence.attemptId !== attempt.id) continue;
       const file = await findSavedMedia(root, id, evidence.id);
       if (!file?.size || !file.mime.startsWith(evidence.kind === 'video' ? 'video/' : 'image/')) { unavailable++; continue; }
-      if (evidence.kind === 'video') {
+      if (evidence.kind === 'video' || !reader) {
         readable.push(evidence);
         continue;
       }
@@ -55,9 +60,12 @@ try {
     attempt.evidence = readable;
   }
 } finally {
-  await reader.close();
+  await reader?.close();
 }
 const coverage = describePlayCoverage(run);
 const report = auditReport(run);
 if (unavailable) report.limitations.push(`${unavailable} media items could not be checked.`);
-console.log(JSON.stringify({ runId: id, scannedFrames: scanned, ...report, coverage }, null, 2));
+const output = stallsOnly ? { runId: id, scannedFrames: movement.scanned, unavailableFrames: movement.unavailable,
+  leads: report.leads, attempts: run.attempts.filter(a => a.stallEvidence).map(a => ({ attemptId: a.id, ...a.stallEvidence })) }
+  : { runId: id, scannedFrames: scanned, ...report, coverage };
+console.log(JSON.stringify(output, null, 2));

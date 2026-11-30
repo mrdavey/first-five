@@ -273,6 +273,9 @@ export function createFakeInference(config: FakeInferenceConfig): {
       }
 
       if (request.purpose === 'report-brief') return reply(request, { tested: 0, issues: 0, nextAction: 0 });
+      if (request.purpose === 'review-progress') return reply(request, {
+        state: 'uncertain', observation: 'The recorded inputs do not establish progress.', nextExperiment: 'Try another visible route.',
+      });
       const attempts = request.input.attempts;
       const stuckEvents = attempts.flatMap((attempt) =>
         attempt.events

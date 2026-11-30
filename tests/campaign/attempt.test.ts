@@ -31,6 +31,7 @@ function createHarness(
   hooks: {
     prepareDevice?: InferenceAdapter['prepareDevice'];
     failureScreen?: () => string | undefined;
+    sample?: () => string;
     visibleText?: string[] | (() => string[]);
     controls?: import('../../src/contracts/index.ts').VisibleControl[] | (() => import('../../src/contracts/index.ts').VisibleControl[]);
     onPlan?: (request: Extract<InferenceRequest, { purpose: 'plan' }>) => unknown;
@@ -71,6 +72,7 @@ function createHarness(
           id: `observation_${suffix}`, frameId: evidence.id, capturedAt: at, width: 640, height: 480,
         },
         evidence,
+        ...(hooks.sample ? { sceneSample: hooks.sample() } : {}),
         startControl: hooks.startControl, visibleControls: typeof hooks.controls === 'function' ? hooks.controls() : hooks.controls,
         visibleText: (typeof hooks.visibleText === 'function' ? hooks.visibleText() : hooks.visibleText) ?? ['Press ArrowLeft to move left. Press ArrowRight to move right. Press Space to jump.'],
         image: { mimeType: 'image/png', base64: Buffer.from(boardState).toString('base64') },
@@ -1284,4 +1286,24 @@ test('a stalled optional review releases the worker and preserves the finished p
   assert.equal(interrupted?.aborted, true);
   assert.equal(scoredAttempt(run).outcome?.stopReason, 'completed');
   assert.equal(run.phase, 'investigating');
+});
+
+
+test('a sustained movement stall reaches the next player decision and the saved scored attempt', async () => {
+  let step = 0, prompt;
+  const { campaign } = createHarness(request => {
+    if (request.input.correction?.includes('nearly unchanged')) prompt = request.input.correction;
+    return reply({ state: 'playing', move: step > 2 && step % 4 !== 0 ? 'j' : 'k', then: 'observe', seen: 'On a path', advance: false });
+  }, {
+    visibleText: ['Steer with J/K.'],
+    onOpen() { step = 0; },
+    sample: () => Buffer.alloc(768, step === 0 ? 20 : 160).toString('base64'),
+    onExecute(_input, execution) { step++; return { ...execution, videoOffsetMs: step * 7_000 }; },
+  });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1, maxDecisionsPerAttempt: 18 } },
+    { signal: new AbortController().signal });
+  assert.ok(prompt);
+  const a = scoredAttempt(run);
+  assert.equal(a.stallEvidence?.kind, 'movement');
+  assert.ok(a.stallEvidence?.eventIds.every(id => resolveReplayEvidence(run, id)));
 });

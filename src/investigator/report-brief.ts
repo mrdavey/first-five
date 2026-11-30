@@ -3,6 +3,7 @@ import type {
   InferenceAdapter, PlayCoverage, ReportBrief, ReportBriefSections, ReportDraft, RunOptions, RunRecord,
 } from '../contracts/index.ts';
 import { formatGameAction, visibleGameKeys } from '../game-controls.ts';
+import { scoredRoundResults } from './round-results.ts';
 import { untilAborted } from '../campaign/model.ts';
 
 type Choices = ReportBriefSections<string[]>;
@@ -53,18 +54,27 @@ export function briefChoices(run: RunRecord, draft: ReportDraft, coverage: PlayC
     : 'No scored or follow-up session was recorded.';
   const details = controls.size ? [...controls] : [...interactions];
   if (!details.length && coverage.inputs.length) details.push('Recorded inputs: ' + sentence(clip(coverage.inputs.slice(0, 8).join(', '))));
-  const panels = [...results];
+  const rounds = scoredRoundResults(run);
+  const outcomes = rounds.rows.length ? `Scored outcomes: ${rounds.wins} wins, ${rounds.losses} losses, ${rounds.unknown} unknown.` : '';
+  const score = rounds.high === undefined ? '' : `Final scores from ${rounds.scores.length} of ${rounds.rows.length} rounds: highest ${rounds.high.toLocaleString()}, median ${rounds.median!.toLocaleString()}.`;
+  const panels = rounds.scores.length ? [] : [...results];
   const tested = Array.from({ length: Math.max(1, panels.length, details.length) }, (_, i) =>
-    [summary, details.length && details[i % details.length], panels.length && panels[i % panels.length]].filter(Boolean).join(' '));
+    [summary, outcomes, score, details.length && details[i % details.length], panels.length && panels[i % panels.length]].filter(Boolean).join(' '));
   const issueTexts = confirmed.length ? confirmed.slice(0, 3).map(f => sentence(clip(f.title))) : ['No replay-backed defect confirmed.'];
-  const unusual = leads[0] ? 'Unconfirmed: ' + sentence(clip(leads[0].title, 90)) : '';
+  const stallEvents = new Map(run.attempts.flatMap(a => a.stallEvidence?.eventIds.map(id => [id, a.stallEvidence!.kind] as const) ?? []));
+  const firstLead = leads[0];
+  const unusual = firstLead ? 'Unconfirmed: ' + sentence(clip(firstLead.title, 90)) +
+    (firstLead.eventIds.some(id => stallEvents.has(id)) ? ' ' + sentence(clip(firstLead.description, 155)) : '') : '';
   const limitation = testerFailures ? `${testerFailures} ${testerFailures === 1 ? 'session stopped' : 'sessions stopped'} on a model or browser error.`
     : coverage.hudClicks ? `The tester clicked a timer ${coverage.hudClicks} times.`
     : coverage.limitStops ? `${coverage.limitStops} ${coverage.limitStops === 1 ? 'attempt reached its' : 'attempts reached their'} time or decision limit.`
     : draft.limitations[0] ? sentence(clip(draft.limitations[0], 100)) : '';
   const nextAction = confirmed.length ? confirmed.slice(0, 3).map(f => `Inspect the cited replay for “${clip(f.title, 90)}” and rerun that interaction on a fresh layout.`)
-    : leads.length ? leads.slice(0, 3).map(l => `Replay “${clip(l.title, 90)}” in a fresh session to check whether it recurs.`)
-    : [...coverage.unverifiedObjectives.slice(0, 3).map(g => 'Verify this outcome in another session: ' + sentence(clip(g))),
+    : leads.length ? leads.slice(0, 3).map(l => l.eventIds.some(id => stallEvents.get(id) === 'movement')
+      ? 'Approach the suspected obstruction from another direction, then try the same controls on an open route and compare movement.'
+      : `Replay “${clip(l.title, 90)}” in a fresh session to check whether it recurs.`)
+    : [...(!rounds.wins && rounds.losses ? ['Check whether the game has a win condition. If it does, compare the furthest milestone with a practiced player’s route.'] : []),
+       ...coverage.unverifiedObjectives.slice(0, 3).map(g => 'Verify this outcome in another session: ' + sentence(clip(g))),
         ...coverage.untriedKeys.slice(0, 2).map(k => 'Try the advertised ' + clip(k, 30) + ' binding and check its visible effect.')];
   return {
     tested,

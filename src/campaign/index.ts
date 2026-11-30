@@ -10,6 +10,8 @@ import type {
 } from '../contracts/index.ts';
 import { includeInstructedKeys, moveCandidates, resolveMoveDefinitions } from './moves.ts';
 import { reviewControls } from './review-controls.ts';
+import { reviewProgress } from './review-progress.ts';
+import type { FrameLoader } from '../investigator/types.ts';
 import { groundedGoalOptions, planContext } from './playthrough.ts';
 import { playScoredQueue } from './queue.ts';
 import { playAttempt, summarizeAttempt } from './attempt.ts';
@@ -35,6 +37,7 @@ const discoveryDrafts: ScenarioDraft[] = [
 ];
 
 export interface CampaignDependencies {
+  loadFrame?: FrameLoader;
   runner: BrowserRunner;
   inference: InferenceAdapter;
   store: RunStore;
@@ -78,9 +81,10 @@ function createJournal(initial: RunRecord, store: RunStore, options: RunOptions)
 type Journal = ReturnType<typeof createJournal>;
 
 export function createCampaign({
-  runner, inference, store, hasComputeHeadroom = async () => true,
+  runner, inference, store, loadFrame, hasComputeHeadroom = async () => true,
 }: CampaignDependencies): Campaign {
   let active = false;
+  let progressReviewsStarted = 0;
 
   async function prepareDevice(options: RunOptions): Promise<DeviceStatus> {
     let lastStatus: DeviceStatus | undefined;
@@ -116,8 +120,17 @@ export function createCampaign({
       observations: [], events: [], evidence: [], decisions: 0,
     };
     await journal.save(run => ({ attempts: [...run.attempts, started] }));
-    const result = await playAttempt(runner, inference, journal.run, scenario, started, limits, options);
+    let result = await playAttempt(runner, inference, journal.run, scenario, started, limits, options);
     await journal.save(run => ({ attempts: run.attempts.map(item => item.id === id ? result : item) }));
+    if (scenario.kind === 'scored' && result.stallEvidence && loadFrame && journal.run.input.allowCloudFrames &&
+        !options.signal.aborted && progressReviewsStarted < 3) {
+      progressReviewsStarted++;
+      const review = await reviewProgress(journal.run, result, loadFrame, inference, options);
+      if (review) {
+        result = { ...result, progressReview: review };
+        await journal.save(run => ({ attempts: run.attempts.map(item => item.id === id ? result : item) }));
+      }
+    }
     if (scenario.kind !== 'discovery' && result.outcome && !options.signal.aborted && journal.run.knowledge) {
       const { stopReason, observedOutcome } = result.outcome;
       const observations = result.events.flatMap(event => event.result === 'applied' && event.afterObservationId &&
@@ -251,6 +264,7 @@ export function createCampaign({
     async start(input, options) {
       if (active) throw new Error('A campaign is already active.');
       const normalized = normalizeRunInput(input);
+      progressReviewsStarted = 0;
       const taught = includeInstructedKeys(options.demonstration?.knowledge, playerInstructions(normalized.input.instructions, options.demonstration?.knowledge));
       const time = new Date().toISOString();
       const journal = createJournal({

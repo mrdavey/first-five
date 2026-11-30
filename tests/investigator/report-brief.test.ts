@@ -19,6 +19,7 @@ test('briefs combine verified findings, leads and coverage limits without adopti
   const choices = briefChoices(run, report, coverage);
   assert.ok(choices.tested.length > 1);
   assert.ok(choices.tested.every(s => s.includes('2 scored sessions and 1 follow-up session') && s.includes('1 reached a visible ending') && s.includes('Out of lives')));
+  assert.ok(choices.tested.every(s => s.includes('Scored outcomes: 0 wins, 0 losses, 2 unknown.')));
   assert.match(choices.tested.join(' '), /Press E to inspect an item/);
   assert.doesNotMatch(choices.tested.join(' '), /drove a car/);
   assert.match(choices.issues[0]!, /Help stays open.*Unconfirmed: Menu flickered.*Only keyboard/s);
