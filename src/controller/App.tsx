@@ -13,7 +13,7 @@ import type {
   DeviceStatus,
   EvidenceReader,
   InferenceTrace,
-  RunId,
+  RunId, RunMetrics,
   RunRecord,
   RunStore,
 } from '../contracts/index.ts';
@@ -30,6 +30,7 @@ import {
 } from './view-model.ts';
 import type { ControllerPlaytestService } from './service.ts';
 import { DemonstrationPanel } from './Demonstration.tsx';
+import { RunMetricsScreen } from './RunMetrics.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { LiveSessions } from './LiveSessions.tsx';
 import { Findings, RecordedAttempts } from './RunEvidence.tsx';
@@ -84,6 +85,8 @@ export function ControllerApp({
   const [run, setRun] = useState<RunRecord | null>(initialRun);
   const [savedRuns, setSavedRuns] = useState<RunRecord[]>(() => (initialRun ? [initialRun] : []));
   const [teachingInput, setTeachingInput] = useState<RunInput | null>(null);
+  const [showMetrics, setShowMetrics] = useState(false);
+  const [metrics, setMetrics] = useState<RunMetrics>();
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [isStopping, setIsStopping] = useState<boolean>(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -146,6 +149,8 @@ export function ControllerApp({
   }, [store, initialRun]);
 
   function applyLoadedRun(loaded: RunRecord): void {
+    setShowMetrics(false);
+    setMetrics(undefined);
     setRun(loaded);
     setGameUrl(loaded.input.gameUrl);
     setSound(loaded.input.sound ?? true);
@@ -277,6 +282,8 @@ export function ControllerApp({
     setLiveTrace(null);
     setAttemptsOpen(false);
     navigation.current++;
+    setShowMetrics(false);
+    setMetrics(undefined);
     setRun(null);
 
     // Invoke service.start synchronously inside the submit gesture so Chrome
@@ -288,6 +295,7 @@ export function ControllerApp({
         signal: controller.signal, finishEarly: finish.signal,
         onCheckpoint: recordCheckpoint,
         onProgress: (update) => {
+          if (update.metrics) setMetrics(update.metrics);
           if (update.device) setDeviceStatus(update.device);
           if (update.latestFrame) recordFrame(update.latestFrame);
           if (update.inference) setLiveTrace(update.inference);
@@ -355,6 +363,7 @@ export function ControllerApp({
         signal: controller.signal, finishEarly: finish.signal,
         onCheckpoint: recordCheckpoint,
         onProgress: (update) => {
+          if (update.metrics) setMetrics(update.metrics);
           if (update.device) setDeviceStatus(update.device);
           if (update.latestFrame) recordFrame(update.latestFrame);
           if (update.inference) setLiveTrace(update.inference);
@@ -382,6 +391,8 @@ export function ControllerApp({
   async function handleSelectSavedRun(runIdValue: string): Promise<void> {
     const request = ++navigation.current;
     if (!runIdValue) {
+      setShowMetrics(false);
+      setMetrics(undefined);
       setRun(null);
       setDeviceStatus(null);
       setLiveFrame(null);
@@ -449,7 +460,7 @@ export function ControllerApp({
     reporting: 'Writing the report', completed: 'Finishing the report',
     stopped: 'Stopping the playtest', failed: 'Resuming the playtest',
   };
-  const title = screen === 'setup' ? 'Start a playtest'
+  const title = showMetrics && run ? 'Run metrics' : screen === 'setup' ? 'Start a playtest'
     : screen === 'live' ? (playing && scenario?.isLive && !scoredQueue ? scenario.scenario.description : liveTitles[run?.phase ?? 'setup'])
     : run?.report ? 'Playtest report'
     : run?.phase === 'stopped' ? 'Playtest stopped'
@@ -487,6 +498,10 @@ export function ControllerApp({
           <span className="ff-status" role="status" data-testid="run-phase-badge">{phaseLabel}</span>
           <span>{game}</span>
         </div>}
+        {run && <nav className="ff-run-nav" aria-label="Run views">
+          <button type="button" aria-pressed={!showMetrics} onClick={() => setShowMetrics(false)}>{isRunning ? 'Live play' : 'Overview'}</button>
+          <button type="button" aria-pressed={showMetrics} onClick={() => setShowMetrics(true)}>Metrics</button>
+        </nav>}
         {!teachingInput && <div className="ff-title-row">
           <h1 ref={headingRef} tabIndex={-1} data-testid={isRunning && scenario?.isLive && !scoredQueue ? 'current-scenario-description' : undefined}>{title}</h1>
           {isRunning && <div className="ff-actions">
@@ -500,6 +515,7 @@ export function ControllerApp({
             setConfirmFinish(false); setFinishing(true); finishRef.current?.abort();
           }}>{'Active sessions will stop. Cloud Gemini will report on the gameplay recorded so far. ' +
             (allowCloudFrames ? 'Selected frames may be shared.' : 'Only text summaries will be shared.')}</ConfirmDialog>}
+        {showMetrics && run ? <RunMetricsScreen run={run} live={isRunning} metrics={isRunning ? metrics ?? run.metrics : run.metrics} /> : <>
         {teachingInput && service?.teaching && <DemonstrationPanel service={service.teaching} input={teachingInput}
           onEditInstructions={value => setTeachingInput({ ...teachingInput, instructions: value })}
           onCancel={() => { setTeachingInput(null); requestAnimationFrame(() => urlRef.current?.focus()); }}
@@ -645,6 +661,7 @@ export function ControllerApp({
             </div>
           </div>
         </details>}
+        </>}
       </main>
     </div>
   );

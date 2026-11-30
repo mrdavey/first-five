@@ -521,6 +521,11 @@ export function deriveInferenceSummary(
     }
   }
 
+  if (run?.metrics && !run.metrics.partial) {
+    const requests = Object.values(run.metrics.requests);
+    counts.device = requests.reduce((sum, request) => sum + request.device, 0);
+    counts.cloud = requests.reduce((sum, request) => sum + request.cloud, 0);
+  }
   const latestTrace = liveTrace ?? latestPersisted;
   if (latestTrace && latestTrace.route === 'device-preferred' && latestTrace.source === 'cloud') {
     usedCloudFallback = true;

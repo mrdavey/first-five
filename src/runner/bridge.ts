@@ -1,4 +1,4 @@
-import { cpus, freemem } from 'node:os';
+import { cpus, freemem, totalmem } from 'node:os';
 import type { Page } from 'playwright';
 import { z } from 'zod';
 import {
@@ -60,6 +60,9 @@ export function dispatchCommand(raw: unknown, runner: BrowserRunner, store: RunS
     }
   }
   switch (method) {
+    case 'readHostCounters':
+      z.tuple([]).parse(args);
+      return { ...cpuTimes(), freeMemory: freemem(), totalMemory: totalmem(), runnerRss: process.memoryUsage.rss() };
     case 'hasComputeHeadroom':
       z.tuple([]).parse(args);
       return hasComputeHeadroom();

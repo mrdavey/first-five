@@ -1,3 +1,4 @@
+import { withRunMetrics } from './metrics.ts';
 import { moveCandidates } from '../campaign/moves.ts';
 import { reviewControls } from '../campaign/review-controls.ts';
 import { mergeKnowledge } from '../contracts/index.ts';
@@ -43,6 +44,25 @@ export function createPlaytestService(
   bridge: ControllerBridge,
   inference: InferenceAdapter,
 ): ControllerPlaytestService {
+  const teaching = composePlaytestService(bridge, inference).teaching;
+  let active = false;
+  async function measured(options: RunOptions, retry: boolean, operation: (service: ControllerPlaytestService, runOptions: RunOptions) => Promise<RunRecord>) {
+    if (active) throw new Error('A playtest is already active.');
+    active = true;
+    try {
+      return await withRunMetrics(bridge, inference, options,
+        (ports, model, runOptions) => operation(composePlaytestService(ports, model), runOptions), retry);
+    } finally { active = false; }
+  }
+  return {
+    teaching,
+    start: (input, options) => measured(options, false, (service, activeOptions) => service.start(input, activeOptions)),
+    retryReport: (id, options, checkpoint) => measured(options, true,
+      (service, activeOptions) => service.retryReport(id, activeOptions, checkpoint)),
+  };
+}
+
+function composePlaytestService(bridge: ControllerBridge, inference: InferenceAdapter): ControllerPlaytestService {
   const campaign = createCampaign({ runner: bridge, inference, store: bridge, hasComputeHeadroom: bridge.hasComputeHeadroom });
   function createInvestigator(prepareForRetry?: () => Promise<DeviceStatus>) {
     return createCloudInvestigator({

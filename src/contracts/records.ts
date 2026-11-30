@@ -127,7 +127,7 @@ export interface ActionExecution {
   /** Milliseconds from the first playable frame of the actual attempt recording. */
   videoOffsetMs: number;
   observationToInputMs: number;
-  result: 'applied' | 'failed' | 'cancelled';
+  result: 'applied' | 'failed' | 'cancelled' | 'stale';
   detail?: string;
 }
 
@@ -232,6 +232,7 @@ export interface RunFailure {
 }
 
 export interface RunRecord {
+  metrics?: import('./metrics.ts').RunMetrics;
   schemaVersion: typeof RUN_SCHEMA_VERSION;
   id: RunId;
   revision: number;

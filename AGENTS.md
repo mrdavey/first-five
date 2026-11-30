@@ -12,6 +12,7 @@
 - Ground menu choices in the current screenshot, visible captions, scenario goal and saved player notes. Keep canvas text recognition local to the runner.
 - Build fixed moves on-device after discovery. Bind them to learned keys or observed inputs, persist them with the run, and use the full player for review.
 - Keep the controller focused on the current task: setup, live play, or review. Keep the frame-sharing consequence visible before Start and place cited evidence with its finding.
+- Keep metrics local, distinguish host and runner measurements, and count inference requests once across multi-action decisions and report retries.
 - Keep discovery sequential. Queue scored scenarios within one run, merge checkpoints by attempt ID, and share only finished plays as hints.
 - Give each attempt a fresh browser context. Keep models on visible game frames and ordinary input. Persist partial evidence after Stop and retry cloud reporting from saved checkpoints.
 - Keep progression memory tied to a visible observation and applied inputs. Preserve the per-action evidence when multiple inputs share a decision.

@@ -1,0 +1,81 @@
+import { useMemo, type ReactNode } from 'react';
+import type { RunMetrics, RunRecord } from '../contracts/index.ts';
+import { formatDurationMs } from './view-model.ts';
+
+const percent = (value?: number) => value === undefined ? '—' : Math.round(value) + '%';
+const memory = (value?: number) => value === undefined ? '—' :
+  value < 1024 ** 3 ? Math.round(value / 1024 ** 2) + ' MiB' : (value / 1024 ** 3).toFixed(1) + ' GiB';
+
+function Stat({ label, children }: { label: string; children: ReactNode }) {
+  return <div><dt>{label}</dt><dd>{children}</dd></div>;
+}
+
+export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metrics?: RunMetrics; live: boolean }) {
+  const records = Object.entries(metrics?.requests ?? {});
+  const device = records.reduce((sum, [, c]) => sum + c.device, 0);
+  const cloud = records.reduce((sum, [, c]) => sum + c.cloud, 0);
+  const duration = records.reduce((sum, [, c]) => sum + c.durationMs, 0);
+  const success = device + cloud;
+  const compute = metrics?.recentCompute.at(-1);
+  const play = useMemo(() => {
+    const actions = { key: 0, click: 0, scroll: 0, wait: 0 };
+    const delays: number[] = [];
+    let stale = 0;
+    let ended = 0;
+    let recorded = 0;
+    for (const attempt of run.attempts) {
+      if (attempt.outcome) ended++;
+      for (const event of attempt.events) {
+        recorded++;
+        if (event.result === 'stale') stale++;
+        if (event.result !== 'applied') continue;
+        actions[event.action.type]++;
+        delays.push(event.observationToInputMs);
+      }
+    }
+    delays.sort((a, b) => a - b);
+    const middle = Math.floor(delays.length / 2);
+    const median = delays.length ? (delays[middle]! + delays[Math.floor((delays.length - 1) / 2)]!) / 2 : undefined;
+    return { actions, ended, median, recorded, stale };
+  }, [run.attempts]);
+  return <div className="ff-metrics">
+    <section aria-labelledby="ff-inference-heading">
+      <h2 id="ff-inference-heading">Inference</h2>
+      {!metrics ? <p className="ff-muted">Request counts were unavailable for this run.</p> : <>
+        {metrics.partial && <p className="ff-muted">Request and compute metrics cover report retries only.</p>}
+        <dl className="ff-stats">
+          <Stat label="On-device replies">{device}</Stat><Stat label="Cloud replies">{cloud}</Stat>
+          <Stat label="Mean reply time">{success ? formatDurationMs(duration / success) : '—'}</Stat>
+        </dl>
+        {records.length > 0 && <div className="ff-metric-table"><table>
+          <caption>Model requests by purpose</caption>
+          <thead><tr>{['Purpose', 'Device', 'Cloud', 'Failed', 'Cancelled'].map(name => <th key={name} scope="col">{name}</th>)}</tr></thead>
+          <tbody>{records.map(([purpose, counts]) => <tr key={purpose}><th scope="row">{purpose.replaceAll('-', ' ')}</th>
+            <td>{counts.device}</td><td>{counts.cloud}</td><td>{counts.failed}</td><td>{counts.cancelled}</td></tr>)}</tbody>
+        </table></div>}
+      </>}
+    </section>
+    <section aria-labelledby="ff-compute-heading"><h2 id="ff-compute-heading">Compute</h2>
+      {compute && metrics ? <>
+        <dl className="ff-stats">
+          <Stat label="Host CPU">{percent(compute.cpuPercent)}</Stat>
+          <Stat label="Host memory used">{memory(compute.usedMemory)} <small>/ {memory(compute.totalMemory)}</small></Stat>
+          <Stat label="Runner memory">{memory(compute.runnerRss)}</Stat>
+        </dl>
+        {metrics.recentCompute.some(sample => sample.cpuPercent !== undefined) &&
+          <div className="ff-cpu-series" aria-hidden="true">{metrics.recentCompute.map((row, index) =>
+            <i key={index} style={{ height: (row.cpuPercent ?? 0) + '%' }} />)}</div>}
+        <p className="ff-muted">Peak host CPU {percent(metrics.peakCpuPercent)} · Peak runner memory {memory(metrics.peakRunnerRss)} · {metrics.computeSamples} samples</p>
+      </> : <p className="ff-muted">{live ? 'Waiting for a host sample.' : 'Host measurements were unavailable for this run.'}</p>}
+    </section>
+    <section aria-labelledby="ff-play-heading"><h2 id="ff-play-heading">Play</h2>
+      <dl className="ff-stats">
+        <Stat label="Finished attempts">{play.ended}</Stat>
+        <Stat label="Recorded inputs">{play.recorded}</Stat>
+        <Stat label="Median frame to input">{play.median === undefined ? '—' : formatDurationMs(play.median)}</Stat>
+      </dl>
+      <p className="ff-muted">{play.actions.key} key inputs · {play.actions.click} clicks · {play.actions.scroll} scrolls · {play.actions.wait} waits · {play.stale} stale inputs skipped</p>
+      {live && <p className="ff-muted">{run.attempts.length - play.ended} active · Inputs update when an attempt is saved.</p>}
+    </section>
+  </div>;
+}

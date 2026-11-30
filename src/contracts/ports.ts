@@ -182,6 +182,7 @@ export const CONTROLLER_BRIDGE_BINDING = '__firstFiveBridge';
 
 export interface ControllerBridge extends BrowserRunner, RunStore, EvidenceReader, DemoRunner {
   loadGameLessons(gameUrl: string): Promise<DiscoveryKnowledge | null>;
+  readHostCounters(): Promise<import('./metrics.ts').HostCounters>;
   hasComputeHeadroom(): Promise<boolean>;
   version: typeof CONTROLLER_BRIDGE_VERSION;
 }
@@ -223,6 +224,7 @@ export interface RunOptions {
   onCheckpoint?: (run: RunRecord) => void;
   /** Ephemeral UI state. Persist its relevant provenance in the attempt record. */
   onProgress?: (progress: {
+    metrics?: import('./metrics.ts').RunMetrics;
     device?: DeviceStatus;
     latestFrame?: CapturedObservation;
     inference?: InferenceTrace;

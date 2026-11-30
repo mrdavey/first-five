@@ -641,6 +641,9 @@ test('an early report drains parallel play, retries from saved evidence and reop
   try {
     await runPlaytest(page, { gameUrl: fixtureUrl + '/tap-b?seed=2', scored: 12, concurrency: 2 });
     await page.waitForFunction(() => document.querySelectorAll('.ff-session img').length === 2);
+    await page.getByRole('button', { name: 'Metrics', exact: true }).click();
+    await page.getByRole('table', { name: 'Model requests by purpose' }).getByRole('rowheader', { name: 'play', exact: true }).waitFor();
+    assert.match(await page.locator('.ff-metrics').innerText(), /MiB/);
     const finish = page.getByRole('button', { name: 'Finish and report', exact: true });
     await finish.click();
     const dialog = page.getByRole('dialog', { name: 'Finish this playtest early?' });
@@ -648,6 +651,7 @@ test('an early report drains parallel play, retries from saved evidence and reop
     assert.equal((await latestRun(page)).endedEarly, undefined);
     await finish.click();
     await dialog.getByRole('button', { name: 'Finish and report' }).click();
+    await page.getByRole('button', { name: 'Overview', exact: true }).click();
     await page.getByRole('button', { name: 'Retry report' }).waitFor();
     const partial = await latestRun(page);
     assert.equal(partial.endedEarly, true);
@@ -664,5 +668,10 @@ test('an early report drains parallel play, retries from saved evidence and reop
     await page.reload();
     await page.getByLabel('Recent runs').selectOption(completed.id);
     await page.getByTestId('consolidated-report-section').waitFor();
+    await page.getByRole('button', { name: 'Metrics', exact: true }).click();
+    assert.ok(completed.metrics!.computeSamples > 1);
+    const row = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'report', exact: true }) });
+    assert.deepEqual(await row.locator('td').allTextContents(), ['0', '1', '1', '0']);
+    assert.ok(completed.metrics!.requests.play!.device > 0);
   } finally { await session.close(); }
 });

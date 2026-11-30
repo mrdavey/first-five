@@ -59,6 +59,7 @@ export function createBridgeClient(binding: BridgeBinding): ControllerBridge {
     finishDemo: (...args) => call('finishDemo', args),
     closeDemo: (...args) => call('closeDemo', args),
     loadGameLessons: gameUrl => call('loadGameLessons', [gameUrl]),
+    readHostCounters: () => call('readHostCounters', []),
     hasComputeHeadroom: () => call('hasComputeHeadroom', []),
     openAttempt(input) {
       return call('openAttempt', [input]);

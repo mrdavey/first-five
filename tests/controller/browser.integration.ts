@@ -305,6 +305,12 @@ async function assertNoPageErrors(page: Page, fn: () => Promise<void>): Promise<
 
 test('desktop and narrow layouts render cleanly and support keyboard Playtest, finding-to-video seeking, and media/JSON downloads', async () => {
   const completedSample = buildMultiFindingCompletedRun();
+  completedSample.metrics = {
+    partial: false, requests: { play: { device: 3, cloud: 1, failed: 1, cancelled: 0, durationMs: 400 } },
+    computeSamples: 2, peakCpuPercent: 40, peakRunnerRss: 40 * 1024 ** 2,
+    recentCompute: [{ at: completedSample.updatedAt, cpuPercent: 40, totalMemory: 8 * 1024 ** 3,
+      usedMemory: 3 * 1024 ** 3, runnerRss: 40 * 1024 ** 2 }],
+  };
   const screenshotDir = process.env.FIRST_FIVE_CAPTURE_SCREENSHOTS_DIR ?? '';
   if (screenshotDir) mkdirSync(screenshotDir, { recursive: true });
 
@@ -469,6 +475,11 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       assert.match(await page.getByTestId('cloud-frame-disclosure').innerText(), /may receive text and game frames/);
       await share.press('Space');
       await demonstrateAndStart(page);
+      await page.getByRole('button', { name: 'Metrics', exact: true }).press('Enter');
+      await page.getByRole('heading', { name: 'Run metrics' }).waitFor();
+      assert.match(await page.locator('.ff-metrics').innerText(), /40 MiB/);
+      assert.equal(await page.getByTestId('stop-button').isVisible(), true);
+      await page.getByRole('button', { name: 'Live play', exact: true }).press('Enter');
       const sessions = page.getByRole('region', { name: 'Live sessions' });
       const help = sessions.getByRole('button', { name: /View scenario 2:/ });
       await help.locator('img').waitFor();
@@ -498,6 +509,13 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       await page.getByTestId('consolidated-report-section').waitFor();
       assert.equal(await page.getByTestId('stop-button').count(), 0);
       assert.equal(await page.getByTestId('replay-video').count(), 0);
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.getByRole('button', { name: 'Metrics', exact: true }).tap();
+      await page.getByRole('heading', { name: 'Compute' }).waitFor();
+      assert.equal(await page.getByRole('table', { name: 'Model requests by purpose' }).isVisible(), true);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.getByRole('button', { name: 'Overview', exact: true }).tap();
+      await page.setViewportSize({ width: 1280, height: 840 });
       const lead = await page.getByTestId('select-finding-1').boundingBox();
       assert.ok(lead && lead.y + lead.height < 840, 'First finding action is in the desktop viewport');
       if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, 'report.png') });
