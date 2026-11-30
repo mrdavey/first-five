@@ -1,4 +1,4 @@
-import type { Observation } from '../contracts/index.ts';
+import type { Observation, VisibleControl } from '../contracts/index.ts';
 
 /** Executed in the game page. Read rendered result labels alongside a visible replay control. */
 export function readVisibleResult(): Observation['result'] {
@@ -35,14 +35,45 @@ export function readVisibleResult(): Observation['result'] {
   }
 }
 
-/** A visible start or intro button can recover play after repeated ineffective input. */
-export function readStartControl(): { x: number; y: number } | undefined {
-  for (const el of document.querySelectorAll<HTMLElement>('button, [role="button"]')) {
-    if (!/^(?:start(?: game| run| playing)?|play(?: game| now)?|skip (?:intro|tutorial))$/i.test(el.innerText.trim())) continue;
-    if (el.matches(':disabled, [aria-disabled="true"]') || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
-    const rect = el.getBoundingClientRect();
-    const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
-    if (x <= 0 || x >= innerWidth || y <= 0 || y >= innerHeight || !el.contains(document.elementFromPoint(x, y))) continue;
-    return { x: x / innerWidth, y: y / innerHeight };
+/** Executed in the game page. Only expose captions rendered at reachable points. */
+export function readGameInterface() {
+  const controls: VisibleControl[] = [];
+  function pointInView(rect: DOMRect, element: Element) {
+    if (rect.width <= 0 || rect.height <= 0 || rect.right <= 0 || rect.bottom <= 0 ||
+        rect.left >= innerWidth || rect.top >= innerHeight) return;
+    const x = (Math.max(0, rect.left) + Math.min(innerWidth, rect.right)) / 2;
+    const y = (Math.max(0, rect.top) + Math.min(innerHeight, rect.bottom)) / 2;
+    const hit = document.elementFromPoint(x, y);
+    if (hit && (element.contains(hit) || (getComputedStyle(element).pointerEvents === 'none' && hit.contains(element)))) return { x: x / innerWidth, y: y / innerHeight };
   }
+  const visible = (el: Element) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  for (const el of document.querySelectorAll<HTMLElement>(
+    'button, a[href], [role="button"], [role="menuitem"], [role="tab"], input[type="button"], input[type="submit"]',
+  )) {
+    if (el.closest(':disabled, [aria-disabled="true"], [inert]') || !visible(el)) continue;
+    const point = pointInView(el.getBoundingClientRect(), el);
+    if (!point || !el.contains(document.elementFromPoint(point.x * innerWidth, point.y * innerHeight))) continue;
+    let label = '';
+    if (el instanceof HTMLInputElement) label = el.value;
+    else {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      for (let node = walker.nextNode(); node && label.length < 80; node = walker.nextNode()) {
+        if (!node.textContent?.trim() || !node.parentElement || !visible(node.parentElement)) continue;
+        range.selectNodeContents(node);
+        const parent = node.parentElement;
+        if (getComputedStyle(parent).color === 'rgba(0, 0, 0, 0)') continue;
+        if (Array.from(range.getClientRects()).some(rect => pointInView(rect, parent))) label += node.textContent + ' ';
+      }
+    }
+    label = label.trim().replace(/\s+/g, ' ').slice(0, 80);
+    if (label) controls.push({ label, ...point });
+    if (controls.length === 16) break;
+  }
+  const hasCanvas = Array.from(document.querySelectorAll('canvas')).some(canvas => {
+    const rect = canvas.getBoundingClientRect();
+    return visible(canvas) && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 &&
+      rect.top < innerHeight && rect.left < innerWidth;
+  });
+  return { controls, hasCanvas };
 }

@@ -25,7 +25,12 @@ export interface StartupDiagnostics {
   webglAvailable?: boolean;
 }
 
+/** A visible control center, or a caption center recognized in the screenshot. */
+export interface VisibleControl { label: string; x: number; y: number; source?: 'image' }
+
 export interface CapturedObservation {
+  visibleControls?: VisibleControl[];
+  controlsChanged?: boolean;
   startControl?: { x: number; y: number };
   observation: Observation;
   evidence: Extract<EvidenceFile, { kind: 'frame' }>;
@@ -128,7 +133,7 @@ export type InferenceRequest =
   | { purpose: 'play'; route: 'device-preferred'; allowCloudFrames: boolean;
       input: { instructions?: string; knowledge?: DiscoveryKnowledge; moves?: LearnedMove[]; scenario: ScenarioDraft;
         priorPlays?: Array<{ attemptId: AttemptId; scenario: string; observed: string; action?: GameAction; change?: string }>;
-        image: ModelImage; beforeFixedMove?: ModelImage; history: AttemptSummary['events']; correction?: string;
+        image: ModelImage; discovery?: boolean; visibleControls?: VisibleControl[]; controlsChanged?: boolean; beforeFixedMove?: ModelImage; history: AttemptSummary['events']; correction?: string;
         progression?: { objective: string; discovery?: boolean; followUpTarget?: string; memory: string; best: string; controls: string[] } } }
   | { purpose: 'follow-up' | 'report'; route: 'cloud-only'; allowCloudFrames: boolean;
       input: InvestigationInput };

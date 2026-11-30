@@ -1,3 +1,4 @@
+import { findStartControl } from '../game-controls.ts';
 import { describePointerChange } from './frame-change.ts';
 import { progressionSchema } from '../campaign/progression.ts';
 import {
@@ -41,6 +42,7 @@ const SHAPES: Record<InferenceRequest['purpose'], string> = {
 function needsFullReview(input: Extract<InferenceRequest, { purpose: 'play' }>['input']): boolean {
   const { history, scenario, instructions } = input;
   const last = history.at(-1);
+  if (input.visibleControls?.length && (!last || input.controlsChanged || last.action.type === 'wait')) return true;
   if (last?.inference.playMode !== 'fixed-move') return false;
   const previous = history.at(-2);
   const singleInput = /\bonce\b|\b(?:a single|one) (?:click|tap|key press|keystroke)\b/i;
@@ -64,6 +66,16 @@ function moveDefinitionSchema(candidates: MoveCandidate[]) {
 }
 
 const MAX_PROMPT_CHARS = 14_000;
+
+function screenGuidance(input: Extract<InferenceRequest, { purpose: 'play' }>['input']) {
+  const points = input.visibleControls?.map(({ label, x, y, source }) => ({ label, ...(source ? { source } : {}), x: +x.toFixed(4), y: +y.toFixed(4) }));
+  return [
+    'Identify the current screen first. On a title or menu, use the visible option or shortcut that advances the requested goal. To enter gameplay, activate its start/play option before trying gameplay moves. For a menu-specific goal, choose that option instead.',
+    'Use the player’s latest instructions to resolve ambiguous learned controls. Check the next screen for the expected transition.',
+    points?.length ? 'Visible captions and normalized click points on this frame: ' + JSON.stringify(points) +
+      '. Copy the coordinates of your chosen caption for a click. Other targets may be drawn in the game image.' : '',
+  ].filter(Boolean).join('\n');
+}
 
 function priorPlayHints(input: Extract<InferenceRequest, { purpose: 'play' }>['input']) {
   if (!input.priorPlays?.length) return '';
@@ -115,6 +127,7 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
     return [{ text: [
       p.followUpTarget ? `Test this follow-up. The target is: ${p.followUpTarget}. Read the screenshot. Reply as JSON.`
         : 'Play the pictured game as far as possible. Read the current screenshot. Reply as JSON.',
+      screenGuidance(request.input),
       'Read the HUD. In seen, quote the visible score or a place name. advance = beyond the previous best landmark or score.',
       p.followUpTarget ? 'Choose won when the follow-up target is visibly achieved, or lost on a visible loss screen.'
         : 'Only report won/lost when the end screen is visible.',
@@ -173,6 +186,7 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
           + 'what is visible in the AFTER image. If the same control is still visible after a click, say so. '
           + 'An issued input alone is never evidence of success.\n'
           + `Scenario: ${compact(scenario)}\nInstructions: ${instructions ?? ''}\nControls: ${compact(knowledge?.controls ?? [])}\n`
+          + screenGuidance(request.input) + '\n' + (request.input.correction ?? '') + '\n'
           + priorPlayHints(request.input)
           + `Recent inputs: ${compact(history.slice(-3).map(event => event.action))}\n`
           + `Last input: ${compact(last.action)}\nBefore:` },
@@ -181,6 +195,7 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
       ];
     }
     parts.push({ text: `${rules}\nInstructions: ${instructions ?? 'None supplied.'}\n`
+      + screenGuidance(request.input) + '\n'
       + `Scenario: ${compact(scenario)}\nRelevant controls: ${compact(knowledge ?? {})} ${request.input.correction ?? ''}\n`
       + priorPlayHints(request.input)
       + `Recent actions: ${compact(history.slice(-8))}\n`
@@ -346,6 +361,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
   private onDeviceModel: GenerativeModelLike | null = null;
   private cloudModel: GenerativeModelLike | null = null;
   private reviewModel?: GenerativeModelLike;
+  private controlSelector?: { vocabulary: string; model: GenerativeModelLike };
   private moveSelector?: { vocabulary: string; model: GenerativeModelLike };
   private status: DeviceStatus = { state: 'checking' };
 
@@ -393,6 +409,20 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     }
     const started = this.now();
     const moves = request.purpose === 'play' && !request.input.progression ? request.input.moves : undefined;
+    if (request.purpose === 'play' && request.input.visibleControls?.length &&
+        (!request.input.history.length || request.input.controlsChanged) &&
+        !request.input.correction && !request.input.beforeFixedMove) {
+      const selected = await this.selectVisibleControl(request, deviceOnly, signal);
+      if (selected) {
+        const { control, source } = selected;
+        const action = { type: 'click', x: control.x, y: control.y } as const;
+        const output = request.input.progression
+          ? { state: 'menu', seen: control.label, advance: false, move: 'click', then: 'observe', x: action.x, y: action.y }
+          : { type: 'act', action, expectedChange: 'Activate the visible “' + control.label + '” option and inspect the next screen.' };
+        return { output, trace: { source, route: request.route, durationMs: this.now() - started,
+          ...(source === 'cloud' ? { model: this.cloudModelName } : {}) } };
+      }
+    }
     const tryFixed = request.purpose === 'play' && !request.input.correction && moves?.length &&
       this.status.state === 'ready' && !needsFullReview(request.input);
     if (tryFixed) {
@@ -432,7 +462,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     let result: Awaited<ReturnType<GenerativeModelLike['generateContent']>>;
     try {
       const needsSchema = request.purpose === 'play' && !request.input.progression && this.status.state === 'ready'
-        && (request.input.beforeFixedMove || request.input.correction);
+        && (request.input.beforeFixedMove || request.input.correction || request.input.visibleControls?.length);
       const review = needsSchema ? await this.reviewMove(parts, signal) : undefined;
       result = review ?? await model.generateContent(parts, { signal });
     } catch (error) {
@@ -482,6 +512,46 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     }
   }
 
+  private async selectVisibleControl(request: Extract<InferenceRequest, { purpose: 'play' }>, privateFrames: boolean, signal?: AbortSignal) {
+    const { visibleControls = [], instructions, scenario, image, history, knowledge } = request.input;
+    const entry = request.input.discovery && !instructions?.trim() ? findStartControl(visibleControls) : undefined;
+    const candidates = entry ? [entry] : visibleControls;
+    const choices = candidates.map((control, i) => 'Click ' + (i + 1) + ' ' + control.label);
+    const inspect = 'Inspect screen';
+    const vocabulary = JSON.stringify([choices, privateFrames]);
+    const prompt = [
+      'Look at the screenshot. Which visible menu option should the player click now? Choose one listed answer.',
+      'Follow the player notes first when they specify which option to use. Otherwise use the scenario goal. To enter gameplay, choose the visible play or start option.',
+      'Choose Inspect screen if already playing, loading, finished, a keyboard input is needed, or none of the options fits. Captions can also be headings, instructions or HUD text.',
+      'Goal: ' + compact(scenario),
+      priorPlayHints(request.input),
+      'Learned controls: ' + compact(knowledge?.controls ?? [], 700),
+      'Last input: ' + compact(history.at(-1)?.action ?? null),
+      'Available answers: ' + JSON.stringify([...choices, inspect]),
+      'Player notes: ' + (instructions || 'None.'),
+    ].join('\n');
+    let response;
+    try {
+      if (this.controlSelector?.vocabulary !== vocabulary) {
+        this.controlSelector = { vocabulary, model: this.binding.createModel(this.ensureAI(), {
+          mode: privateFrames ? this.binding.modes.ONLY_ON_DEVICE : this.binding.modes.PREFER_ON_DEVICE,
+          onDeviceParams: { promptOptions: { responseConstraint: { type: 'string', enum: [...choices, inspect] } } },
+          ...(!privateFrames ? { inCloudParams: { model: this.cloudModelName } } : {}),
+        }) };
+      }
+      ({ response } = await this.controlSelector.model.generateContent([{ text: prompt }, imagePart(image)], { signal }));
+    } catch {
+      signal?.throwIfAborted();
+      return;
+    }
+    signal?.throwIfAborted();
+    const source = mapInferenceSource(response.inferenceSource, request.route, privateFrames);
+    if (privateFrames && source !== 'device') throw new Error('Private game frames require on-device inference.');
+    const answer = response.text().trim();
+    const control = candidates[choices.findIndex(choice => answer === choice || answer === JSON.stringify(choice))];
+    if (control) return { control, source };
+  }
+
   private async selectMove(
     request: Extract<InferenceRequest, { purpose: 'play' }>, moves: LearnedMove[], signal?: AbortSignal,
   ): Promise<LearnedMove | undefined> {
@@ -492,6 +562,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     const prompt = 'Choose one move for the visible game and the goal. Choose review if the goal may already '
       + 'be reached, the game is over, loading, stuck, unclear, or needs a different input. '
       + 'Choose a fixed click only if its target is visible at those coordinates.\n'
+      + screenGuidance(request.input) + '\n'
       + `Goal: ${compact(scenario)}\nInstructions: ${instructions ?? ''}\nRecent: ${compact(recent)}\n`
       + priorPlayHints(request.input)
       + `Moves: ${compact(moves.map(({ label, action }) => ({ label, action })))}`;

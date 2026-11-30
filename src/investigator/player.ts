@@ -146,6 +146,7 @@ export function createBrowserFollowUpPlayer(config: BrowserFollowUpPlayerOptions
                   observableOutcome: scenario.observableOutcome,
                 },
                 image: currentCapture.image,
+                visibleControls: currentCapture.visibleControls, controlsChanged: currentCapture.controlsChanged,
                 ...(beforeFixedMove ? { beforeFixedMove } : {}),
                 history: events.map((event) => ({
                   id: event.id,

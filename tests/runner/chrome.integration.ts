@@ -562,7 +562,8 @@ test('headed controller launcher starts Chrome on-device model service for produ
 });
 
 test('progression reads the score only from a visible results panel with a replay control', async () => {
-  const { readStartControl, readVisibleResult } = await import('../../src/runner/visible-result.ts');
+  const { findStartControl } = await import('../../src/game-controls.ts');
+  const { readGameInterface, readVisibleResult } = await import('../../src/runner/visible-result.ts');
   const browser = await chromium.launch({ channel: 'chrome' });
   try {
     const page = await browser.newPage();
@@ -575,7 +576,7 @@ test('progression reads the score only from a visible results panel with a repla
     await page.locator('section').evaluate(panel => { panel.style.opacity = '0'; });
     assert.equal(await page.evaluate(readVisibleResult), undefined);
     await page.setContent('<button disabled>Start</button><button hidden>Play</button><button>Start run</button>');
-    const point = await page.evaluate(readStartControl);
+    const point = findStartControl((await page.evaluate(readGameInterface)).controls);
     assert.ok(point);
     assert.equal(await page.evaluate(p => document.elementFromPoint(p.x * innerWidth, p.y * innerHeight)?.textContent, point), 'Start run');
     await page.setContent('<main>Victory! Final score: 16 <button>Play again</button></main>');
@@ -623,4 +624,65 @@ test('a human demonstration plays local game audio after a forwarded gesture', {
   await toneEnded.promise;
   await demo.finishDemo('sound');
   assert.equal(browser.isConnected(), false);
+});
+
+test('game controls use visible labels and reachable points in the current viewport', async () => {
+  const { readGameInterface } = await import('../../src/runner/visible-result.ts');
+  const browser = await chromium.launch({ channel: 'chrome' });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`<button disabled>Disabled</button><button hidden>Hidden</button>
+      <button style="position:absolute;left:-999px">Offscreen</button>
+      <button style="position:absolute;top:160px;left:16px">Covered</button>
+      <div style="position:absolute;top:140px;left:0;width:200px;height:100px"></div>
+      <button onclick="document.title='played'">Jouer<span style="opacity:0">Secret</span></button>
+      <a href="#a">Aide</a><input type="button" value="Continuer">`);
+    const { controls } = await page.evaluate(readGameInterface);
+    assert.deepEqual(controls.map(c => c.label), ['Jouer', 'Aide', 'Continuer']);
+    const target = controls[0]!;
+    const viewport = page.viewportSize()!;
+    await page.mouse.click(target.x * viewport.width, target.y * viewport.height);
+    assert.equal(await page.title(), 'played');
+  } finally { await browser.close(); }
+});
+
+test('a canvas-only game receives a click at the caption found in its screenshot', async t => {
+  const { ChromeRunner } = await import('../../src/runner/browser.ts');
+  const selected = Promise.withResolvers<void>();
+  const gameUrl = await serve(t, (req, res) => {
+    if (req.url === '/entered') {
+      selected.resolve();
+      res.writeHead(204).end();
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html' }).end(`<style>body{margin:0}</style><canvas width="960" height="640"></canvas><script>
+      const canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d');
+      ctx.fillStyle='#172333';ctx.fillRect(0,0,960,640);
+      ctx.fillStyle='#345475';ctx.fillRect(535,245,200,56);
+      ctx.fillStyle='white'; ctx.font='24px system-ui';ctx.fillText('Start game',555,281);
+      canvas.onclick=e=>{if(e.offsetX>=535 && e.offsetX<735 && e.offsetY>=245 && e.offsetY<301){
+        navigator.sendBeacon('/entered');canvas.replaceWith('Welcome');
+      }};
+      </script>`);
+  });
+  const root = await mkdtemp(join(tmpdir(), 'first-five-canvas-'));
+  const browser = await chromium.launch({ channel: 'chrome' });
+  const runner = new ChromeRunner(browser, root);
+  try {
+    const attemptId = createId('attempt');
+    await runner.openAttempt({ attemptId, runId: createId('run'), gameUrl });
+    const frame = await runner.capture(attemptId);
+    const target = frame.visibleControls?.find(c => c.label === 'Start game' && c.source === 'image');
+    assert.ok(target);
+    assert.equal(frame.controlsChanged, true);
+    const execution = await runner.execute({ attemptId, actionId: createId('action'), beforeObservationId: frame.observation.id,
+      action: { type: 'click', x: target.x, y: target.y } });
+    assert.equal(execution.result, 'applied');
+    await Promise.race([selected.promise, delay(1500).then(() => { throw Error('Canvas did not receive the click'); })]);
+    assert.equal((await runner.capture(attemptId)).visibleControls, undefined);
+  } finally {
+    await runner.shutdown();
+    await browser.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });

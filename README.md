@@ -21,6 +21,8 @@ From a coding agent with access to the checkout, paste this prompt.
 
 ## After setup
 
+Notes under **What First Five learned** become the playtest instructions. For example, “Open Controls first” gives discovery a different first goal. On a menu, the model can select a visible caption and click its position. First Five can also read English captions drawn on a canvas locally.
+
 After discovery, Nano builds a move set for the game. During play it can choose a learned move locally or ask the full player to inspect the screen.
 
 Run `npm start` and paste a playable URL into the Chrome window it opens. Open **Test settings** and set **Scenarios** to **1** for a short first run. Show a move and review the learned controls before starting.

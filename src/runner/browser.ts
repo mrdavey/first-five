@@ -1,5 +1,7 @@
 import { gameViewport as viewport, restrictGamePage } from './game-page.ts';
-import { readStartControl, readVisibleResult } from './visible-result.ts';
+import { ScreenTextReader } from './screen-text.ts';
+import { findStartControl } from '../game-controls.ts';
+import { readGameInterface, readVisibleResult } from './visible-result.ts';
 import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -37,6 +39,8 @@ class Attempt {
   failedAssetCount = 0;
   pageErrorCount = 0;
   webglAvailable?: boolean;
+  visibleLabels = '';
+  nextTextRead = 0;
   /** WebM timeline zero, anchored after forcing the first encoded frame. */
   firstFrameTime = 0;
   latest?: { id: ObservationId; time: number };
@@ -114,6 +118,7 @@ export class ChromeRunner implements BrowserRunner {
   private readonly root: string;
   private readonly active = new Map<AttemptId, Attempt>();
   private shuttingDown = false;
+  private readonly screenText = new ScreenTextReader();
   private readonly finished = new Map<AttemptId, VideoEvidence | null>();
 
   constructor(browser: Browser, root: string) {
@@ -239,10 +244,24 @@ export class ChromeRunner implements BrowserRunner {
       ...(attempt.webglAvailable !== undefined ? { webglAvailable: attempt.webglAvailable } : {}),
     };
     const evidence = { id: createId('evidence'), kind: 'frame', attemptId: attempt.id, mimeType: 'image/png' } as const;
-    const [result, startControl] = attempt.readResultScreen ? await Promise.all([
-      page.evaluate(readVisibleResult).catch(() => undefined),
-      page.evaluate(readStartControl).catch(() => undefined),
-    ]) : [];
+    const [result, ui] = await Promise.all([
+      attempt.readResultScreen ? page.evaluate(readVisibleResult).catch(() => undefined) : undefined,
+      page.evaluate(readGameInterface).catch(() => ({ controls: [], hasCanvas: false })),
+    ]);
+    const visibleControls = [...ui.controls];
+    const startControl = findStartControl(visibleControls);
+    const scanCanvas = ui.hasCanvas && !startControl;
+    let captionsComplete = !scanCanvas;
+    if (!attempt.stop.signal.aborted && scanCanvas && time >= attempt.nextTextRead) {
+      attempt.nextTextRead = time + 1_000;
+      const captions = await this.screenText.read(buffer, viewport.width, viewport.height);
+      captionsComplete = captions !== undefined;
+      visibleControls.push(...(captions ?? []).filter(c => !ui.controls.some(other => other.label === c.label &&
+        Math.abs(other.x - c.x) < 0.03 && Math.abs(other.y - c.y) < 0.03)));
+    }
+    const labels = JSON.stringify(visibleControls.map(c => c.label.replace(/\d+/g, '#')));
+    const controlsChanged = captionsComplete && attempt.visibleLabels !== labels;
+    if (captionsComplete) attempt.visibleLabels = labels;
     // Closing an attempt deliberately captures one last frame after Stop.
     if (URL.parse(page.url())?.origin !== attempt.origin) throw new Error('The game left its original origin.');
     const observation = { id: createId('observation'), frameId: evidence.id, capturedAt, ...viewport, ...(result ? { result } : {}) };
@@ -254,7 +273,8 @@ export class ChromeRunner implements BrowserRunner {
       evidence,
       observation,
       image: { mimeType: 'image/png', base64: buffer.toString('base64') },
-      ...(startControl ? { startControl } : {}),
+      ...(visibleControls.length ? { visibleControls, controlsChanged } : {}),
+      ...(startControl ? { startControl: { x: startControl.x, y: startControl.y } } : {}),
       diagnostics,
     };
   }
@@ -326,6 +346,7 @@ export class ChromeRunner implements BrowserRunner {
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
     const results = await Promise.allSettled([...this.active.keys()].map(id => this.closeAttempt(id)));
+    await this.screenText.close();
     const failed = results.find(result => result.status === 'rejected');
     if (failed) throw failed.reason;
   }

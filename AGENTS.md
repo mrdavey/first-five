@@ -9,6 +9,7 @@
 - Import shared records, ports and runtime validators from `src/contracts/index.ts`. Update the matching examples and contract tests when persisted records or interfaces change. See `docs/architecture.md` for the runtime boundaries, privacy policy, and run lifecycle.
 - Keep player behavior game-agnostic. Derive controls, goals, and input choices from the current game and the user’s instructions. Keep title-specific behavior in fixtures.
 - Require a reviewed human demonstration in the controller before a new playtest. Show more opens the same game in a fresh context. Save cumulative lessons and supported inputs with the run. Keep raw demonstration frames transient and respect frame-sharing consent. Saved report retries reuse their checkpoint.
+- Ground menu choices in the current screenshot, visible captions, scenario goal and saved player notes. Keep canvas text recognition local to the runner.
 - Build fixed moves on-device after discovery. Bind them to learned keys or observed inputs, persist them with the run, and use the full player for review.
 - Keep the controller focused on the current task: setup, live play, or review. Keep the frame-sharing consequence visible before Start and place cited evidence with its finding.
 - Keep discovery sequential. Queue scored scenarios within one run, merge checkpoints by attempt ID, and share only finished plays as hints.

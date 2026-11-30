@@ -38,7 +38,7 @@ async function fixture(t: TestContext, holdNavigation = false) {
       navigating.resolve();
       if (holdNavigation) await navigation.promise;
     },
-    evaluate: () => Promise.resolve(webglAvailable),
+    evaluate: (fn: { name: string }) => Promise.resolve(fn.name === 'readGameInterface' ? { controls: [], hasCanvas: false } : webglAvailable),
     keyboard: {
       down(key: string) { calls.push('down ' + key); keyPressed.resolve(); },
       up(key: string) { calls.push('up ' + key); },

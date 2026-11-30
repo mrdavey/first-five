@@ -628,3 +628,42 @@ test('demonstration motion measures a compact translated region and ignores unch
   assert.equal(describeRegionMotion(screen(2, 12), screen(2, 12), 32, 24), undefined);
   assert.equal(describeRegionMotion(screen(2, 12), new Uint8ClampedArray(32 * 24 * 4).fill(255), 32, 24), undefined);
 });
+
+test('a menu decision follows the final player notes and clicks the selected caption on this frame', async () => {
+  const selector = fakeModel({ text: '"Click 2 Controls"', source: 'on_device' });
+  const log = newLog();
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer: fakeModel(), selector }, log) });
+  await adapter.prepareDevice(() => {});
+  const req = playRequest(false);
+  req.input.discovery = true;
+  req.input.instructions = 'Open Controls first.';
+  req.input.visibleControls = [
+    { label: 'Start game', x: .77, y: .45 }, { label: 'Controls', x: .15, y: .21, source: 'image' },
+  ];
+  const answer = await adapter.generate(req);
+  assert.deepEqual((answer.output as { action: unknown }).action, { type: 'click', x: .15, y: .21 });
+  assert.equal(answer.trace.source, 'device');
+  assert.equal(log.modelParams.at(-1)?.mode, 'only_on_device');
+  assert.ok(selector.calls[0]?.parts.some(p => p.text?.includes('Open Controls first.')));
+  assert.ok(selector.calls[0]?.parts.some(p => p.inlineData?.data === req.input.image.base64));
+  req.input.progression = { objective: 'Discover the controls', controls: [], memory: '', best: '', discovery: true };
+  req.input.visibleControls[1]!.x = .64;
+  const next = await adapter.generate(req);
+  assert.deepEqual(next.output, { state: 'menu', seen: 'Controls', advance: false, move: 'click', then: 'observe', x: .64, y: .21 });
+});
+
+test('discovery proposes the visible entry first and permits keyboard play or a completed goal', async () => {
+  const selector = fakeModel({ text: '"Inspect screen"', source: 'on_device' });
+  const reply = { type: 'act', action: { type: 'key', key: 'Enter' }, expectedChange: 'Enter the selected level.' };
+  const reviewer = fakeModel({ reply, source: 'on_device' });
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer: fakeModel(), selector, reviewer, onDevice: reviewer }, newLog()) });
+  await adapter.prepareDevice(() => {});
+  const req = playRequest(false);
+  req.input.discovery = true;
+  req.input.visibleControls = [{ label: 'Options', x: .1, y: .2 }, { label: 'Play now', x: .7, y: .3 }];
+  const answer = await adapter.generate(req);
+  assert.deepEqual(answer.output, reply);
+  const prompt = selector.calls[0]?.parts[0];
+  assert.ok(prompt?.text?.includes('Click 1 Play now') && !prompt.text.includes('Click 1 Options'));
+  assert.equal(reviewer.calls.length, 1);
+});

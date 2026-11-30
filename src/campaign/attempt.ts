@@ -113,7 +113,8 @@ export async function playAttempt(
         allowCloudFrames: run.input.allowCloudFrames,
         input: {
           instructions: run.input.instructions,
-          knowledge: run.knowledge,
+          knowledge: run.knowledge, discovery,
+          visibleControls: frame.visibleControls, controlsChanged: frame.controlsChanged,
           ...(!progression && run.moves?.length ? { moves: run.moves } : {}),
           ...(hints.length ? { priorPlays: hints } : {}),
           scenario: { description: scenario.description, observableOutcome: scenario.observableOutcome },
@@ -162,12 +163,15 @@ export async function playAttempt(
           } else {
             terminal = undefined;
             let [first, ...rest] = plan.actions;
-            if (tryEscape && frame.startControl) {
+            const proposed = first;
+            const selectedControl = proposed?.type === 'click' && frame.visibleControls?.some(control =>
+              Math.abs(proposed.x - control.x) < 0.01 && Math.abs(proposed.y - control.y) < 0.01);
+            if (tryEscape && frame.startControl && !selectedControl) {
               first = { type: 'click', ...frame.startControl };
               rest = [];
               menuScreen = currentScreen;
               recoveredStart = true;
-            } else if (previousRoute) {
+            } else if (previousRoute && !selectedControl) {
               first = previousRoute.action;
               fromEvent = previousRoute.eventId;
               rest = [];
@@ -266,6 +270,13 @@ export async function playAttempt(
         beforeFixedMove = reply.trace.playMode === 'fixed-move' ? beforeFrame.image : undefined;
         menus?.remember(menuScreen, event);
         frame = await capture(event, beforeFrame);
+        if (action.type === 'click') {
+          const target = beforeFrame.visibleControls?.find(control => Math.abs(action.x - control.x) < 0.01 && Math.abs(action.y - control.y) < 0.01);
+          if (target && frame.visibleControls?.some(control => control.label === target.label &&
+              Math.abs(control.x - target.x) < 0.01 && Math.abs(control.y - target.y) < 0.01)) {
+            correction = 'The control you clicked is still visible. Check the expected change before repeating the click or declaring success.';
+          }
+        }
         if (progression) {
           const next = await frameSample(frame.image);
           const change = frameDifference(sample, next);
