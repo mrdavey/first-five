@@ -6,7 +6,7 @@ First Five playtests browser games using Gemini Nano 4 in desktop Chrome and Clo
 
 Progression is on by default. The first player pursues the game's visible objective. As plays finish, later players try new milestones, approaches and recovery paths. They locate targets again on each layout. For a batch of short preplanned checks, clear **Play for progression across attempts** in **Test settings**.
 
-Open **Metrics** while playing or from the saved report to see host CPU and memory, local and cloud replies by purpose, failed requests and frame-to-input delay.
+Open **Metrics** while playing or from the saved report to see host CPU and memory, local and cloud replies by purpose, failed requests, context recoveries and frame-to-input delay.
 
 Built for the **Firebase Hybrid AI Hackathon (#BuildHybridAI 2026)** ([official competition rules](https://firebasehybridaihackathon.devpost.com/rules)). Licensed under the [Apache License 2.0](LICENSE).
 

@@ -46,6 +46,7 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
         <dl className="ff-stats">
           <Stat label="On-device replies">{device}</Stat><Stat label="Cloud replies">{cloud}</Stat>
           <Stat label="Mean reply time">{success ? formatDurationMs(duration / success) : '—'}</Stat>
+          {metrics.contextRecoveries && <Stat label="Context recoveries">{metrics.contextRecoveries.visual + metrics.contextRecoveries.text}</Stat>}
         </dl>
         {records.length > 0 && <div className="ff-metric-table"><table>
           <caption>Model requests by purpose</caption>

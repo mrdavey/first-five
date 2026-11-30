@@ -722,3 +722,77 @@ test('the adaptive planner requests the wave size from the device-preferred mode
   assert.equal(params.promptOptions.responseConstraint.maxItems, 1);
   assert.match(local.calls[0]?.parts[0]?.text ?? '', /Gate is shut/);
 });
+
+test('long play prompts reserve room for the current scene and bounded output', () => {
+  const request = playRequest(false);
+  const noise = 'old observation '.repeat(2000);
+  request.input.progression = { controls: ['j'], objective: 'Collect a crystal', memory: noise, best: noise };
+  request.input.instructions = 'Try the teal path. ' + noise;
+  request.input.knowledge = { controls: [noise], keys: ['j'], objectives: [], triedPaths: [], limitations: [] };
+  request.input.visibleText = ['Press J for a crystal', noise];
+  request.input.correction = noise;
+  const parts = buildInferencePrompt(request);
+  assert.ok(parts[0]!.text!.length < 5800);
+  assert.match(parts[0]!.text!, /Press J for a crystal/);
+  assert.match(parts[0]!.text!, /Collect a crystal/);
+  assert.equal(parts[1]!.inlineData?.data, request.input.image.base64);
+  const fields = progressionSchema(['j']).properties;
+  assert.ok(fields.expect.maxLength <= 200 && fields.seen.maxLength <= 240 && fields.objectiveQuote.maxLength <= 200);
+});
+
+test('context failures recover with a fresh bounded local choice and subsequent turns still inspect their frames', async () => {
+  const overflow = new Error('The response size exceeded the remaining available context.');
+  for (const errors of [1, 2]) {
+    const models = Array.from({ length: errors + 1 }, (_, index) => index === errors
+      ? fakeModel({ source: 'on_device', reply: { state: 'playing', choice: 'key j' } }) : fakeModel({ fail: overflow }));
+    const binding = fakeBinding({ prefer: fakeModel() }, newLog());
+    const original = binding.createModel;
+    const modes: string[] = [];
+    binding.createModel = (ai, params) => {
+      if (!params.onDeviceParams) return original(ai, params);
+      modes.push(params.mode);
+      return models[modes.length - 1]!;
+    };
+    const adapter = new FirebaseInferenceAdapter({ config, binding });
+    await adapter.prepareDevice(() => {});
+    const request = playRequest(false);
+    request.input.progression = { controls: ['j'], objective: 'Collect a crystal', memory: 'PRIOR MEMORY', best: '' };
+    request.input.visibleText = ['Press J to collect a crystal'];
+    const result = await adapter.generate(request);
+    assert.equal(result.trace.source, 'device');
+    assert.equal(result.trace.contextRecovery, errors === 1 ? 'visual' : 'text');
+    assert.deepEqual(modes, Array(errors + 1).fill('only_on_device'));
+    const last = models.at(-1)!.calls[0]!.parts;
+    assert.equal(last.filter(p => p.inlineData).length, errors === 1 ? 1 : 0);
+    assert.match(last[0]!.text!, /Press J to collect a crystal/);
+    assert.doesNotMatch(last[0]!.text!, /PRIOR MEMORY/);
+    assert.deepEqual(result.output, { state: 'playing', move: 'j', then: 'observe', advance: false, seen: '', expect: '' });
+    models[0]!.generateContent = fakeModel({ source: 'on_device', reply: { move: 'j' } }).generateContent;
+    const next = await adapter.generate(request);
+    assert.equal(next.trace.contextRecovery, undefined);
+  }
+});
+
+test('compact decisions honor cancellation, require an actual on-device reply and propagate unrelated failures', async () => {
+  for (const mode of ['abort', 'provenance', 'other']) {
+    const controller = new AbortController();
+    const regular = fakeModel({ fail: new Error(mode === 'other' ? 'User permission denied' : 'The response size exceeded the remaining available context.') });
+    const recovery = fakeModel({ source: 'in_cloud', reply: { state: 'playing', choice: 'wait' } });
+    const binding = fakeBinding({ prefer: fakeModel() }, newLog());
+    const original = binding.createModel;
+    let attempts = 0;
+    binding.createModel = (ai, params) => {
+      if (!params.onDeviceParams) return original(ai, params);
+      if (++attempts === 1) return regular;
+      if (mode === 'abort') controller.abort();
+      return recovery;
+    };
+    const adapter = new FirebaseInferenceAdapter({ config, binding });
+    await adapter.prepareDevice(() => {});
+    const request = playRequest(false);
+    request.input.progression = { controls: ['j'], objective: 'Collect a crystal', memory: '', best: '' };
+    await assert.rejects(adapter.generate(request, controller.signal),
+      mode === 'abort' ? { name: 'AbortError' } : mode === 'other' ? /permission denied/ : /confirmed on-device/);
+    assert.equal(attempts, mode === 'other' ? 1 : 2);
+  }
+});

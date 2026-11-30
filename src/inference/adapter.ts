@@ -1,3 +1,4 @@
+import { isContextLimit, recoverPlayDecision } from './compact-play.ts';
 import { findStartControl, isCanvasMenuCaption, isClockCaption } from '../game-controls.ts';
 import { describePointerChange } from './frame-change.ts';
 import { progressionSchema } from '../campaign/progression.ts';
@@ -82,7 +83,7 @@ function gameplayTargets(input: Extract<InferenceRequest, { purpose: 'play' }>['
 }
 
 function screenGuidance(input: Extract<InferenceRequest, { purpose: 'play' }>['input']) {
-  const points = gameplayTargets(input).map(({ label, x, y, source, color }) => ({ label, color, ...(source ? { source } : {}), x: +x.toFixed(4), y: +y.toFixed(4) }));
+  const points = gameplayTargets(input).slice(0, 20).map(({ label, x, y, source, color }) => ({ label, color, ...(source ? { source } : {}), x: +x.toFixed(4), y: +y.toFixed(4) }));
   return [
     'Identify the current screen first. On a title or menu, use the visible option or shortcut that advances the requested goal. To enter gameplay, activate its start/play option before trying gameplay moves. For a menu-specific goal, choose that option instead.',
     input.visibleText?.length ? 'Text visible or taught during this play (instructions and HUD can be read without clicking): ' + compact(input.visibleText, 2400) : '',
@@ -96,7 +97,7 @@ function screenGuidance(input: Extract<InferenceRequest, { purpose: 'play' }>['i
 function priorPlayHints(input: Extract<InferenceRequest, { purpose: 'play' }>['input']) {
   if (!input.priorPlays?.length) return '';
   const hints = input.priorPlays.map(({ scenario, observed, action, change }) => ({ scenario, observed, action, change }));
-  return `Earlier plays of this game. Use as hints and verify against the current frame.\n${compact(hints)}\n`;
+  return `Earlier plays of this game. Use as hints and verify against the current frame.\n${compact(hints, 650)}\n`;
 }
 
 function compact(value: unknown, max = MAX_PROMPT_CHARS): string {
@@ -140,21 +141,24 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
   if (request.purpose === 'play' && request.input.progression) {
     const { progression: p, instructions, image, history, correction } = request.input;
     const recent = history.slice(-4).map(e => ({ input: e.action, result: e.result, observation: e.observedChange?.slice(0, 110) }));
+    const targets = gameplayTargets(request.input).slice(0, 12).map(({ label, x, y, color }) =>
+      [label.slice(0, 55), +x.toFixed(3), +y.toFixed(3), color]);
     return [{ text: [
-      p.followUpTarget ? `Test this follow-up. The target is: ${p.followUpTarget}. Read the screenshot. Reply as JSON.`
-        : 'Play the pictured game as far as possible. Read the current screenshot. Reply as JSON.',
-      screenGuidance(request.input),
-      'Read the HUD and the play area. When a visible instruction states the game objective, copy its short exact wording into objectiveQuote. In seen, describe the visible objective, landmark, resolved interaction or ending that verifies progress. Only set advance for a new meaningful milestone. Passive animation and a ticking timer alone do not establish progress.',
-      p.followUpTarget ? 'Choose won when the follow-up target is visibly achieved, or lost on a visible loss screen.'
-        : 'Continue past a level-complete or checkpoint screen using the visible next-level option. Only report won/lost when the game ends.',
-      p.discovery ? 'Choose the single most useful next move for the discovery goal on this screenshot. Set then=observe to inspect the result.'
-        : 'Choose move and then, the two consecutive inputs to execute. Use then=observe to inspect before more input.',
-      'Set expect to the visible effect you will check after your input. If the instructions ask for keys together, supply both keys: move is one key, withKey is the other, then=observe. For a single input set withKey=none when offered. Choose holdMs for the task: about 80 ms for a tap, 220 ms to steer, and up to 750 ms to sustain an action. Decide from this scene what the player needs to do next.',
-      'Choose inputs supported by the visible game or player hints. Use start or skip to enter gameplay. Once playing, pursue the objective using the taught controls. If you paused unintentionally, resume and try a gameplay move. A click requires normalized x,y within 0..1. At game over choose wait.',
-      `Keys: ${p.controls.join(', ')}. move also accepts click, scroll or wait. For scroll set x, y and deltaY (up is negative). For a click include button only when a different mouse button is indicated.`,
-      `Demonstrated controls: ${compact(request.input.knowledge?.controls ?? [])}. Controls supplied by player: ${instructions ?? ''}. Goal: ${p.objective}`,
-      `Revisit promising situations and choose a strategy for the current layout. Objects and obstacles may move or spawn elsewhere each play. Reacquire them visually before acting. Previous attempts: ${p.memory || 'None'}. Best so far: ${p.best || 'None'}. Recent decisions: ${compact(recent)}.`,
-      correction,
+      'Play from the current screenshot. Return one short JSON decision. Read the current scene before choosing a move.',
+      'Goal: ' + (p.followUpTarget || p.objective).slice(0, 380),
+      instructions && 'Player notes: ' + instructions.slice(0, 400),
+      'Visible text and taught inputs: ' + compact(request.input.visibleText ?? [], 850),
+      'Current targets [label,x,y,color]: ' + compact(targets, 850),
+      'Available keys: ' + p.controls.join(', ') + '. Also click or scroll at a normalized point (0–1), or wait.',
+      'Enter play through a visible start/skip. Read clocks as status. Resume accidental pauses. Reacquire objects on this layout.',
+      p.discovery ? 'Choose the single most useful next move and set then=observe.'
+        : 'Choose move, then observe or a second key. For simultaneous keys use withKey, then=observe; otherwise withKey=none. Hold 70–750 ms.',
+      'One short sentence each for seen (visible fact) and expect (what will change). Quote an objective only if readable on this screen. Use advance only for a new milestone verified in the scene.',
+      p.followUpTarget ? 'Choose won only if the follow-up target is visible.' : 'Continue to the next level when offered. End only on a visible game ending.',
+      'Learned bindings: ' + compact(request.input.knowledge?.controls ?? [], 360),
+      'Prior hints may be wrong; verify them on screen. ' + p.memory.slice(0, 440) + ' ' + (p.best ?? '').slice(0, 140),
+      'Recent inputs: ' + compact(recent, 480),
+      correction?.slice(0, 320),
     ].filter(Boolean).join('\n') }, imagePart(image)];
   }
   const rules = `You are a careful game playtester. Reply with ONLY valid JSON matching ${SHAPES[request.purpose]}. `
@@ -225,9 +229,9 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
     }
     parts.push({ text: `${rules}\nInstructions: ${instructions ?? 'None supplied.'}\n`
       + screenGuidance(request.input) + '\n'
-      + `Scenario: ${compact(scenario)}\nRelevant controls: ${compact(knowledge ?? {})} ${request.input.correction ?? ''}\n`
+      + `Scenario: ${compact(scenario)}\nRelevant controls: ${compact(knowledge ?? {}, 1150)} ${request.input.correction ?? ''}\n`
       + priorPlayHints(request.input)
-      + `Recent actions: ${compact(history.slice(-8))}\n`
+      + `Recent actions: ${compact(history.slice(-4).map(({ action, result, observedChange }) => ({ action, result, observedChange: observedChange?.slice(0, 110) })), 600)}\n`
       + 'The next part is the current visible game frame. Every action reply MUST have top-level "type":"act" with an "action" object and "expectedChange" string (never put wait/key/click/scroll at the top level, and never output a key named observedChange). '
       + 'Use a key action with a taught or visible key name and optional holdMs (1–750); add withKey for a second simultaneous key with bounded holdMs, or a click or scroll action at the '
       + 'visible target. Use normalized x and y from 0 to 1. For scrolling include deltaX and deltaY in pixels. '
@@ -502,6 +506,12 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
       result = review ?? await model.generateContent(parts, { signal });
     } catch (error) {
       if (signal?.aborted) throw abortError();
+      if (request.purpose === 'play' && this.status.state === 'ready' && isContextLimit(error)) {
+        const { output, contextRecovery } = await recoverPlayDecision(request, gameplayTargets(request.input), imagePart(request.input.image),
+          schema => this.binding.createModel(this.ensureAI(), { mode: this.binding.modes.ONLY_ON_DEVICE,
+            onDeviceParams: { promptOptions: { responseConstraint: schema } } }), signal);
+        return { output, trace: { source: 'device', route: request.route, durationMs: this.now() - started, contextRecovery } };
+      }
       throw error;
     }
     const durationMs = Math.max(0, this.now() - started);

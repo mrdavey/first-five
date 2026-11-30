@@ -13,7 +13,7 @@ export const progressionSchema = (controls: readonly string[], discovery = false
     then: { type: 'string', enum: discovery ? ['observe'] : [...controls, 'observe'] },
     ...(controls.length > 1 ? { withKey: { type: 'string', enum: ['none', ...controls] } } : {}),
     holdMs: { type: 'integer', minimum: 70, maximum: INPUT_LIMITS.holdMs },
-    objectiveQuote: { type: 'string' }, expect: { type: 'string' }, seen: { type: 'string' }, advance: { type: 'boolean' },
+    objectiveQuote: { type: 'string', maxLength: 160 }, expect: { type: 'string', maxLength: 120 }, seen: { type: 'string', maxLength: 160 }, advance: { type: 'boolean' },
     x: { type: 'number' }, y: { type: 'number' },
     deltaX: { type: 'integer', minimum: -INPUT_LIMITS.scrollPx, maximum: INPUT_LIMITS.scrollPx },
     deltaY: { type: 'integer', minimum: -INPUT_LIMITS.scrollPx, maximum: INPUT_LIMITS.scrollPx },

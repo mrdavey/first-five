@@ -18,6 +18,8 @@ export interface ComputeSample {
 }
 
 export interface RunMetrics {
+  /** Successful decisions after shortening a prompt that exceeded the model's context. */
+  contextRecoveries?: { visual: number; text: number };
   /** A legacy run can start collecting telemetry when its report is retried. */
   partial: boolean;
   requests: Partial<Record<InferenceRequest['purpose'], {

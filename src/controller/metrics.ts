@@ -1,7 +1,7 @@
 import type { ControllerBridge, HostCounters, InferenceAdapter, RunMetrics, RunOptions, RunRecord } from '../contracts/index.ts';
 
 export function emptyMetrics(partial = false): RunMetrics {
-  return { partial, requests: {}, recentCompute: [], computeSamples: 0 };
+  return { partial, requests: {}, contextRecoveries: { visual: 0, text: 0 }, recentCompute: [], computeSamples: 0 };
 }
 
 export function sampleCompute(metrics: RunMetrics, host: HostCounters, previous?: HostCounters) {
@@ -52,6 +52,10 @@ export async function withRunMetrics(
         const reply = await inference.generate(request, signal);
         counts[reply.trace.source]++;
         counts.durationMs += reply.trace.durationMs;
+        if (reply.trace.contextRecovery) {
+          const recoveries = metrics.contextRecoveries ??= { visual: 0, text: 0 };
+          recoveries[reply.trace.contextRecovery]++;
+        }
         return reply;
       } catch (error) {
         if (signal?.aborted) counts.cancelled++;

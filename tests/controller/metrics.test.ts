@@ -23,10 +23,11 @@ test('run metrics count adapter requests once, use reported sources, isolate err
   const store = createMemoryRunStore();
   const bridge = { ...store, readHostCounters: async () => host } as ControllerBridge;
   let fail = false;
+  let recovery: 'visual' | 'text' | undefined;
   const model: InferenceAdapter = { async prepareDevice() { return { state: 'ready' }; },
     async generate() {
       if (fail) throw Error('Interrupted');
-      return { output: [], trace: { source: 'device', route: 'device-preferred', durationMs: 17 } };
+      return { output: [], trace: { source: 'device', route: 'device-preferred', durationMs: 17, contextRecovery: recovery } };
     } };
   const request: InferenceRequest = { purpose: 'plan', route: 'device-preferred', allowCloudFrames: false,
     input: { knowledge: RUN_EXAMPLES.completed.knowledge!, instructions: '', count: 1, existing: [] } };
@@ -45,8 +46,10 @@ test('run metrics count adapter requests once, use reported sources, isolate err
   }, false);
   assert.deepEqual(saved.metrics?.requests.plan, { device: 2, cloud: 0, failed: 1, cancelled: 1, durationMs: 34 });
   assert.equal(live.at(-1)?.requests.plan?.cancelled, 1);
+  assert.deepEqual(saved.metrics?.contextRecoveries, { visual: 0, text: 0 });
   assert.equal((await store.loadRun(saved.id))?.metrics?.computeSamples, 1);
   fail = false;
+  recovery = 'visual';
   const retried = await withRunMetrics(bridge, model, options, async (ports, inference) => {
     const prior = (await ports.loadRun(saved.id))!;
     const next = { ...prior, revision: prior.revision + 1 };
@@ -55,5 +58,6 @@ test('run metrics count adapter requests once, use reported sources, isolate err
     return next;
   }, true);
   assert.equal(retried.metrics!.requests.plan?.device, 3);
+  assert.deepEqual(retried.metrics?.contextRecoveries, { visual: 1, text: 0 });
   assert.equal(retried.metrics?.partial, false);
 });

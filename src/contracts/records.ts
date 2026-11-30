@@ -110,6 +110,8 @@ export interface InferenceTrace {
   model?: string;
   /** A review includes time spent on the initial on-device choice. */
   playMode?: 'fixed-move' | 'review';
+  /** Successful compact on-device retry after a context-limit error. */
+  contextRecovery?: 'visual' | 'text';
 }
 
 export type ImageMimeType = 'image/jpeg' | 'image/png';
