@@ -1,54 +1,63 @@
 # First Five
 
-<img src="docs/submission/first-five-logo.png" alt="First Five logo" width="480">
+First Five is an AI playtester for browser game developers. Give it a playable URL and watch it figure out the controls, pursue the goal it sees on screen, and try again when it gets stuck. You get a report showing how far it got and what went wrong, with a replay of the exact input behind each finding.
 
-First Five playtests browser games using Gemini Nano 4 in desktop Chrome and Cloud Gemini through Firebase AI Logic. Paste a playable game URL and choose **Start playtest**. First Five reads the game screen, tries the visible controls in two discovery plays, then spends its default budget of 20 scored attempts on playthroughs, exploration and fresh attempts to reproduce failures. Choose **View evidence** beneath a finding to replay the cited action and compare its before and after screenshots.
+Use it on a local build before you hand it to players. Can a newcomer get from the title screen into the game? Does a control do what the tutorial promises? You can start with just the URL, then add a hint or demonstrate a move if you want to test something specific.
 
-Progression is on by default. The first player pursues the game's visible objective. As plays finish, later players try new milestones, approaches and recovery paths. They locate targets again on each layout. For a batch of short preplanned checks, clear **Play for progression across attempts** in **Test settings**.
+[Set up First Five](docs/setup.md) · [Try a sample game](docs/setup.md#try-a-sample-game) · [Set up with a coding agent](docs/agent-setup.md)
 
-During progression the player tries advertised controls in active gameplay. Open **Recorded attempts**, expand a scored attempt, and choose **Goal source** to see the instruction and frame behind its goal when available.
+## What a finding looks like
 
-Set **Maximum follow-ups** in **Test settings** to give the tester up to 20 extra plays after the scored rounds. The default is 3. Set it to 0 to go straight to the report. Follow-ups run one at a time so each decision can use the previous result. Investigation ends early when there is no distinct test to run.
+In the included **Star Hunt** sample, the Help panel covers the board. The player clicks **×** to reach the tiles, but the panel stays open. A follow-up repeats the click in a fresh game session. In the report, **View evidence** jumps to that click in the recording and shows the two frames below.
 
-Cloud Gemini writes the detailed final report from the recorded evidence, including completed follow-ups. The tester checks citations against the replay. The **TL;DR** covers what was tested, bugs or unusual results, and a next action. The on-device model selects those statements from the evidence. If the device model is unavailable, the report shows a recorded-evidence summary. **Summarize on device** refreshes the brief only.
+![Before and after the close click in Star Hunt. The Help panel still covers the tiles in the second frame.](docs/star-hunt-evidence.png)
 
-**Scored rounds** shows observed wins, losses, unknown outcomes and the distribution of verified final scores. Inspect a round to see the source frame. When repeated inputs stop producing progress, the tester can try another direction and schedule a fresh attempt. With frame sharing on, Cloud Gemini can compare four frames and their intervening inputs to help the next player decide what to try.
+These frames come from the browser integration test for a deliberately broken version of Star Hunt. The test uses scripted model replies and records the game in Chrome. Try `/tap-b` for the stuck panel or `/tap-a` for the working version. [Sample games](docs/setup.md#try-a-sample-game)
 
-Open **Metrics** while playing or from the saved report to see total run time including reporting, host CPU and memory, local and cloud replies by purpose, failed requests, context recoveries and frame-to-input delay.
+## How a playtest works
 
-Built for the **Firebase Hybrid AI Hackathon (#BuildHybridAI 2026)** ([official competition rules](https://firebasehybridaihackathon.devpost.com/rules)). Licensed under the [Apache License 2.0](LICENSE).
+```mermaid
+flowchart TD
+    url[Playable game URL] --> learn[Discover controls]
+    learn --> play[Play toward visible goals]
+    play --> report[Review the report and replays]
+    play -->|Possible issue| retry[Retry in a fresh session]
+    retry --> report
+```
 
-## Local setup
+On a direct start, First Five plays twice to learn the controls. It then uses a default budget of 20 scored attempts. Each starts in a fresh browser session and can use observations from finished plays to try a new milestone, a different route, or a recovery. Up to 3 extra plays are available to investigate a possible issue.
 
-The default playtest needs Gemini Nano downloaded in the Chrome profile that First Five opens. On first use, **Start playtest** can start the model download. [Gemini Nano setup and troubleshooting](docs/setup.md#download-and-check-gemini-nano)
+The report shows where play ended, which controls went untried, and which observations still need investigation. When the game displays a final score or a win or loss, you can inspect the frame it came from.
 
-Configure Firebase once and reuse it across games. First Five and the game can both run on your computer.
+Gemini Nano 4 in desktop Chrome handles on-device play. Cloud Gemini investigates and writes the report through Firebase AI Logic. **Frame sharing** is on by default for cloud fallback and analysis. Turn it off before starting to keep screenshots on your machine. Cloud Gemini still receives text summaries. Videos always stay local.
 
-- [Set it up yourself](docs/setup.md) for installation, Firebase setup and your first playtest.
-- [Give setup to a coding agent](docs/agent-setup.md) to have it install dependencies, reuse your configuration, verify the checkout and launch First Five.
+## Run your first playtest
 
-From a coding agent with access to the checkout, paste this prompt.
+You'll need desktop Chrome 158 or later, Node.js 24.x (24.7 or later), and a Firebase project with available Gemini quota. The [setup guide](docs/setup.md) covers installation, Firebase App Check, and Chrome's first model download.
+
+Once configured, run `npm start`. In the Chrome window that opens, paste the URL of your local or hosted game. For a short run, open **Test settings**, set **Scenarios** to **1** and **Maximum follow-ups** to **0**, then choose **Start playtest**.
+
+<details>
+<summary>Start with a coding agent</summary>
+
+Give an agent with access to this checkout the following prompt.
 
 > Follow `docs/agent-setup.md` and start First Five on my computer. Use the included sample game unless I give you a game URL.
 
-## Verification
+</details>
 
-GitHub runs `npm run verify:ci` for changes to code and configuration on `master` and pull requests targeting it. This checks types, lint, unit tests and the production build. Run `npm run verify` locally for full verification, including recorded Chrome playtests.
+<details>
+<summary>Guide a run or revisit a report</summary>
 
-## After setup
+- Add **Control hints** to focus discovery, or use **Demonstrate play** to show a move. Review the learned controls before starting.
+- To run short, preplanned checks, clear **Play for progression across attempts**. **Concurrent plays** defaults to **Auto** and adjusts to your machine's capacity.
+- Choose **Finish and report** to review the evidence collected so far. Open **Recent runs** to revisit it later. If cloud reporting fails, **Retry report** reuses the saved play.
+- Open **Metrics** for run time, CPU and memory use, and local and cloud requests. To inspect a saved run from the terminal, use `node bin/audit-run.ts <run-id>`. Add `--stalls` to check recorded frames for movement stalls.
 
-To guide discovery, add **Control hints (optional)** in **Test settings**. For example, “Open Controls first” gives discovery a different first goal. Leave hints empty to let the player learn from the game. On a menu, the model can select a visible caption and click its position. First Five can also read English captions drawn on a canvas locally.
+</details>
 
-In preplanned scenario mode, Nano builds a move set for the game. During play it can choose a learned move locally or ask the full player to inspect the screen.
+## Development
 
-Run `npm start` and paste a playable URL into the Chrome window it opens. Open **Test settings** and set **Scenarios** to **1** for a short first run. Choose **Start playtest** to begin.
+Run `npm run verify` for type checks, lint, unit tests, the production build, and recorded Chrome playtests. The tests use deterministic model responses and require no Firebase credentials. GitHub runs `npm run verify:ci` for types, lint, unit tests, and the build. [Architecture](docs/architecture.md) · [Verification and troubleshooting](docs/setup.md#verify-your-setup)
 
-**Frame sharing** starts on for new runs. Cloud Gemini can use live screenshots for fallback play and selected frames for analysis. Turn it off before starting to keep screenshots local. Videos always stay on your device.
-
-**Play game sound** in Test settings controls local playback during the demonstration and automated play. To show a move yourself, choose **Demonstrate play**, then **Finished demonstrating**. Review the learned controls or edit your notes before starting. Demonstration review can reuse lessons saved for the same game URL. **Finish and report** ends active play and asks Cloud Gemini to review the evidence collected so far. Open **Recent runs** to revisit a saved report.
-
-For a read-only review of a saved run, use `node bin/audit-run.ts <run-id>`. It checks local media and prints coverage, visible failures and cited event IDs. Older runs may need several minutes of local text recognition. Supply the runs directory as a second argument if it differs from `.first-five/runs`. Add `--stalls` to replay local movement-stall detection over saved PNG frames and print the affected attempts and event IDs.
-
-**Concurrent plays** starts on **Auto**. Progression starts with one baseline play, then increases parallel play while the machine has capacity and play stays responsive. Choose **Manual limit** to set a maximum (initially 5). Each session tests the same game in a fresh context. Select its tile to follow it, or press Escape to return to the overview. Later sessions receive relevant observations from finished plays.
-
-[Sample games](docs/setup.md#try-a-sample-game) · [Verification and troubleshooting](docs/setup.md#verify-your-setup) · [Architecture](docs/architecture.md) · [Submission description](docs/submission/devpost-description.md) · [Third-party notices](docs/submission/third-party-notices.md)
+Built for the **Firebase Hybrid AI Hackathon (#BuildHybridAI 2026)**. [Submission](docs/submission/devpost-description.md) · [Third-party notices](docs/submission/third-party-notices.md) · [Apache License 2.0](LICENSE)
