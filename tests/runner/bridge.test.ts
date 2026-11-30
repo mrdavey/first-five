@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Page, Frame } from 'playwright';
 import { RUN_EXAMPLES } from '../../src/contracts/examples.ts';
-import type { BrowserRunner, EvidenceReader, RunStore } from '../../src/contracts/index.ts';
+import type { BrowserRunner, EvidenceReader, RunHistoryStore } from '../../src/contracts/index.ts';
 import { dispatchCommand, installControllerBinding } from '../../src/runner/bridge.ts';
 
 const runner: BrowserRunner = {
@@ -11,8 +11,9 @@ const runner: BrowserRunner = {
   execute: async () => { throw Error('unused'); },
   closeAttempt: async () => null,
 };
-const store: RunStore & EvidenceReader = {
+const store: RunHistoryStore & EvidenceReader = {
   listRuns: async () => [RUN_EXAMPLES.setup],
+  deleteRuns: async () => 0,
   loadRun: async () => null,
   saveRun: async () => {},
   evidenceUrl: async () => '/evidence',
@@ -31,6 +32,7 @@ test('the bridge dispatches the shared command format and rejects malformed comm
     { ...list, method: 'openAttempt', args: [open, open] },
     { ...list, version: 2 },
     { ...list, method: 'shutdown' },
+    { ...list, method: 'deleteRuns', args: [['run_first', '../other']] },
     { ...list, method: 'execute', args: [{
       attemptId: 'attempt_a', actionId: 'action_a', beforeObservationId: 'observation_a',
       action: { type: 'click', x: 2, y: 0 },

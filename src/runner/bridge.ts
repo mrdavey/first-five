@@ -4,7 +4,7 @@ import { z } from 'zod';
 import {
   CONTROLLER_BRIDGE_BINDING, CONTROLLER_BRIDGE_VERSION, demoInputSchema, gameActionSchema, gameUrlSchema, isRecordId,
 } from '../contracts/index.ts';
-import type { BrowserRunner, DemoRunner, EvidenceReader, RunRecord, RunStore } from '../contracts/index.ts';
+import type { BrowserRunner, DemoRunner, EvidenceReader, RunRecord, RunHistoryStore } from '../contracts/index.ts';
 
 const recordId = <K extends Parameters<typeof isRecordId>[0]>(kind: K) =>
   z.custom<`${K}_${string}`>(id => isRecordId(kind, id), `Invalid ${kind} ID.`);
@@ -43,7 +43,7 @@ function createCapacityProbe() {
   };
 }
 
-export function dispatchCommand(raw: unknown, runner: BrowserRunner, store: RunStore & EvidenceReader,
+export function dispatchCommand(raw: unknown, runner: BrowserRunner, store: RunHistoryStore & EvidenceReader,
   hasComputeHeadroom = createCapacityProbe(), demo?: DemoRunner) {
   const { method, args } = envelope.parse(raw);
   const id = z.uuid();
@@ -74,6 +74,7 @@ export function dispatchCommand(raw: unknown, runner: BrowserRunner, store: RunS
     case 'listRuns':
       z.tuple([]).parse(args);
       return store.listRuns();
+    case 'deleteRuns': return store.deleteRuns(...z.tuple([z.array(runId)]).parse(args));
     case 'loadRun': return store.loadRun(...z.tuple([runId]).parse(args));
     case 'saveRun': return store.saveRun(...z.tuple([snapshot, z.number().int().nonnegative().nullable()]).parse(args));
     case 'evidenceUrl': return store.evidenceUrl(...z.tuple([runId, recordId('evidence')]).parse(args));
@@ -81,7 +82,7 @@ export function dispatchCommand(raw: unknown, runner: BrowserRunner, store: RunS
   }
 }
 
-export async function installControllerBinding(page: Page, url: URL, runner: BrowserRunner, store: RunStore & EvidenceReader, demo?: DemoRunner) {
+export async function installControllerBinding(page: Page, url: URL, runner: BrowserRunner, store: RunHistoryStore & EvidenceReader, demo?: DemoRunner) {
   const hasComputeHeadroom = createCapacityProbe();
   await page.exposeBinding(CONTROLLER_BRIDGE_BINDING, (source, raw: unknown) => {
     const caller = URL.parse(source.frame.url());

@@ -15,6 +15,7 @@
 - Keep the controller focused on the current task: setup, live play, or review. Frame sharing defaults on for new runs. Show its effect before Start, honor opt-out, and keep older checkpoints without a saved setting local-only. Place cited evidence with its finding.
 - Default new playtests to adaptive progression. Ground goals in the current game and finished attempts, reacquire targets on fresh layouts and retain explicit scenario mode for short tests.
 - Preserve the source frame for a quoted goal. Count a gameplay binding after its input is applied during play and an after-frame is recorded. Keep local context retries bounded and distinguish an on-device report brief from its evidence fallback.
+- Delete selected history checkpoints and their run folders together. Preserve shared game lessons and keep history management outside live play.
 - Keep metrics local, distinguish host and runner measurements, and count inference requests once across multi-action decisions and report retries.
 - Keep discovery sequential. Queue scored scenarios within one run, merge checkpoints by attempt ID, and share only finished plays as hints.
 - Give each attempt a fresh browser context. Keep models on visible game frames and ordinary input. Persist partial evidence after Stop and retry cloud reporting from saved checkpoints.

@@ -1048,3 +1048,90 @@ test('desktop controls keep labels and disclosure icons clear of their edges', a
     await page.close();
   }
 });
+
+test('manage history selects, confirms and permanently deletes runs on desktop and mobile', async () => {
+  for (const width of [1100, 375]) {
+    const root = path.join(tempDir, 'history-' + width);
+    const store = new LocalRunStore(path.join(root, 'runs'));
+    try {
+      const ids = ['run_first', 'run_second', 'run_keep'] as const;
+      for (const id of ids) {
+        const run = structuredClone(RUN_EXAMPLES.completed);
+        run.input.gameUrl = `https://games.test/${id}`;
+        await store.saveRun({ ...run, id, revision: 0 }, null);
+      }
+      const url = new URL(controllerBaseUrl);
+      url.searchParams.set('runId', width === 375 ? ids[2] : ids[0]);
+      const session = await launchController({ controllerUrl: url.href, root, headless: true });
+      try {
+        const page = session.page;
+        await page.setViewportSize({ width, height: 720 });
+        await page.getByRole('heading', { name: 'Playtest report' }).waitFor();
+        const manage = page.getByRole('button', { name: 'Manage history' });
+        await manage.press('Enter');
+        const history = page.getByRole('dialog', { name: 'Run history', exact: true });
+        const all = history.getByRole('checkbox', { name: 'Select all' });
+        const remove = history.getByRole('button', { name: 'Delete selected' });
+        assert.ok(await remove.isDisabled());
+        await all.press('Space');
+        await history.getByRole('checkbox', { name: /run_keep/ }).press('Space');
+        assert.equal(await all.evaluate(el => (el as HTMLInputElement).indeterminate), true);
+        await remove.press('Enter');
+        const confirmation = page.getByRole('dialog', { name: 'Delete 2 runs?' });
+        assert.ok(await confirmation.getByRole('button', { name: 'Cancel' }).evaluate(el => el === document.activeElement));
+        await page.keyboard.press('Escape');
+        await history.getByText('2 selected').waitFor();
+        assert.ok(await remove.evaluate(el => el === document.activeElement));
+        assert.equal((await store.listRuns()).length, 3);
+        assert.ok(await history.evaluate(el => el.scrollWidth <= el.clientWidth));
+        await remove.click();
+        await confirmation.getByRole('button', { name: 'Delete 2 runs' }).click();
+        await history.getByText('Deleted 2 runs.').waitFor();
+        await page.keyboard.press('Escape');
+        await page.getByRole('heading', { name: width === 375 ? 'Playtest report' : 'Start a playtest' }).waitFor();
+        await page.reload();
+        await page.getByLabel('Recent runs').selectOption(ids[2]);
+        await manage.click();
+        await all.check();
+        await remove.click();
+        await page.getByRole('button', { name: 'Delete 1 run', exact: true }).click();
+        await history.getByText('No saved runs.').waitFor();
+        await history.getByRole('button', { name: 'Close' }).click();
+        assert.deepEqual(await store.listRuns(), []);
+        assert.ok(await manage.evaluate(el => el === document.activeElement));
+      } finally { await session.close(); }
+    } finally { store.close(); }
+  }
+});
+
+test('run history shows loading, retries an unavailable store, and keeps selection after a failed delete', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.addInitScript(run => {
+      let listed = false;
+      window.__firstFiveController = { store: {
+        async listRuns() {
+          if (listed) return [run];
+          // StrictMode can start more than one initial read.
+          await new Promise<void>(resolve => window.addEventListener('release-history', () => resolve(), { once: true }));
+          listed = true;
+          throw new Error('Store unavailable');
+        },
+        async saveRun() {}, async loadRun() { return run; },
+        async deleteRuns() { throw new Error('Could not write to the run store.'); },
+      } };
+    }, RUN_EXAMPLES.completed);
+    await page.goto(controllerBaseUrl);
+    await page.getByRole('button', { name: 'Manage history' }).click();
+    await page.getByText('Loading runs…').waitFor();
+    await page.evaluate(() => window.dispatchEvent(new Event('release-history')));
+    await page.getByText('Could not load run history.').waitFor();
+    await page.getByRole('button', { name: 'Retry' }).click();
+    const all = page.getByRole('checkbox', { name: 'Select all' });
+    await all.check();
+    await page.getByRole('button', { name: 'Delete selected' }).click();
+    await page.getByRole('button', { name: 'Delete 1 run', exact: true }).click();
+    await page.getByText('Could not write to the run store.').waitFor();
+    assert.ok(await all.isChecked());
+  } finally { await page.close(); }
+});

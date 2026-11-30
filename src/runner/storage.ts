@@ -1,10 +1,10 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Page, Route } from 'playwright';
 import { gameUrlSchema, isRecordId, RUN_SCHEMA_VERSION } from '../contracts/index.ts';
-import type { DiscoveryKnowledge, EvidenceId, EvidenceReader, RunId, RunRecord, RunStore } from '../contracts/index.ts';
+import type { DiscoveryKnowledge, EvidenceId, EvidenceReader, RunId, RunRecord, RunHistoryStore } from '../contracts/index.ts';
 
 const mediaPrefix = '/__first_five_evidence/';
 const formats = [
@@ -40,7 +40,7 @@ function readCheckpoint(snapshot: unknown): RunRecord {
   return run;
 }
 
-export class LocalRunStore implements RunStore, EvidenceReader {
+export class LocalRunStore implements RunHistoryStore, EvidenceReader {
   readonly root: string;
   private readonly database: DatabaseSync;
 
@@ -52,6 +52,7 @@ export class LocalRunStore implements RunStore, EvidenceReader {
     this.database.exec(`
       PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS lessons.games (url TEXT PRIMARY KEY, knowledge TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS pending_folder_deletions (id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY,
         revision INTEGER NOT NULL,
@@ -59,6 +60,7 @@ export class LocalRunStore implements RunStore, EvidenceReader {
         snapshot TEXT NOT NULL
       );
     `);
+    this.cleanDeletedFolders();
   }
 
   async saveRun(run: RunRecord, previousRevision: number | null): Promise<void> {
@@ -78,9 +80,10 @@ export class LocalRunStore implements RunStore, EvidenceReader {
       const priorLessons = changed ? this.readLessons(gameUrlSchema.parse(run.input.gameUrl)) : undefined;
       const result = previousRevision === null
         ? this.database.prepare(`
-            INSERT INTO runs(id, revision, updated_at, snapshot) VALUES (?, ?, ?, ?)
+            INSERT INTO runs(id, revision, updated_at, snapshot) SELECT ?, ?, ?, ?
+            WHERE NOT EXISTS (SELECT 1 FROM pending_folder_deletions WHERE id=?)
             ON CONFLICT(id) DO NOTHING
-          `).run(run.id, run.revision, run.updatedAt, snapshot)
+          `).run(run.id, run.revision, run.updatedAt, snapshot, run.id)
         : this.database.prepare(`
             UPDATE runs SET revision=?, updated_at=?, snapshot=? WHERE id=? AND revision=?
           `).run(run.revision, run.updatedAt, snapshot, run.id, previousRevision);
@@ -136,6 +139,61 @@ export class LocalRunStore implements RunStore, EvidenceReader {
   async listRuns(): Promise<RunRecord[]> {
     return this.database.prepare('SELECT snapshot FROM runs ORDER BY updated_at DESC, id').all()
       .map(row => readCheckpoint(row.snapshot));
+  }
+
+  async deleteRuns(runIds: RunId[]): Promise<number> {
+    if (!runIds.every(id => isRecordId('run', id))) throw new Error('Invalid run ID.');
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      const queue = this.database.prepare('INSERT OR IGNORE INTO pending_folder_deletions SELECT id FROM runs WHERE id=?');
+      const remove = this.database.prepare('DELETE FROM runs WHERE id=?');
+      // Older installations can have lessons only in their latest checkpoint.
+      const legacyGame = this.database.prepare(`
+        SELECT json_extract(snapshot,'$.input.gameUrl') AS url FROM runs
+        WHERE id=? AND json_extract(snapshot,'$.knowledge') IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM lessons.games WHERE url=json_extract(snapshot,'$.input.gameUrl'))`);
+      const preserveLessons = this.database.prepare(`
+        INSERT INTO lessons.games(url, knowledge)
+        SELECT ?, json_extract(snapshot,'$.knowledge') FROM runs
+        WHERE json_extract(snapshot,'$.input.gameUrl')=? AND json_extract(snapshot,'$.knowledge') IS NOT NULL
+        ORDER BY updated_at DESC LIMIT 1`);
+      for (const id of new Set(runIds)) {
+        const game = legacyGame.get(id);
+        if (typeof game?.url === 'string') preserveLessons.run(game.url, game.url);
+        queue.run(id);
+        remove.run(id);
+      }
+      this.database.exec('COMMIT');
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }
+    return this.cleanDeletedFolders();
+  }
+
+  private cleanDeletedFolders(): number {
+    // Keep the cleanup request across restarts if a file is locked or the process exits.
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      const queued = this.database.prepare('SELECT id FROM pending_folder_deletions').all();
+      const done = this.database.prepare('DELETE FROM pending_folder_deletions WHERE id=?');
+      let pending = 0;
+      for (const { id } of queued) {
+        if (!isRecordId('run', id)) throw new Error('Invalid queued run ID.');
+        try {
+          rmSync(join(this.root, id), { recursive: true, force: true });
+        } catch {
+          pending++;
+          continue;
+        }
+        done.run(id);
+      }
+      this.database.exec('COMMIT');
+      return pending;
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   async evidenceUrl(runId: RunId, evidenceId: EvidenceId): Promise<string> {

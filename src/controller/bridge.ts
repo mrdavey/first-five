@@ -12,13 +12,16 @@ import type {
   PlaytestService,
   RunId,
   RunRecord,
+  RunHistoryStore,
   RunStore,
 } from '../contracts/index.ts';
+
+export type ControllerRunStore = RunStore & Partial<Pick<RunHistoryStore, 'deleteRuns'>>;
 
 export interface FirstFiveControllerBootstrap {
   service?: PlaytestService | null;
   inference?: InferenceAdapter | null;
-  store?: RunStore | null;
+  store?: ControllerRunStore | null;
   evidence?: EvidenceReader | null;
   initialRun?: RunRecord | null;
   serviceError?: string | null;
@@ -82,6 +85,7 @@ export function createBridgeClient(binding: BridgeBinding): ControllerBridge {
     listRuns() {
       return call('listRuns', []);
     },
+    deleteRuns: runIds => call('deleteRuns', [runIds]),
     loadRun(runId) {
       if (!isRecordId('run', runId)) {
         return Promise.reject(new Error(`Invalid run ID: ${String(runId)}`));
@@ -112,7 +116,7 @@ export function getDefaultBridgeClient(target: unknown = globalThis): Controller
  * Browser-safe in-memory RunStore used when the controller is opened without a
  * backing launcher bridge, preserving atomic revision checks.
  */
-export function createMemoryRunStore(initialRuns: readonly RunRecord[] = []): RunStore {
+export function createMemoryRunStore(initialRuns: readonly RunRecord[] = []): RunHistoryStore {
   const records = new Map<RunId, RunRecord>();
   for (const run of initialRuns) {
     records.set(run.id, structuredClone(run));
@@ -123,6 +127,11 @@ export function createMemoryRunStore(initialRuns: readonly RunRecord[] = []): Ru
       return [...records.values()]
         .map((record) => structuredClone(record))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    },
+    async deleteRuns(runIds) {
+      if (!runIds.every(id => isRecordId('run', id))) throw new Error('Invalid run ID.');
+      for (const id of runIds) records.delete(id);
+      return 0;
     },
     async loadRun(runId: RunId): Promise<RunRecord | null> {
       const found = records.get(runId);

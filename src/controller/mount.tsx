@@ -19,7 +19,7 @@ export function resolveControllerBootstrap(
       : undefined);
 
   const bridge = getDefaultBridgeClient(globalScope);
-  const store = injected?.store ?? bridge ?? createMemoryRunStore();
+  const store = injected?.store ?? bridge ?? createMemoryRunStore(injected?.initialRun ? [injected.initialRun] : []);
   const evidence = injected?.evidence ?? bridge ?? null;
   // An injected service owns its own wiring. Otherwise build the production service
   // from the trusted bridge; checks inject only `inference` to replace model responses.

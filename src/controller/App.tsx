@@ -16,7 +16,6 @@ import type {
   InferenceTrace,
   RunId, RunMetrics,
   RunRecord,
-  RunStore,
 } from '../contracts/index.ts';
 import {
   describeCloudFramePolicy,
@@ -29,16 +28,18 @@ import {
   formatGameAction,
   formatStopReason,
 } from './view-model.ts';
+import type { ControllerRunStore } from './bridge.ts';
 import type { ControllerPlaytestService } from './service.ts';
 import { DemonstrationPanel } from './Demonstration.tsx';
 import { RunMetricsScreen } from './RunMetrics.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
+import { RunHistory, savedRunStatus } from './RunHistory.tsx';
 import { LiveSessions } from './LiveSessions.tsx';
 import { Findings, RecordedAttempts, RoundResults } from './RunEvidence.tsx';
 
 export interface ControllerAppProps {
   service?: ControllerPlaytestService | null;
-  store?: RunStore | null;
+  store?: ControllerRunStore | null;
   evidence?: EvidenceReader | null;
   initialRun?: RunRecord | null;
   serviceError?: string | null;
@@ -86,6 +87,10 @@ export function ControllerApp({
 
   const [run, setRun] = useState<RunRecord | null>(initialRun);
   const [savedRuns, setSavedRuns] = useState<RunRecord[]>(() => (initialRun ? [initialRun] : []));
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(Boolean(store));
+  const [historyLoadError, setHistoryLoadError] = useState<string | null>(null);
+  const [historyRequest, setHistoryRequest] = useState(0);
   const [teachingInput, setTeachingInput] = useState<RunInput | null>(null);
   const [showMetrics, setShowMetrics] = useState(false);
   const [metrics, setMetrics] = useState<RunMetrics>();
@@ -123,6 +128,8 @@ export function ControllerApp({
       try {
         const listed = await store.listRuns();
         if (cancelled) return;
+        setHistoryLoading(false);
+        setHistoryLoadError(null);
         setSavedRuns((prev) => {
           const merged = [...listed];
           for (const existing of prev) {
@@ -131,7 +138,7 @@ export function ControllerApp({
           return merged.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
         });
 
-        if (!initialRun && typeof window !== 'undefined') {
+        if (!initialRun && historyRequest === 0 && typeof window !== 'undefined') {
           const params = new URLSearchParams(window.location.search);
           const requestedRunId = params.get('runId');
           if (requestedRunId && requestedRunId.startsWith('run_')) {
@@ -142,13 +149,16 @@ export function ControllerApp({
           }
         }
       } catch {
-        // Non-fatal if store listing is unavailable on cold start.
+        if (!cancelled) {
+          setHistoryLoading(false);
+          setHistoryLoadError('Could not load run history.');
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [store, initialRun]);
+  }, [store, initialRun, historyRequest]);
 
   function applyLoadedRun(loaded: RunRecord): void {
     setShowMetrics(false);
@@ -484,6 +494,7 @@ export function ControllerApp({
   const knowledge = run?.knowledge;
   const report = run?.report;
   const game = run?.input.gameUrl ?? gameUrl;
+  const deleteRuns = store?.deleteRuns?.bind(store);
 
   return (
     <div className="ff-shell">
@@ -497,17 +508,32 @@ export function ControllerApp({
                   onChange={e => void handleSelectSavedRun(e.target.value)}>
                   <option value="">Choose a run</option>
                   {savedRuns.map(saved => <option key={saved.id} value={saved.id}>
-                    {saved.input.gameUrl} · {saved.report ? (saved.endedEarly ? 'Early report' : 'Report ready') : saved.phase} · {new Date(saved.updatedAt).toLocaleString()}
+                    {saved.input.gameUrl} · {savedRunStatus(saved)} · {new Date(saved.updatedAt).toLocaleString()}
                   </option>)}
                 </select>
                 <span className="ff-select-arrow" aria-hidden="true" />
               </span>
             </label>
           )}
+          {deleteRuns && <button type="button" aria-haspopup="dialog" onClick={() => {
+            navigation.current++;
+            setHistoryOpen(true);
+          }}>Manage history</button>}
           {run && <button type="button" onClick={() => void handleSelectSavedRun('')}>New playtest</button>}
         </div>}
       </header>
 
+      {historyOpen && deleteRuns && <RunHistory runs={savedRuns} loading={historyLoading} loadError={historyLoadError}
+        onClose={() => setHistoryOpen(false)} onRetry={() => {
+          setHistoryLoading(true);
+          setHistoryRequest(value => value + 1);
+        }} onDelete={async ids => {
+          const pending = await deleteRuns(ids);
+          const deleted = new Set(ids);
+          setSavedRuns(list => list.filter(item => !deleted.has(item.id)));
+          if (run && deleted.has(run.id)) await handleSelectSavedRun('');
+          return pending;
+        }} />}
       <main className={`ff-focus ff-${teachingInput ? 'demonstration' : screen}`} key={destination}>
         {screen !== 'setup' && <div className="ff-context">
           <span className="ff-status" role="status" data-testid="run-phase-badge">{phaseLabel}</span>

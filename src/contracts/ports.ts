@@ -201,6 +201,11 @@ export interface RunStore {
   saveRun(run: RunRecord, previousRevision: number | null): Promise<void>;
 }
 
+/** History deletion returns the number of run folders still awaiting cleanup. */
+export interface RunHistoryStore extends RunStore {
+  deleteRuns(runIds: RunId[]): Promise<number>;
+}
+
 export interface EvidenceReader {
   /** A controller-readable URL scoped to this run and file. Supports seeking for video. */
   evidenceUrl(runId: RunId, evidenceId: EvidenceId): Promise<string>;
@@ -209,7 +214,7 @@ export interface EvidenceReader {
 export const CONTROLLER_BRIDGE_VERSION = 1;
 export const CONTROLLER_BRIDGE_BINDING = '__firstFiveBridge';
 
-export interface ControllerBridge extends BrowserRunner, RunStore, EvidenceReader, DemoRunner {
+export interface ControllerBridge extends BrowserRunner, RunHistoryStore, EvidenceReader, DemoRunner {
   loadGameLessons(gameUrl: string): Promise<DiscoveryKnowledge | null>;
   readHostCounters(): Promise<import('./metrics.ts').HostCounters>;
   hasComputeHeadroom(): Promise<boolean>;

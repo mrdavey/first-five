@@ -1,11 +1,11 @@
-import { useEffect, useId, useRef } from 'react';
+import { useLayoutEffect, useId, useRef } from 'react';
 
 export function ConfirmDialog({ title, children, confirm, cancel, onCancel, onConfirm }: {
   title: string; children: string; confirm: string; cancel: string; onCancel(): void; onConfirm(): void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const id = useId();
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
     return () => dialog.close();

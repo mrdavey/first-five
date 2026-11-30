@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { RUN_EXAMPLES } from '../../src/contracts/examples.ts';
 import { installEvidenceRoute, LocalRunStore } from '../../src/runner/storage.ts';
@@ -123,5 +124,65 @@ test('game lessons survive a restart, isolate game URLs and update together with
     const learned = await reopened.loadGameLessons(run.input.gameUrl);
     assert.deepEqual(learned?.controls, ['Key K — jump']);
     assert.deepEqual(learned?.clarifications, ['K moves left.']);
+  } finally { reopened.close(); }
+});
+
+test('bulk deletion removes selected checkpoints and folders and preserves shared lessons across restarts', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'first-five-delete-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new LocalRunStore(root);
+  const run = { ...RUN_EXAMPLES.completed, revision: 0 };
+  const ids = ['run_first', 'run_second', 'run_keep'] as const;
+  try {
+    for (const id of ids) {
+      await store.saveRun({ ...run, id }, null);
+      await mkdir(join(root, id, 'media'), { recursive: true });
+      await writeFile(join(root, id, 'media', 'evidence_sample.webm'), 'sample');
+    }
+    await assert.rejects(store.deleteRuns([ids[0], 'run_../bad']), /Invalid/);
+    assert.equal((await store.listRuns()).length, 3);
+    await mkdir(join(root, 'run_unsaved', 'media'), { recursive: true });
+    await writeFile(join(root, 'run_unsaved', 'media', 'evidence_sample.webm'), 'sample');
+    assert.equal(await store.deleteRuns([ids[0], ids[1], ids[0], 'run_unsaved']), 0);
+    assert.equal(await store.deleteRuns([ids[0], ids[1]]), 0);
+    assert.ok(await store.findMedia('run_unsaved', 'evidence_sample'));
+    await assert.rejects(store.saveRun({ ...run, id: ids[0], revision: 1 }, 0), /conflict/);
+  } finally { store.close(); }
+  const reopened = new LocalRunStore(root);
+  try {
+    assert.deepEqual((await reopened.listRuns()).map(item => item.id), [ids[2]]);
+    assert.equal(await reopened.findMedia(ids[0], 'evidence_sample'), null);
+    assert.equal(await reopened.findMedia(ids[1], 'evidence_sample'), null);
+    assert.ok(await reopened.findMedia(ids[2], 'evidence_sample'));
+    await reopened.deleteRuns([ids[2]]);
+    assert.ok(run.knowledge);
+    assert.deepEqual(await reopened.loadGameLessons(run.input.gameUrl), run.knowledge);
+  } finally { reopened.close(); }
+});
+
+test('restart finishes queued deletions and deleting legacy checkpoints retains the newest game lessons', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'first-five-legacy-delete-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new LocalRunStore(root);
+  const old = { ...RUN_EXAMPLES.completed, revision: 0 };
+  const latest = { ...old, id: 'run_latest' as const, updatedAt: '2027-01-01T00:00:00Z',
+    knowledge: { ...old.knowledge!, objectives: ['Latest objective'] } };
+  try {
+    await store.saveRun(old, null);
+    await store.saveRun(latest, null);
+  } finally { store.close(); }
+  const lessons = new DatabaseSync(join(root, 'game-lessons.sqlite'));
+  lessons.exec('DELETE FROM games');
+  lessons.close();
+  const checkpoints = new DatabaseSync(join(root, 'checkpoints.sqlite'));
+  checkpoints.prepare('INSERT INTO pending_folder_deletions VALUES (?)').run('run_interrupted');
+  checkpoints.close();
+  await mkdir(join(root, 'run_interrupted', 'media'), { recursive: true });
+  await writeFile(join(root, 'run_interrupted', 'media', 'evidence_frame.png'), 'sample');
+  const reopened = new LocalRunStore(root);
+  try {
+    assert.equal(await reopened.findMedia('run_interrupted', 'evidence_frame'), null);
+    await reopened.deleteRuns([old.id, latest.id]);
+    assert.deepEqual(await reopened.loadGameLessons(old.input.gameUrl), latest.knowledge);
   } finally { reopened.close(); }
 });

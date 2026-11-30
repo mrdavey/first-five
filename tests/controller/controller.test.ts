@@ -103,6 +103,8 @@ test('wraps __firstFiveBridge with version 1 envelopes and validates record IDs'
   assert.equal(calls[0]?.version, 1);
   assert.equal(calls[0]?.method, 'listRuns');
   assert.equal(calls[1]?.method, 'evidenceUrl');
+  await bridge.deleteRuns(['run_example']);
+  assert.deepEqual(calls[2], { version: 1, method: 'deleteRuns', args: [['run_example']] });
 
   await assert.rejects(() => bridge.evidenceUrl('run_example', 'event_wrong' as never), /Invalid evidence ID/);
   await assert.rejects(() => bridge.loadRun('attempt_wrong' as never), /Invalid run ID/);
@@ -116,6 +118,10 @@ test('memory RunStore enforces atomic revision checks and lists newest runs firs
   await store.saveRun({ ...RUN_EXAMPLES.setup, revision: 1, updatedAt: '2026-11-29T10:05:00.000Z' }, 0);
   const loaded = await store.loadRun(RUN_EXAMPLES.setup.id);
   assert.equal(loaded?.revision, 1);
+  await assert.rejects(store.deleteRuns([RUN_EXAMPLES.setup.id, 'bad' as never]));
+  assert.equal((await store.listRuns()).length, 1);
+  await store.deleteRuns([RUN_EXAMPLES.setup.id]);
+  assert.deepEqual(await store.listRuns(), []);
 });
 
 test('derives SDK-reported inference source, cloud fallback notice, and local unavailability', () => {

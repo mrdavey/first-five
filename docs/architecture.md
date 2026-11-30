@@ -27,7 +27,7 @@ After the frame comparisons, a separate model turn checks each proposed binding 
 
 Game sound defaults to on. Muted sessions use Chrome’s process-level mute switch, including Web Audio. Recordings and inference continue to use visible frames and inputs.
 
-Finish and report drains active attempts before sending the saved partial coverage to cloud synthesis. Its explicit early-report checkpoint skips extra play and supports Retry report after a cloud error. Recent runs reopens completed reports from `runs/checkpoints.sqlite`.
+Finish and report drains active attempts before sending the saved partial coverage to cloud synthesis. Its explicit early-report checkpoint skips extra play and supports Retry report after a cloud error. Recent runs reopens completed reports from `runs/checkpoints.sqlite`. Manage history deletes the selected checkpoints in one transaction and queues their run folders for removal. The runner retries unfinished file cleanup when it opens the store. Deletion preserves shared game lessons, including lessons available only in legacy checkpoints.
 
 Discovery records each game's control descriptions and individual keyboard bindings. Pointer-only games can have an empty key list. Menus and gameplay use the inputs indicated by the current screen, learned controls, and user instructions.
 
