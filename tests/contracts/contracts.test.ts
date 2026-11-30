@@ -223,3 +223,10 @@ test('learned moves have distinct bounded labels and executable inputs', () => {
     input: { controls: ['right'], candidates: [] },
   }), true);
 });
+
+test('discovery accepts new keyboard bindings, pointer-only knowledge and older summaries', () => {
+  const knowledge = { controls: ['Strike a note.'], objectives: [], triedPaths: [], limitations: [] };
+  for (const value of [knowledge, { ...knowledge, keys: ['j', ';'] }, { ...knowledge, keys: [] }]) {
+    assert.deepEqual(parseModelOutput('discovery', value), value);
+  }
+});

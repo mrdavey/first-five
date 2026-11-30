@@ -62,6 +62,8 @@ export interface Scenario extends ScenarioDraft {
 
 export interface DiscoveryKnowledge {
   controls: string[];
+  /** Individual keyboard bindings identified in discovery. Older records can omit these. */
+  keys?: string[];
   objectives: string[];
   triedPaths: string[];
   limitations: string[];

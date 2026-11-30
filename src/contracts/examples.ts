@@ -39,6 +39,7 @@ const followUp: FollowUpRequest = {
 
 const knowledge: DiscoveryKnowledge = {
   controls: ['Arrow keys move the player tile.', 'Help opens with a click.'],
+  keys: ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'],
   objectives: ['Move to the outlined target tile.'],
   triedPaths: ['Moved right from spawn.', 'Opened Help from the starting board.'],
   limitations: [],

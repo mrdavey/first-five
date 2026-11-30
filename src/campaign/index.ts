@@ -107,12 +107,12 @@ export function createCampaign({ runner, inference, store }: CampaignDependencie
   }
 
   async function learnMoves(run: RunRecord, attempts: AttemptRecord[], options: RunOptions) {
-    const controls = run.knowledge?.controls;
-    if (!controls?.length) return [];
+    if (!run.knowledge) return [];
+    const { controls } = run.knowledge;
     const observed = attempts.flatMap(attempt => attempt.events
       .filter(event => event.result === 'applied')
       .map(({ action, expectedChange }) => ({ action, expectedChange })));
-    const candidates = moveCandidates(controls, observed);
+    const candidates = moveCandidates(run.knowledge, observed);
     if (!candidates.length) return [];
     try {
       const output = await generate({
