@@ -21,6 +21,7 @@ import {
   CHROME_MODEL_SERVICE_FEATURE,
   RETAINED_CHROME_DISABLED_FEATURES,
 } from '../../src/runner/chrome-args.ts';
+import { createDemoRunner } from '../../src/runner/demonstration.ts';
 import { launchController } from '../../src/runner/launcher.ts';
 import { probeLaunchOptions } from '../../tools/hybrid-probe/launch.ts';
 
@@ -580,4 +581,46 @@ test('progression reads the score only from a visible results panel with a repla
     await page.setContent('<main>Victory! Final score: 16 <button>Play again</button></main>');
     assert.equal((await page.evaluate(readVisibleResult))?.kind, 'completed');
   } finally { await browser.close(); }
+});
+
+test('a human demonstration plays local game audio after a forwarded gesture', { timeout: 30_000 }, async t => {
+  const toneEnded = Promise.withResolvers<void>();
+  const gameUrl = await serve(t, (req, res) => {
+    if (req.url === '/tone-ended') {
+      toneEnded.resolve();
+      res.writeHead(204).end();
+      return;
+    }
+    res.setHeader('Content-Type', 'text/html');
+    res.end(`<button onclick="playTone()">Play</button><script>
+      async function playTone() {
+        const audio = new AudioContext();
+        await audio.resume();
+        const tone = audio.createOscillator();
+        const gain = audio.createGain();
+        gain.gain.value = 0.01;
+        tone.connect(gain).connect(audio.destination);
+        tone.onended = () => fetch('/tone-ended');
+        tone.start();
+        tone.stop(audio.currentTime + 0.1);
+      }
+    </script>`);
+  });
+  const demo = createDemoRunner();
+  t.after(() => demo.shutdown());
+  const launches = t.mock.method(chromium, 'launch');
+  await demo.openDemo('sound', gameUrl);
+  const browser = await launches.mock.calls[0]!.result!;
+  const version = await browser.newPage();
+  await version.goto('chrome://version');
+  const flags = await version.locator('#command_line').innerText();
+  assert.match(flags, /--headless/);
+  assert.doesNotMatch(flags, /--mute-audio/);
+  await version.close();
+  for (const phase of ['down', 'up'] as const) {
+    await demo.demoInput('sound', { type: 'pointer', phase, x: 0.02, y: 0.025, button: 'left' });
+  }
+  await toneEnded.promise;
+  await demo.finishDemo('sound');
+  assert.equal(browser.isConnected(), false);
 });

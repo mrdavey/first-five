@@ -6,7 +6,11 @@ import { gameViewport as viewport, restrictGamePage } from './game-page.ts';
 const jpeg = (base64: string): ModelImage => ({ mimeType: 'image/jpeg', base64 });
 
 async function openGame(gameUrl: string) {
-  const browser = await chromium.launch({ channel: 'chrome', headless: true, chromiumSandbox: true });
+  const browser = await chromium.launch({
+    channel: 'chrome', headless: true, chromiumSandbox: true,
+    // The player hears the game directly through the local Chrome audio output.
+    ignoreDefaultArgs: ['--mute-audio'],
+  });
   try {
     const page = await browser.newPage({ viewport, acceptDownloads: false });
     const state = new Recording(page);
