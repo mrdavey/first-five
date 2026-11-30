@@ -11,7 +11,7 @@ npm ci
 npx playwright install ffmpeg
 ```
 
-Keep your existing `.env` if you have one. On a fresh checkout, copy [`.env.example`](../.env.example) to `.env` (`cp .env.example .env` on macOS/Linux or `Copy-Item .env.example .env` in PowerShell). For on-device play, Chrome needs a compatible machine, space for the model, and internet access for its initial download. The launcher requests the v4 foundation model in its dedicated Chrome profile using the “Gemma 4 for Built-in AI” setting specified by the organizers. Keep at least 22 GB free on the profile volume for the first download. [Hackathon FAQ](https://firebasehybridaihackathon.devpost.com/details/faqs) [Chrome requirements](https://developer.chrome.com/docs/ai/prompt-api)
+Keep your existing `.env` if you have one. On a fresh checkout, copy [`.env.example`](../.env.example) to `.env` (`cp .env.example .env` on macOS/Linux or `Copy-Item .env.example .env` in PowerShell).
 
 ## Connect Firebase once
 
@@ -41,9 +41,17 @@ If your team already registered a reCAPTCHA Enterprise key, use its public site 
 1. Start your game with its usual development command. Open its URL in a fresh Chrome window and check that you can play without signing in. A local URL such as `http://localhost:5173/` works, as does a public HTTPS URL. Keep the game running and reserve port `4173` for First Five.
 2. In the First Five repository, run `npm start`. The launcher opens the controller in its own Chrome window at `http://127.0.0.1:4173/`. Use that window to start the test.
 3. Paste your **Game URL**, optionally describe the controls, and set **Scored playtest scenarios** to **1** for a short first run (the default is 20). Leave **Share selected game frames with Cloud Gemini** unchecked to keep screenshots local. Cloud Gemini still receives text summaries.
-4. Click **Playtest**. Allow time for Chrome to download Gemini Nano on first use. When the **Consolidated Report** appears, select a cited finding, if present, to see its recording and paired screenshots.
+4. Click **Playtest**. On first use, [check the Gemini Nano download](#download-and-check-gemini-nano). When the **Consolidated Report** appears, select a cited finding, if present, to see its recording and paired screenshots.
 
 For the next game, paste its URL and click **Playtest** again. If you closed First Five, reopen it with `npm start`. Restart it after editing `.env`.
+
+### Download and check Gemini Nano
+
+With frame sharing off (the default), First Five needs a local Gemini Nano model to read game screenshots. Chrome downloads the model separately on first use. Use a compatible computer with at least 22 GB free on the drive containing the Chrome profile and an unmetered internet connection for the download. [Chrome hardware and network requirements](https://developer.chrome.com/docs/ai/prompt-api#hardware-requirements)
+
+Click **Playtest** in the Chrome window opened by `npm start`. Keep the window open and watch **Progress & Inference Source**. During the download it shows **Downloading Gemini Nano** with a percentage. **On-device model ready** means this profile can use the model. If the model is already installed, the controller can go straight to ready.
+
+If the controller shows **On-device model unavailable**, open `chrome://on-device-internals` in another tab of that same window. Check **Model Status** for errors and **Broker State** for the **Gemma 4** Prompt API entry. The launcher already selects “Gemma 4 for Built-in AI” for this profile. If Chrome hides internal pages, enable them in `chrome://chrome-urls`. After resolving any hardware, storage or connection issue, restart First Five and retry. [Chrome troubleshooting](https://developer.chrome.com/docs/ai/get-started#troubleshoot_localhost) · [Hackathon model setting](https://firebasehybridaihackathon.devpost.com/details/faqs)
 
 ## Try a sample game
 
@@ -52,7 +60,7 @@ Run `node tests/fixtures/server.mjs` in a separate terminal with the environment
 ## Verify your setup
 
 - **Check the installation** with `npm run verify`. This runs type checks, lint, the build, and real Chrome tests with deterministic model responses. It requires no Firebase account.
-- **Check live on-device inference** with First Five closed. Run `node tools/hybrid-probe/run.mjs --device-only --profile=.first-five/profile --timeout=900000`. The first download can take several minutes. A successful probe reports ten screenshot decisions with source `device`. The SDK reports inference location. To confirm the model generation, open `chrome://on-device-internals` in the controller profile and inspect **Broker State** for the Gemma 4 Prompt API solution. If Chrome hides internal pages, enable them in `chrome://chrome-urls` first.
+- **Check live on-device inference** before a playtest. With First Five closed, run `node tools/hybrid-probe/run.mjs --device-only --profile=.first-five/profile --timeout=900000` from the repository root. This prepares the model in the controller profile and tests it without cloud calls. A successful probe reports ten screenshot decisions with source `device`.
 - **Check cloud access** by completing a live playtest. For an App Check error, check the web app registration, site key and debug token. For a quota error, restore Gemini quota, reopen the saved run and click **Retry Report**.
 
 Run recordings and checkpoints are stored in `.first-five/runs/`. The local build includes the values used by the web SDK, including a configured debug token. Keep `.env`, `dist/`, recordings, and Chrome profiles private.

@@ -6,6 +6,8 @@ Built for the **Firebase Hybrid AI Hackathon (#BuildHybridAI 2026)** ([official 
 
 ## Local setup
 
+The default playtest needs Gemini Nano downloaded in the Chrome profile that First Five opens. On first use, click **Playtest** to start the download and wait for **On-device model ready**. [Gemini Nano setup and troubleshooting](docs/setup.md#download-and-check-gemini-nano)
+
 Configure Firebase once and reuse it across games. First Five and the game can both run on your computer.
 
 - [Set it up yourself](docs/setup.md) for installation, Firebase setup and your first playtest.

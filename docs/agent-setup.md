@@ -4,7 +4,7 @@ Carry out these steps in the checkout containing this file. The goal is a workin
 
 ## Prepare the machine
 
-1. From the repository root, check `node --version`, `npm --version` and the installed desktop Google Chrome version. Use Node 24.x (24.7 or later) and Chrome 158 or later. Use the machine's existing version manager or installer for missing prerequisites. The controller needs a graphical desktop. The initial on-device model download needs internet access and at least 22 GB free on the Chrome profile volume.
+1. From the repository root, check `node --version`, `npm --version` and the installed desktop Google Chrome version. Use Node 24.x (24.7 or later) and Chrome 158 or later. Use the machine's existing version manager or installer for missing prerequisites. The controller needs a graphical desktop. Default playtests require Gemini Nano in the launcher's Chrome profile. Its first download needs an unmetered connection and at least 22 GB free on the profile volume. The first **Playtest** click starts the download. [Download and check Gemini Nano](setup.md#download-and-check-gemini-nano)
 2. Run `npm ci` for a fresh checkout or changed lockfile. Reuse dependencies already installed from the current lockfile. Run `npx playwright install ffmpeg` for Playwright's pinned recorder.
 3. Run `npm run verify` before starting the controller. If this checkout already has a controller open, use a temporary copy of the same source and lockfile for verification, since the build writes to the served `dist/` directory. This check exercises the build and real Chrome with deterministic model responses. You can finish this step while waiting for Firebase access. If a check fails, identify the failing step and repair local setup issues before retrying.
 
