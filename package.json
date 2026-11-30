@@ -10,9 +10,11 @@
     "start": "node bin/first-five.ts",
     "lint": "node scripts/lint.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --test",
+    "test": "node --test \"tests/**/*.test.ts\" \"tests/e2e/*.integration.ts\"",
+    "test:unit": "node --test \"tests/**/*.test.ts\"",
     "build": "vite build",
-    "verify": "npm run typecheck && npm run lint && npm test && npm run build && node tests/fixtures/self-check.mjs && node --test tests/runner/chrome.integration.ts tests/controller/browser.integration.ts"
+    "verify": "npm run typecheck && npm run lint && npm test && npm run build && node tests/fixtures/self-check.mjs && node --test tests/runner/chrome.integration.ts tests/controller/browser.integration.ts",
+    "verify:ci": "npm run typecheck && npm run lint && npm run test:unit && npm run build"
   },
   "dependencies": {
     "@tesseract.js-data/eng": "1.0.0",

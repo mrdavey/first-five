@@ -2,7 +2,18 @@ name: CI
 
 on:
   push:
+    branches: [master]
+    paths-ignore: ['**/*.md', 'docs/**', 'LICENSE']
   pull_request:
+    branches: [master]
+    paths-ignore: ['**/*.md', 'docs/**', 'LICENSE']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verify:
@@ -10,24 +21,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24.7.0
           cache: npm
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --no-audit --no-fund
 
-      - name: Install Playwright recording dependency
-        run: npx playwright install ffmpeg
-
-      - name: Install Chrome
-        uses: browser-actions/setup-chrome@v1
-        with:
-          chrome-version: stable
-
-      - name: Run full verification
-        run: npm run verify
+      - name: Check types, lint, unit tests and production build
+        run: npm run verify:ci

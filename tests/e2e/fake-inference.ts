@@ -114,20 +114,10 @@ export function createFakeInference(config: FakeInferenceConfig): {
       state.cloudFrameRequests++;
     }
     // Encoded screenshots are opaque bytes: scan only the human-readable fields.
-    const human = { ...request } as Record<string, unknown>;
-    if (human.input && typeof human.input === 'object') {
-      const input = { ...(human.input as Record<string, unknown>) };
-      if (input.image) input.image = { mimeType: (input.image as { mimeType: string }).mimeType };
-      if (Array.isArray(input.frames)) {
-        input.frames = (input.frames as Array<Record<string, unknown>>).map((frame) => ({
-          eventId: frame.eventId,
-          when: frame.when,
-          image: { mimeType: (frame.image as { mimeType: string }).mimeType },
-        }));
-      }
-      human.input = input;
-    }
-    const serialized = JSON.stringify(human).toLowerCase();
+    const serialized = JSON.stringify(request, function (key, value) {
+      if (key === 'base64' && (this.mimeType === 'image/png' || this.mimeType === 'image/jpeg')) return undefined;
+      return value;
+    }).toLowerCase();
     // The post-investigation brief summarizes the completed report, which can
     // legitimately discuss a defect. Fixture identities stay private at every stage.
     const labels = request.purpose === 'report-brief'

@@ -25,7 +25,7 @@ The two mouse HTML files differ by exactly one token: `HELP_CLOSE_WORKS = true` 
 
 `/relay-a` and `/relay-b` serve Orbital Relay. Activate the green relay at the dock, fuel station and launch deck. On the healthy build this delivers the capsule. On the faulty build the next level fails to load and the retry leaves the same failure visible. Selecting a gray relay causes an ordinary loss on either build.
 
-Run `node --test tests/e2e/randomized-playthrough.test.ts`. Both builds receive the same sequence of fresh seeded layouts and attempt budgets. The deterministic model stand-in locates the current target using screenshot pixels. Chrome, browser isolation, input, campaign scheduling, evidence and local reporting logic are real. The test prints reach, failure and finding counts separately for the two builds.
+Run `node --test tests/e2e/randomized-playthrough.integration.ts`. Both builds receive the same sequence of fresh seeded layouts and attempt budgets. The deterministic model stand-in locates the current target using screenshot pixels. Chrome, browser isolation, input, campaign scheduling, evidence and local reporting logic are real. The test prints reach, failure and finding counts separately for the two builds.
 
 ## Visible steps and expected frames
 

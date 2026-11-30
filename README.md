@@ -27,6 +27,10 @@ From a coding agent with access to the checkout, paste this prompt.
 
 > Follow `docs/agent-setup.md` and start First Five on my computer. Use the included sample game unless I give you a game URL.
 
+## Verification
+
+GitHub runs `npm run verify:ci` for changes to code and configuration on `master` and pull requests targeting it. This checks types, lint, unit tests and the production build. Run `npm run verify` locally for full verification, including recorded Chrome playtests.
+
 ## After setup
 
 To guide discovery, add **Control hints (optional)** in **Test settings**. For example, “Open Controls first” gives discovery a different first goal. Leave hints empty to let the player learn from the game. On a menu, the model can select a visible caption and click its position. First Five can also read English captions drawn on a canvas locally.
