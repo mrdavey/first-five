@@ -69,6 +69,10 @@ test('uses visible instructions and supports two taught keys held at once', asyn
   assert.deepEqual(new Set(keys), new Set(['j', 'l', 'Shift', 'z']));
   assert.deepEqual(visibleGameKeys(['Press a button to play.', 'T=]', '0:3', '0:37']), []);
   assert.deepEqual(visibleGameKeys(['1: Objet suivant', 'Q — 行動', 'J = ←']), ['1', 'q', 'j']);
+  assert.deepEqual(visibleGameKeys(['J/L or ←/→ Move · Shift Dash · Space Pulse · E Inspect']),
+    ['j', 'l', 'ArrowLeft', 'ArrowRight', 'Shift', 'Space', 'e']);
+  assert.deepEqual(visibleGameKeys(['J/L or +/+ Move - Shift Dash - Space Pulse -E Inspect']), ['j', 'l', 'Shift', 'Space', 'e']);
+  assert.deepEqual(visibleGameKeys(['2/6 · 7 stars', 'A bridge · I see lights', 'Q · X', 'E Street']), []);
   assert.deepEqual(visibleGameKeys(['Hold J and K together.']), ['j', 'k']);
   const scroll = parseProgression({ state: 'playing', seen: 'An inventory', move: 'scroll', x: .5, y: .4, deltaY: 180, then: 'observe', advance: false }, []);
   assert.deepEqual(scroll.actions, [{ type: 'scroll', x: .5, y: .4, deltaX: 0, deltaY: 180 }]);

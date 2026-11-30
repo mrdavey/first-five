@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import Tesseract from 'tesseract.js';
 import { PNG } from 'pngjs';
+import { visibleKeyLegend } from '../game-controls.ts';
 import type { VisibleControl } from '../contracts/index.ts';
 
 const require = createRequire(import.meta.url);
@@ -73,16 +74,28 @@ export class ScreenTextReader {
     await worker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.SPARSE_TEXT, user_defined_dpi: '150' });
     // Existing runs may store JPEG frames. Tesseract can decode JPEG directly.
     const image = png[0] === 0xff && png[1] === 0xd8 ? png : textMask(png);
-    const { data } = await worker.recognize(image, {}, { blocks: true });
-    const result: VisibleControl[] = [];
-    for (const block of data.blocks ?? []) for (const paragraph of block.paragraphs) for (const line of paragraph.lines) {
-      const label = line.text.trim().replace(/\s+/g, ' ');
-      if (!label || label.length > 240 || line.confidence < 65) continue;
-      const { x0, x1, y0, y1 } = line.bbox;
-      result.push({ label, x: (x0 + x1) / (2 * width), y: (y0 + y1) / (2 * height), source: 'image' });
-      if (result.length === 32) return result;
+    const captions = async (source: Buffer, rectangle?: Tesseract.Rectangle) => {
+      const { data } = await worker.recognize(source, { rectangle }, { blocks: true });
+      const result: VisibleControl[] = [];
+      for (const block of data.blocks ?? []) for (const paragraph of block.paragraphs) for (const line of paragraph.lines) {
+        const label = line.text.trim().replace(/\s+/g, ' ');
+        if (!label || label.length > 240 || line.confidence < 65 || (rectangle && !visibleKeyLegend(label).length)) continue;
+        const { x0, x1, y0, y1 } = line.bbox;
+        result.push({ label, x: (x0 + x1) / (2 * width), y: (y0 + y1) / (2 * height), source: 'image' });
+        if (result.length === 32) return result;
+      }
+      return result;
+    };
+    const result = await captions(image);
+    // A dark HUD over a bright scene can invert the foreground assumed by the full-frame mask.
+    // Inspect the original interface bands at native scale with a stricter structural text filter.
+    const band = Math.max(1, Math.floor(height / 5));
+    for (const top of [height - band, 0]) {
+      if (result.some(c => visibleKeyLegend(c.label).length && c.y * height >= top && c.y * height <= top + band)) continue;
+      const legends = await captions(png, { left: 0, top, width, height: band });
+      for (const legend of legends) if (!result.some(c => c.label === legend.label)) result.unshift(legend);
     }
-    return result;
+    return result.slice(0, 32);
   }
 
   async close() {

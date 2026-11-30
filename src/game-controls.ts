@@ -8,7 +8,7 @@ export function findStartControl(controls: VisibleControl[]) {
 /** Canvas OCR has no interaction semantics. Offer clear navigation verbs as shortcuts;
  * the visual player can still choose any target it sees on the screen. */
 export function isCanvasMenuCaption(label: string): boolean {
-  return /^(?:start(?: game| run| playing)?|play(?: game| now| again)?|begin(?: game)?|continue|resume(?: game)?|skip(?: intro| tutorial)?|how to play|help|controls|settings|options|try again|retry|restart(?: game| level)?|next(?: level)?|main menu|keep playing|back|close|quit|exit)$/i.test(label.trim());
+  return /^(?:start(?: game| run| playing)?|play(?: game| now| again)?|begin(?: game)?|continue|resume(?: game)?|skip(?: intro| tutorial)?|how to play|learn to play|instructions|tutorial|help|controls|settings|options|try again|retry|restart(?: game| level)?|next(?: level)?|main menu|keep playing|back|close|quit|exit)$/i.test(label.trim());
 }
 
 /** A clock can itself be a pause button. Its changing readout is still HUD text. */
@@ -16,17 +16,35 @@ export function isClockCaption(label: string): boolean {
   return /^(?:(?:time(?: left| remaining| elapsed)?|timer)\s*[:–-]?\s*)?\d{1,3}(?::[0-5]\d){1,2}(?:[.,]\d{1,3})?$/i.test(label.trim());
 }
 
+const named = ['Enter', 'Space', 'Escape', 'Tab', 'Shift', 'Backspace', 'Delete', 'Home', 'End', 'PageUp', 'PageDown',
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+const arrows: Record<string, string> = { '←': 'ArrowLeft', '→': 'ArrowRight', '↑': 'ArrowUp', '↓': 'ArrowDown' };
+const keyToken = '(?:' + named.join('|') + '|[A-Z←→↑↓])';
+const group = keyToken + '(?:\\s*[/+]\\s*' + keyToken + ')*';
+const legendEntry = new RegExp('^(' + group + '(?:\\s+or\\s+' + group + ')?)\\s+(?=\\p{L}{2})', 'u');
+
+/** Multiple key/action pairs give unpunctuated HUD labels their input semantics. */
+export function visibleKeyLegend(line: string) {
+  const entries = line.split(/\s*[·•|]\s*|\s+[-–—]\s*/u).flatMap(part => {
+    const text = part.trim();
+    const prefix = text.match(legendEntry)?.[1];
+    if (!prefix) return [];
+    const keys = prefix.split(/\s*(?:[/+]| or )\s*/u).map(key => arrows[key] ?? (key.length === 1 ? key.toLowerCase() : key));
+    return [{ text, keys }];
+  });
+  const distinct = new Set(entries.flatMap(entry => entry.keys));
+  return entries.length >= 2 && distinct.size >= 2 && [...distinct].some(key => key !== 'a' && key !== 'i') ? entries : [];
+}
+
 /** Extract bindings only from visible instructions, never HUD letters or ordinary prose. */
 export function visibleGameKeys(lines: readonly string[]): string[] {
   const keys = new Set<string>();
-  const named = ['Enter', 'Space', 'Escape', 'Tab', 'Shift', 'Backspace', 'Delete', 'Home', 'End', 'PageUp', 'PageDown',
-    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
-  const arrows: Record<string, string> = { '←': 'ArrowLeft', '→': 'ArrowRight', '↑': 'ArrowUp', '↓': 'ArrowDown' };
   const add = (key: string) => {
     const canonical = named.find(name => name.toLowerCase() === key.toLowerCase());
     if (canonical || /^[a-z0-9]$/i.test(key)) keys.add(canonical ?? key.toLowerCase());
   };
   for (const text of lines) {
+    for (const entry of visibleKeyLegend(text)) for (const key of entry.keys) keys.add(key);
     for (const match of text.matchAll(/\b(?:press|hold|tap|using|with|use|key)\s+["'\[]?([a-z0-9]+)\b/gi)) {
       const next = text.slice(match.index + match[0].length);
       if (match[1] === 'a' && /^\s+(?!to\b|and\b|or\b)\w/i.test(next)) continue;
@@ -35,7 +53,10 @@ export function visibleGameKeys(lines: readonly string[]): string[] {
     for (const match of text.matchAll(/\b(?:press|hold|tap|use|with)\s+([A-Z0-9])\s+(?:and|or)\s+([A-Z0-9])\b/gi)) {
       if (match[1] === match[1]!.toUpperCase() && match[2] === match[2]!.toUpperCase()) { add(match[1]!); add(match[2]!); }
     }
-    for (const match of text.matchAll(/\b([A-Z0-9])\s*[/+]\s*([A-Z0-9])\b/g)) { add(match[1]!); add(match[2]!); }
+    for (const match of text.matchAll(/\b([A-Z0-9])\s*[/+]\s*([A-Z0-9])\b/g)) {
+      if (/^\d$/.test(match[1]!) && /^\d$/.test(match[2]!)) continue;
+      add(match[1]!); add(match[2]!);
+    }
     // OCR often turns HUD digits or icons into fragments like "0:3" or "T=]".
     // A binding legend needs an action label or a directional symbol.
     for (const match of text.matchAll(/(?:^|[;.,]\s*|\s{2,})([A-Z0-9]|Shift|Space|Enter|Escape)\s*[:=–—-]\s*(?=\p{L}{2}|\p{Script=Han}|[←→↑↓])/gu)) add(match[1]!);

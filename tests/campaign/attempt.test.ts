@@ -32,7 +32,7 @@ function createHarness(
     prepareDevice?: InferenceAdapter['prepareDevice'];
     failureScreen?: () => string | undefined;
     visibleText?: string[] | (() => string[]);
-    controls?: import('../../src/contracts/index.ts').VisibleControl[];
+    controls?: import('../../src/contracts/index.ts').VisibleControl[] | (() => import('../../src/contracts/index.ts').VisibleControl[]);
     onPlan?: (request: Extract<InferenceRequest, { purpose: 'plan' }>) => unknown;
     reviewControls?: (request: Extract<InferenceRequest, { purpose: 'review-controls' }>, signal?: AbortSignal) => Promise<InferenceReply> | undefined;
     startControl?: { x: number; y: number };
@@ -71,7 +71,7 @@ function createHarness(
           id: `observation_${suffix}`, frameId: evidence.id, capturedAt: at, width: 640, height: 480,
         },
         evidence,
-        startControl: hooks.startControl, visibleControls: hooks.controls,
+        startControl: hooks.startControl, visibleControls: typeof hooks.controls === 'function' ? hooks.controls() : hooks.controls,
         visibleText: (typeof hooks.visibleText === 'function' ? hooks.visibleText() : hooks.visibleText) ?? ['Press ArrowLeft to move left. Press ArrowRight to move right. Press Space to jump.'],
         image: { mimeType: 'image/png', base64: Buffer.from(boardState).toString('base64') },
       };
@@ -876,6 +876,10 @@ test('a confirmed visible result cancels a queued key, records its score and car
     assert.equal(attempt.checkpoint.observationId, attempt.observations.at(-1)!.id);
   }
   assert.equal(earlierScore, true);
+  const goal = run.scenarios.find(s => s.intent === 'advance')!;
+  assert.match(goal.description, /previous final score of 6000/);
+  assert.equal(goal.goalEvidence?.text, 'Game over · 6,000 points · Run again');
+  assert.ok(run.attempts.some(a => a.observations.some(o => o.id === goal.goalEvidence?.observationId && o.result?.score === 6000)));
 });
 
 test('progression respects a visible menu click in a pointer-driven game', async () => {
@@ -1033,6 +1037,39 @@ test('adaptive planning receives objective instructions grounded in the discover
   }
 });
 
+test('second discovery reads a moving guide, practices its directions, exits, and grounds a later goal in a sentence', async () => {
+  let screen = 'title';
+  let sessions = 0;
+  const locations = () => ({ start: sessions % 2 ? 0.25 : 0.7, guide: sessions % 2 ? 0.6 : 0.3 });
+  const goal = 'Deliver both letters to the tower.';
+  const { campaign } = createHarness(() => reply(screen === 'play'
+    ? { state: 'won', move: 'wait', then: 'observe', seen: 'Finished', advance: true }
+    : { state: 'menu', move: 'click', x: locations().start, y: 0.5, then: 'observe', seen: 'Menu', advance: false }), {
+    onOpen() { sessions++; screen = 'title'; },
+    controls: () => screen === 'title' ? [
+      { label: 'Start', x: locations().start, y: 0.5 }, { label: 'Tutorial', x: locations().guide, y: 0.5 },
+    ] : screen === 'guide' || screen === 'details' ? [{ label: 'Skip tutorial', x: 0.8, y: 0.8 }] : [],
+    visibleText: () => screen === 'guide' ? ['Press J to turn.'] :
+      screen === 'details' ? ['Welcome to the city. ' + goal + ' Good luck!'] : [],
+    onExecute({ action }, result) {
+      if (screen === 'title' && action.type === 'click') screen = action.x === locations().guide ? 'guide' : 'play';
+      else if (screen === 'guide' && action.type === 'key' && action.key === 'j') screen = 'details';
+      else if (screen === 'details' && action.type === 'click' && action.x === 0.8) screen = 'play';
+      return result;
+    },
+  });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1 } },
+    { signal: new AbortController().signal });
+  const [first, second] = run.attempts;
+  assert.deepEqual(first?.events.map(e => e.action), [{ type: 'click', x: 0.25, y: 0.5 }]);
+  assert.deepEqual(second?.events.map(e => e.action), [{ type: 'click', x: 0.3, y: 0.5 },
+    { type: 'key', key: 'j', holdMs: 500 }, { type: 'click', x: 0.8, y: 0.8 }]);
+  assert.ok(second.events.every(e => e.playState === 'other'));
+  assert.equal(second.outcome?.stopReason, 'completed');
+  assert.deepEqual(second.observedObjectives, [{ text: goal, observationId: second.events[1]!.afterObservationId }]);
+  assert.deepEqual(run.scenarios.find(s => s.kind === 'scored')?.goalEvidence, second.observedObjectives[0]);
+});
+
 test('a model quote from a loading screen does not become the next player objective', async () => {
   const place = 'Mountain Valley';
   let planningGoals: string[] | undefined;
@@ -1045,6 +1082,44 @@ test('a model quote from a loading screen does not become the next player object
   });
   await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1 } }, { signal: new AbortController().signal });
   assert.deepEqual(planningGoals, ['Reach the summit.']);
+});
+
+test('tries a newly advertised HUD ability on the same active frame before its prompt disappears', async () => {
+  let step = 0;
+  const { campaign } = createHarness(() => reply(step > 3
+    ? { state: 'lost', move: 'wait', then: 'observe', seen: 'Game over', advance: false }
+    : { state: 'playing', move: 'j', then: 'observe', seen: 'A trail', advance: true }), {
+    visibleText: () => step === 2 ? ['J Move · Space Pulse'] : ['Use J to move.'],
+    onOpen() { step = 0; },
+    onExecute(_input, execution) { step++; return execution; },
+    onPlan() { return [scenario]; },
+  });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1 } }, { signal: new AbortController().signal });
+  const scored = run.attempts.find(a => run.scenarios.some(s => s.kind === 'scored' && s.id === a.scenarioId))!;
+  const event = scored.events[2]!;
+  assert.equal(event.result, 'applied');
+  assert.equal(event.controlProbe, true);
+  assert.equal(event.action.type === 'key' && event.action.key, 'Space');
+  assert.equal(event.playState, 'gameplay');
+  assert.ok(event.afterObservationId);
+  assert.deepEqual(scored.observedBindings?.find(b => b.key === 'Space'),
+    { key: 'Space', text: 'Space Pulse', observationId: event.beforeObservationId });
+});
+
+test('retains a terminal HUD binding as advertised without counting an input against the ending', async () => {
+  let ended = false;
+  const { campaign } = createHarness(() => reply({ state: 'playing', move: 'j', then: 'observe', seen: 'A trail', advance: true }), {
+    visibleText: () => ended ? ['J Move · Space Pulse'] : ['Use J to move.'],
+    resultScreen: () => ended ? { kind: 'loss', summary: 'Game over', score: 21 } : undefined,
+    onOpen() { ended = false; },
+    onExecute(_input, execution) { ended = true; return execution; },
+    onPlan() { return [scenario]; },
+  });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1 } }, { signal: new AbortController().signal });
+  const scored = run.attempts.find(a => run.scenarios.some(s => s.kind === 'scored' && s.id === a.scenarioId))!;
+  const binding = scored.observedBindings?.find(b => b.key === 'Space');
+  assert.ok(binding && scored.observations.find(o => o.id === binding.observationId)?.result);
+  assert.ok(!scored.events.some(e => e.action.type === 'key' && e.action.key === 'Space'));
 });
 
 test('schedules advertised keys in active gameplay even if discovery pressed them on a menu', async () => {

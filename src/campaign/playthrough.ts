@@ -1,5 +1,5 @@
-import { formatGameAction, visibleGameKeys } from '../game-controls.ts';
-import type { AttemptRecord, CapturedObservation, InferenceRequest, PlayIntent, RunRecord, Scenario, ScenarioDraft, ScreenQuote } from '../contracts/index.ts';
+import { findStartControl, formatGameAction, visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
+import type { AttemptRecord, CapturedObservation, GameAction, InferenceRequest, PlayIntent, RunRecord, Scenario, ScenarioDraft, ScreenQuote } from '../contracts/index.ts';
 
 type Context = NonNullable<Extract<InferenceRequest, { purpose: 'plan' }>['input']['playthrough']>;
 
@@ -14,11 +14,11 @@ const strategies: Record<PlayIntent, string> = {
 /** Prefer labeled instructions; a visual model may also point out an exact objective quote.
  * Keep the source observation and exclude button captions, input hints and numeric HUD labels. */
 export function recordVisibleObjectives(attempt: AttemptRecord, frame: CapturedObservation, quote?: string) {
-  const lines = frame.visibleText ?? [];
+  const lines = (frame.visibleText ?? []).flatMap(line => line.split(/(?<=[.!?。！？])\s+|(?<=[。！？])(?=\S)/u).map(sentence => sentence.trim()));
   if (!lines.length) return;
   const captions = new Set(frame.visibleControls?.map(c => c.label.toLowerCase()));
   const labeled = /^(?:(?:current|your|main) )?(?:goal|objective|mission|task|quest|objectif|objetivo|obiettivo|ziel|aufgabe|цель|задача|目標|目标|목표)(?:\s*[:：–—-]\s*|\s+is\s+(?:to\s+)?|\s*$)/i;
-  const imperative = /^(?:walk over|make (?:it|your way) to|pick up|get to|collect|reach|deliver|survive|avoid|match|arrange|find|activate|rescue|defeat|protect|escape|complete|clear|connect|solve|guide)\b/i;
+  const imperative = /^(?:walk (?:over|to|through)|make (?:it|your way) to|pick up|get (?:to|past|through)|bring|dodge|collect|reach|deliver|survive|avoid|match|arrange|find|activate|rescue|defeat|protect|escape|complete|clear|connect|solve|guide)\b/i;
   const candidates: string[] = [];
   for (const [index, line] of lines.entries()) {
     const label = line.match(labeled);
@@ -44,6 +44,53 @@ export function recordVisibleObjectives(attempt: AttemptRecord, frame: CapturedO
   }
 }
 
+/** Visit an optional guide once. Each step uses the controls and instructions on the current frame. */
+export function discoveryGuide() {
+  type Phase = 'opening' | 'reading' | 'finished';
+  let phase: Phase = 'opening';
+  let steps = 0;
+  const practiced = new Set<string>();
+  type Step = { action: GameAction; purpose: string; after: Phase; practice?: string };
+  return {
+    next(frame: CapturedObservation, remaining: number): Step | undefined {
+      const controls = frame.visibleControls ?? [];
+      const click = (caption: RegExp, purpose: string, after: Step['after']): Step | undefined => {
+        const target = controls.find(c => caption.test(c.label.trim()));
+        if (target) return { action: { type: 'click', x: target.x, y: target.y }, purpose, after };
+      };
+      if (phase === 'opening' && remaining >= 3 && findStartControl(controls)) {
+        return click(/^(?:how to play|learn to play|instructions|tutorial|help)$/i, 'Open the visible guide and read its instructions.', 'reading');
+      }
+      if (phase !== 'reading') return;
+      if (!steps && findStartControl(controls) && controls.some(c => /^(?:how to play|learn to play|instructions|tutorial|help)$/i.test(c.label.trim()))) {
+        return { action: { type: 'wait', durationMs: 400 }, purpose: 'Wait for the guide to open.', after: 'reading' };
+      }
+      const exit = click(/^(?:skip tutorial|start(?: game| run| playing)?|resume(?: game)?|play(?: now| game)?|done|finish(?: tutorial)?)$/i,
+        'Enter play after reading the guide.', 'finished') ??
+        click(/^(?:back|close|main menu|exit tutorial)$/i, 'Close the guide and return to play.', 'finished');
+      if (remaining > 2 && steps < 6) {
+        if (controls.some(c => /^(?:skip tutorial|exit tutorial)$/i.test(c.label))) {
+          for (const line of frame.renderedText?.length ? frame.renderedText : frame.visibleText ?? []) {
+            const keys = visibleGameKeys([line]);
+            const key = keys.find(k => !practiced.has(line + k));
+            if (key) return { action: { type: 'key', key, holdMs: /\bhold\b/i.test(line) ? 1500 : 500 },
+              purpose: 'Follow the current tutorial instruction: “' + line + '”', after: 'reading', practice: line + key };
+          }
+        }
+        const next = click(/^(?:next(?: page| step)?|continue tutorial)$/i, 'Read the next guide page.', 'reading');
+        if (next) return next;
+      }
+      if (exit) return exit;
+      phase = 'finished';
+    },
+    applied(step: Step) {
+      if (phase === 'reading') steps++;
+      phase = step.after;
+      if (step.practice) practiced.add(step.practice);
+    },
+  };
+}
+
 /** Capture each displayed binding once with the exact instruction and its source frame. */
 export function readBindings(attempt: AttemptRecord, frame: CapturedObservation) {
   const rendered = frame.renderedText ?? [];
@@ -55,8 +102,10 @@ export function readBindings(attempt: AttemptRecord, frame: CapturedObservation)
   for (const line of lines) {
     if (!visibleGameKeys([line]).length) continue;
     if (!controls.includes(line) && controls.length < 12) controls.push(line);
-    for (const clause of line.split(/(?<=[.!?])\s+|;\s*/)) {
-      for (const key of visibleGameKeys([clause])) {
+    const legend = visibleKeyLegend(line);
+    const clauses = legend.length ? legend : line.split(/(?<=[.!?])\s+|;\s*/).map(text => ({ text, keys: visibleGameKeys([text]) }));
+    for (const { text: clause, keys } of clauses) {
+      for (const key of keys) {
         if (bindings.length < 40 && !bindings.some(binding => binding.key === key)) {
           bindings.push({ key, text: clause.trim(), observationId: frame.observation.id });
         }
@@ -182,6 +231,10 @@ export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof pla
       if (ids.has(b.observationId) && !bindings.some(existing => existing.key === b.key)) bindings.push(b);
     }
   }
+  const results = done.flatMap(attempt => {
+    const frame = attempt.observations.find(o => o.id === attempt.checkpoint?.observationId);
+    return frame?.result ? [{ observationId: frame.id, ...frame.result }] : [];
+  }).sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity));
   const assigned = run.scenarios.filter(s => s.kind === 'scored');
   const used = (text: string) => assigned.filter(s => s.goalEvidence?.text === text).length;
   objectives.sort((a, b) => used(a.text) - used(b.text));
@@ -208,7 +261,17 @@ export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof pla
       goalEvidence: { text, observationId }, targetKey: key,
     }));
     const untried = fromBindings.filter(option => !tried.has(option.targetKey!));
-    const choices = slot.intent === 'advance' ? [...fromObjectives, ...fromBindings] :
+    const result = results[0];
+    const fromEnding: GroundedGoal[] = result ? [{
+      description: result.score !== undefined
+        ? playerStep + ' Aim to improve on the previous final score of ' + result.score + ' using the game’s scoring rules.'
+        : playerStep + ' Reach the observed ending by a different route.',
+      observableOutcome: 'Record the new ending and compare it with “' + result.summary + '”.',
+      goalEvidence: { text: result.summary, observationId: result.observationId },
+    }] : [];
+    const progressGoals = [...fromObjectives, ...fromEnding];
+    const choices = (slot.intent === 'advance' || (slot.intent === 'explore' && !untried.length)) && progressGoals.length
+      ? progressGoals :
       [...untried, ...fromObjectives, ...fromBindings.filter(option => tried.has(option.targetKey!))];
     if (!choices.length) return [{ description: playerStep + ' Choose the next target from the current screen.',
       observableOutcome: 'Record a visible milestone, ending, or obstruction and the actions that preceded it.' }];

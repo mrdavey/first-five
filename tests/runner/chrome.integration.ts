@@ -25,6 +25,7 @@ import {
   CHROME_MODEL_SERVICE_FEATURE,
   RETAINED_CHROME_DISABLED_FEATURES,
 } from '../../src/runner/chrome-args.ts';
+import { visibleGameKeys } from '../../src/game-controls.ts';
 import { createDemoRunner } from '../../src/runner/demonstration.ts';
 import { launchController } from '../../src/runner/launcher.ts';
 import { probeLaunchOptions } from '../../tools/hybrid-probe/launch.ts';
@@ -716,11 +717,13 @@ test('a canvas-only game receives a click at the caption found in its screenshot
       res.writeHead(204).end();
       return;
     }
-    res.writeHead(200, { 'content-type': 'text/html' }).end(`<style>body{margin:0}</style><canvas width="960" height="640"></canvas><script>
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(`<style>body{margin:0}</style><canvas width="960" height="640"></canvas><script>
       const canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d');
       ctx.fillStyle='#172333';ctx.fillRect(0,0,960,640);
       ctx.fillStyle='#345475';ctx.fillRect(535,245,200,56);
       ctx.fillStyle='white'; ctx.font='24px system-ui';ctx.fillText('Start game',555,281);
+      ctx.fillStyle='#101621';ctx.fillRect(190,570,600,42);
+      ctx.font='17px Arial';ctx.fillStyle='#e0f5dc';ctx.fillText('J Move  ·  Shift Dash  ·  Space Open',235,596);
       canvas.onclick=e=>{if(e.offsetX>=535 && e.offsetX<735 && e.offsetY>=245 && e.offsetY<301){
         navigator.sendBeacon('/entered');canvas.replaceWith('Welcome');
       }};
@@ -735,6 +738,7 @@ test('a canvas-only game receives a click at the caption found in its screenshot
     const frame = await runner.capture(attemptId);
     const target = frame.visibleControls?.find(c => c.label === 'Start game' && c.source === 'image');
     assert.ok(target);
+    assert.ok(visibleGameKeys(frame.visibleText ?? []).includes('Space'), JSON.stringify(frame.visibleText));
     assert.equal(frame.controlsChanged, true);
     const execution = await runner.execute({ attemptId, actionId: createId('action'), beforeObservationId: frame.observation.id,
       action: { type: 'click', x: target.x, y: target.y } });
