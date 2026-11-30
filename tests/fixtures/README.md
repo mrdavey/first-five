@@ -1,6 +1,6 @@
 # Game fixtures for the playtester
 
-Small, standalone, browser-playable fixtures used by the runner/campaign/investigator regression tests and by independent verification. Each fixture is a single self-contained `index.html` (inline CSS and JS, no build step, no network calls), so it can be served by any static file server. `server.mjs` is a zero-dependency convenience server that exposes all three at neutral URLs.
+Small, standalone, browser-playable fixtures used by the runner/campaign/investigator regression tests and by independent verification. Each fixture is a single self-contained `index.html` (inline CSS and JS, no build step, no network calls), so it can be served by any static file server. `server.mjs` is a zero-dependency convenience server that exposes the fixtures at neutral URLs.
 
 ## Serve
 
@@ -20,6 +20,12 @@ Set `?seed=<integer>` on any URL for a deterministic board; omit it for a fresh 
 | `/tap-b` | `mouse-broken/` | Mouse clicks | **stays open after a click** | The planted defect; otherwise byte-identical to `/tap-a` |
 
 The two mouse HTML files differ by exactly one token: `HELP_CLOSE_WORKS = true` vs `false`. The self-check enforces this. Developer-facing URLs/directories name the pair; the player is given only a URL and sees an ordinary game, with no label, DOM hint, or copy that reveals which is which.
+
+## Randomized playthrough benchmark
+
+`/relay-a` and `/relay-b` serve Orbital Relay. Activate the green relay at the dock, fuel station and launch deck. On the healthy build this delivers the capsule. On the faulty build the next level fails to load and the retry leaves the same failure visible. Selecting a gray relay causes an ordinary loss on either build.
+
+Run `node --test tests/e2e/randomized-playthrough.test.ts`. Both builds receive the same sequence of fresh seeded layouts and attempt budgets. The deterministic model stand-in locates the current target using screenshot pixels. Chrome, browser isolation, input, campaign scheduling, evidence and local reporting logic are real. The test prints reach, failure and finding counts separately for the two builds.
 
 ## Visible steps and expected frames
 
@@ -46,7 +52,7 @@ All frames are described in terms a player can actually see. Text in **quotes** 
 - **Fresh attempt:** `Session` changes on every page load and therefore on every fresh browser context; it stays fixed across `Reset` within one load.
 - **Reset-sensitive state:** `Round` and the board layout (goal cell / star cell) change on `Reset`.
 - **Expected outcome:** the two "Game over — …" banners are ordinary losses. A verifier must not report them as game defects.
-- **Game defect:** only `/tap-b`'s close button; `/tap-a` is the control.
+- **Game defect:** `/tap-b` has a stuck close button and `/relay-b` has a late transfer failure. Their healthy twins should produce no findings.
 
 ## Player blindness
 

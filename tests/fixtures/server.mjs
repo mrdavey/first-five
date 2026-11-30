@@ -13,6 +13,8 @@ export const FIXTURE_URLS = Object.freeze({
 });
 
 const ROUTES = new Map([
+  ['/relay-a', path.join(HERE, 'relay', 'index.html')],
+  ['/relay-b', path.join(HERE, 'relay', 'index.html')],
   ['/keyboard', path.join(HERE, 'keyboard', 'index.html')],
   ['/tap-a', path.join(HERE, 'mouse-working', 'index.html')],
   ['/tap-b', path.join(HERE, 'mouse-broken', 'index.html')],

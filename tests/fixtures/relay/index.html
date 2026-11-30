@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><title>Orbital relay</title>
+<style>
+body { background:#0d1525; color:#e7edf5; font:22px system-ui; margin:5vh 6vw }
+main { position:relative; height:58vh; border:1px solid #53647b; background:#182537 }
+button { font:inherit; padding:12px 20px; border-radius:12px; cursor:pointer }
+main button { position:absolute; width:104px; height:60px; background:#8792a6; color:#101629; border:0 }
+main button.ready { background:rgb(44,214,124) }
+</style>
+<h1>Orbital relay</h1><p>Activate the green relay in each sector to launch the capsule.</p>
+<h2></h2><main aria-label="Relay controls"></main>
+<script>
+const board = document.querySelector('main');
+const heading = document.querySelector('h2');
+let seed = Number(new URLSearchParams(location.search).get('seed')) || crypto.getRandomValues(new Uint32Array(1))[0];
+function random() { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / (2 ** 32); }
+let sector;
+function show() {
+  board.replaceChildren();
+  if (sector === 3 && location.pathname === '/relay-b') {
+    heading.textContent = 'The next level could not load.';
+    const retry = document.createElement('button'); retry.textContent = 'Try again'; retry.onclick = show; board.append(retry); return;
+  }
+  if (sector === 3 || sector === -1) {
+    heading.textContent = sector === 3 ? 'You win! Capsule delivered.' : 'Game over. Wrong relay.';
+    const reset = document.createElement('button'); reset.textContent = 'Play again'; reset.onclick = start; board.append(reset); return;
+  }
+  heading.textContent = ['Dock', 'Fuel station', 'Launch deck'][sector];
+  const target = Math.floor(random() * 3);
+  for (let lane = 0; lane < 3; lane++) {
+    const pad = document.createElement('button'); pad.textContent = 'Relay ' + (lane + 1);
+    pad.style.left = (4 + 30 * lane + random() * 3) + '%';
+    pad.style.top = (8 + random() * 58) + '%';
+    if (lane === target) { pad.className = 'ready'; pad.setAttribute('aria-label', pad.textContent + ' ready'); }
+    pad.onclick = () => { sector = target === lane ? sector + 1 : -1; show(); };
+    board.append(pad);
+  }
+}
+function start() { sector = 0; show(); } start();
+</script>
+</html>
