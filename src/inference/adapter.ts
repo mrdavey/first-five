@@ -305,6 +305,9 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
       ? 'Prioritize reproducing a suspected failure in a fresh layout, or explore a meaningful untested mechanic. Propose at most one feasible follow-up scenario with an observable outcome, or null.'
       : 'Write a short report covering the batch and any follow-up. '
         + 'For each finding or lead, copy the exact id of each cited action marked eligible. '
+        + 'Only report a defect or unusual lead when a displayed rule, labeled control, or established interaction indicates a specific expected effect and the cited action shows an incompatible effect. '
+        + 'Use “Expected: … Observed: …” in its description. When citing text evidence, copy the expectedChange and observedChange from the same action exactly. '
+        + 'A player strategy, prediction or desired outcome does not establish a game rule. Ordinary collisions, losses, score changes and exploration suggestions belong outside findings and leads. '
         + 'Report a visible loading failure as an observed symptom with its evidence. Qualify causal attribution. Mark tester failures and incomplete exploration as limitations. Empty findings and leads are valid.';
     const outgoingCorrection: ReportCorrectionFeedback | undefined = validatedCorrection
       ? {

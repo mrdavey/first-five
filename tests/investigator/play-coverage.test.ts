@@ -87,6 +87,34 @@ test('links milestones to applied inputs and counts only observable coverage', (
   assert.equal(auditReport(run, modelClaim).findings.length, 0);
 });
 
+test('a rule taking effect and a suggestion to explore are not defects, even with a reviewed replay', () => {
+  const run = structuredClone(RUN_EXAMPLES.reporting);
+  const event = run.attempts.at(-1)!.events[0]!;
+  event.expectedChange = 'The player will move quickly through the hazard.';
+  event.observedChange = 'Touching the hazard depleted the shield and ended the round.';
+  const eventIds = [event.id];
+  const findings = [{ title: 'Shield depletion ends round', description: 'A hazard depletes the shield and ends the round.', eventIds },
+    { title: 'Hazards end play', description: 'Expected: ' + event.expectedChange + ' Observed: ' + event.observedChange, eventIds }];
+  const leads = [{ title: 'Explore the dash ability', description: 'Try dashing around the obstacle.', eventIds }];
+  const actual = auditReport(run, { summary: 'Hazards are a verified defect.', findings, leads, limitations: [] }, new Set(eventIds));
+  assert.deepEqual(actual.findings, []);
+  assert.deepEqual(actual.leads, []);
+  assert.doesNotMatch(actual.summary, /verified defect/);
+});
+
+test('supports a stated mismatch only from the cited interaction or its reviewed frames', () => {
+  const run = structuredClone(RUN_EXAMPLES.reporting);
+  const event = run.attempts.at(-1)!.events[0]!;
+  event.expectedChange = 'Moves remaining: 4.';
+  event.observedChange = 'Moves remaining: 2.';
+  const claim = { title: 'Move counter drops twice', description: 'Expected: Moves remaining: 4. Observed: Moves remaining: 2.', eventIds: [event.id] };
+  const draft = { ...blankDraft, findings: [claim] };
+  assert.deepEqual(auditReport(run, draft).findings, [claim]);
+  event.observedChange = 'The captured image differed from the previous frame.';
+  assert.deepEqual(auditReport(run, draft).findings, []);
+  assert.deepEqual(auditReport(run, draft, new Set([event.id])).findings, [claim]);
+});
+
 test('reserves the outstanding failure for a fresh follow-up and persists its report even if cloud synthesis misses it', async () => {
   const { run, a } = makeRun();
   a.observations[1]!.visibleFailure = failure;

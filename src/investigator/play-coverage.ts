@@ -162,6 +162,40 @@ export function recoveryTarget(run: RunRecord) {
   }
 }
 
+/** A replay establishes that an input occurred. The claim must also identify an
+ * unexpected game response and connect it to the cited interaction. */
+function supportedMismatch(item: ReportFinding, event: ActionEvent, reviewed: boolean) {
+  const expected = event.expectedChange.trim();
+  const observed = event.observedChange?.trim() ?? '';
+  const comparison = item.description.match(/^Expected:\s*([\s\S]+?)\s+Observed:\s*([\s\S]+)$/i);
+  const normalize = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const symptom = /\b(?:stuck|flicker\w*|freez\w*|froze|frozen|crash\w*|glitch\w*|unresponsive|disappear\w*|unexpected\w*|incorrect\w*|instead|(?:stays?|stayed|remains?|remained|still) (?:open|closed|covered|unchanged|blocked)|(?:does|did|will|would) not|failed to)\b/i;
+  if (/^(?:explore|investigate|optimi[sz]e|consider|try|test|verify|retest)\b/i.test(item.title)) return false;
+  if (comparison) {
+    const expectation = normalize(comparison[1]!);
+    const observation = normalize(comparison[2]!);
+    if (!expectation || !observation || expectation === observation || isGenericChange(comparison[2])) return false;
+    const opposite = [
+      [/\bclos(?:e|es|ed|ing)\b/, /\bopen\b/], [/\bopen(?:s|ed|ing)?\b/, /\bclosed\b/],
+      [/\b(?:increase\w*|advance\w*)\b/, /\b(?:decrease\w*|backward\w*)\b/],
+      [/\b(?:decrease\w*|lower\w*)\b/, /\b(?:increase\w*|higher)\b/],
+      [/\bleft\b/, /\bright\b/], [/\bright\b/, /\bleft\b/],
+    ].some(([first, second]) => first!.test(expectation) && second!.test(observation));
+    const numericMismatch = /\d/.test(expectation) && expectation.replace(/\d+/g, '#') === observation.replace(/\d+/g, '#');
+    if (!symptom.test(observation) && !opposite && !numericMismatch) return false;
+    if (reviewed) return true;
+    return !isGenericChange(observed) && expectation === normalize(expected) && observation === normalize(observed);
+  }
+  // Older report writers described the discrepancy in prose. Require a symptom
+  // in the recorded effect as well as a claim about the same interaction.
+  const claim = item.title + ' ' + item.description;
+  if (!expected || isGenericChange(observed) || normalize(expected) === normalize(observed) ||
+      !symptom.test(observed) || !(symptom.test(claim) || /\bfailure\b/i.test(item.title))) return false;
+  const words = new Set(normalize(expected + ' ' + observed).split(' '));
+  return normalize(item.title).split(' ').some(word => word.length > 3 && words.has(word) &&
+    !/^(?:with|when|after|before|stays|stayed|still|does|during|remains|failed|failure|once|single|reported)$/.test(word));
+}
+
 export function auditReport(run: RunRecord, draft?: ReportDraft, reviewedFrames: ReadonlySet<EventId> = new Set()): ReportDraft {
   const coverage = describePlayCoverage(run);
   const errors = visibleFailures(run);
@@ -180,7 +214,7 @@ export function auditReport(run: RunRecord, draft?: ReportDraft, reviewedFrames:
   const replays = buildReplayIndex(run, cited);
   const concrete = (item: ReportFinding) => item.eventIds.some(id => {
     const replay = replays.get(id);
-    return reviewedFrames.has(id) || (replay && !isGenericChange(replay.event.observedChange));
+    return replay && supportedMismatch(item, replay.event, reviewedFrames.has(id));
   });
   const additional = (item: ReportFinding) => concrete(item) && !errors.some(error =>
     item.eventIds.some(id => error.events.includes(id)) &&
