@@ -4,7 +4,7 @@
 
 - From the repository root, use Node.js 24.7 or later on the 24.x LTS line, installed desktop Google Chrome 158 or later, and Playwright's pinned FFmpeg (`npx playwright install ffmpeg`).
 - Run `npm ci` and `npm run verify` to execute TypeScript checks, static lint, Node unit tests, the Vite production bundle, fixture self-checks, and real-Chrome runner, controller, and 20-scenario end-to-end integration tests. `npm run verify` uses deterministic model stand-ins for browser E2E checks and requires no Firebase credentials.
-- Launch the integrated local experience with `npm start` (`node bin/first-five.ts`) after copying `.env.example` to `.env` with public Firebase web configuration and App Check settings (see `README.md`).
+- Follow [the agent setup guide](docs/agent-setup.md) when asked to configure or start First Five. Reuse the existing local `.env`. [The manual setup guide](docs/setup.md) covers Firebase registration and the first playtest.
 - Use React and Vite for the controller, Playwright with installed Chrome for game input and recording, and Firebase AI Logic (`firebase@12.19.0`) in the controller for device-preferred, device-only, and cloud-only inference. Keep Node-only code out of the client bundle.
 - Import shared records, ports and runtime validators from `src/contracts/index.ts`. Update the matching examples and contract tests when persisted records or interfaces change. See `docs/architecture.md` for the runtime boundaries, privacy policy, and run lifecycle.
 - Give each attempt a fresh browser context. Keep models on visible game frames and ordinary input. Persist partial evidence after Stop and retry cloud reporting from saved checkpoints.

@@ -16,4 +16,4 @@ During an earlier live test of the external game *Excuse Me*, all 20 scored atte
 
 ## Try it
 
-Follow the [local setup and sample game instructions](../../README.md). The game and controller run locally. Live reports use Firebase AI Logic with App Check and available Gemini quota. The [third-party notices](third-party-notices.md) describe the SDKs and tooling.
+Follow the [local setup and sample game instructions](../setup.md). The game and controller run locally. Live reports use Firebase AI Logic with App Check and available Gemini quota. The [third-party notices](third-party-notices.md) describe the SDKs and tooling.
