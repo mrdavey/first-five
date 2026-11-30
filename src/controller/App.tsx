@@ -4,6 +4,7 @@ import {
   DEFAULT_MANUAL_CONCURRENCY,
   DEFAULT_RUN_LIMITS,
   MAX_RUN_LIMITS,
+  MAX_INSTRUCTION_LENGTH,
   normalizeRunInput,
 } from '../contracts/index.ts';
 import type {
@@ -478,7 +479,8 @@ export function ControllerApp({
             onClick={handleStop} data-testid="stop-button">{isStopping ? 'Stopping…' : 'Stop'}</button>}
         </div>}
         {teachingInput && service?.teaching && <DemonstrationPanel service={service.teaching} input={teachingInput}
-          onCancel={() => { setTeachingInput(null); requestAnimationFrame(() => urlRef.current?.focus()); }}
+          onEditInstructions={value => setTeachingInput({ ...teachingInput, instructions: value })}
+          onCancel={() => { setInstructions(teachingInput.instructions ?? ''); setTeachingInput(null); requestAnimationFrame(() => urlRef.current?.focus()); }}
           onStart={startAfterDemo} />}
 
         {screen === 'setup' && !teachingInput && (
@@ -514,7 +516,7 @@ export function ControllerApp({
                       onChange={e => setManualLimit(e.target.value)} />
                   </label>}
                   <label className="ff-field">Control hints (optional)
-                    <textarea name="instructions" rows={2} value={instructions} onChange={e => setInstructions(e.target.value)} />
+                    <textarea name="instructions" rows={2} maxLength={MAX_INSTRUCTION_LENGTH} value={instructions} onChange={e => setInstructions(e.target.value)} />
                   </label>
                   <label className="ff-checkbox"><input type="checkbox" checked={progression}
                     onChange={e => setProgression(e.target.checked)} />Play for progression across attempts</label>

@@ -130,6 +130,7 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
   if (request.purpose === 'demonstration') {
     const { action, frames } = request.input;
     parts.push({ text: `A player used ${compact(action)}. Describe the visible change in one short sentence. Compare the same objects before and after. Include the direction if something moved. Only describe what these pictures show. If there is no clear change, set observed to false. Reply as JSON ${SHAPES.demonstration}.` });
+    if (request.input.instructions) parts.push({ text: 'Player notes for context. Verify effects against the frames.\n' + request.input.instructions });
     if (request.input.measuredMotion) parts.push({ text: 'Measured between these frames: ' + request.input.measuredMotion });
     if (frames) parts.push({ text: 'Before input' }, imagePart(frames.before), { text: 'After input' }, imagePart(frames.after));
     else parts.push({ text: 'No screenshots were supplied. The effect is unverified.' });

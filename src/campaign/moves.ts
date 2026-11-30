@@ -49,6 +49,13 @@ export function moveCandidates(
   return [...candidates.values()];
 }
 
+/** Give the player access to bindings named by the user as well as those seen on screen. */
+export function includeInstructedKeys(knowledge: DiscoveryKnowledge | undefined, instructions?: string) {
+  if (!knowledge || !instructions) return knowledge;
+  const inputs = [...moveCandidates(knowledge, []), ...moveCandidates({ controls: [instructions] }, [])];
+  return { ...knowledge, keys: [...new Set(inputs.flatMap(({ action }) => action.type === 'key' ? [action.key] : []))] };
+}
+
 export function resolveMoveDefinitions(definitions: MoveDefinition[], candidates: MoveCandidate[]): LearnedMove[] {
   const moves: LearnedMove[] = [];
   const used = new Set<string>();

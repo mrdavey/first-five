@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
-import { gameActionSchema } from '../contracts/index.ts';
+import { gameActionSchema, MAX_INSTRUCTION_LENGTH } from '../contracts/index.ts';
 import type { DemoCapture, DemoInput, DeviceStatus, Demonstration, DemonstrationService, RunInput } from '../contracts/index.ts';
 
-type Props = { service: DemonstrationService; input: RunInput; onCancel(): void; onStart(lesson: Demonstration): void };
+type Props = { service: DemonstrationService; input: RunInput; onEditInstructions(value: string): void; onCancel(): void; onStart(lesson: Demonstration): void };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-export function DemonstrationPanel({ service, input, onCancel, onStart }: Props) {
+export function DemonstrationPanel({ service, input, onEditInstructions, onCancel, onStart }: Props) {
   const [round, setRound] = useState(1);
   const [phase, setPhase] = useState<'opening' | 'playing' | 'learning' | 'review' | 'error'>('opening');
   const [frame, setFrame] = useState('');
@@ -178,6 +178,11 @@ export function DemonstrationPanel({ service, input, onCancel, onStart }: Props)
       </div>)}
       {!lesson.knowledge.controls.length && <p>No control effects confirmed yet.</p>}
     </div>}
+    {phase === 'review' && <label className="ff-field">Control notes (optional)
+      <textarea rows={3} maxLength={MAX_INSTRUCTION_LENGTH} value={input.instructions ?? ''}
+        placeholder="Clarify a control or explain an uncertain result."
+        onChange={event => onEditInstructions(event.target.value)} />
+    </label>}
     <div className="ff-actions">
       {phase === 'playing' && <button className="ff-primary" type="button" onClick={() => void done()}>Done</button>}
       {reviewing && <>

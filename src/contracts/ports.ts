@@ -118,7 +118,7 @@ export interface MoveDefinition {
 /** Each call is single-turn. Images are inline and full recordings stay local. */
 export type InferenceRequest =
   | { purpose: 'demonstration'; route: 'device-preferred'; allowCloudFrames: boolean;
-      input: { action: GameAction; measuredMotion?: string; frames?: { before: ModelImage; after: ModelImage } } }
+      input: { action: GameAction; instructions?: string; measuredMotion?: string; frames?: { before: ModelImage; after: ModelImage } } }
   | { purpose: 'discovery'; route: 'device-preferred'; allowCloudFrames: boolean;
       input: { instructions?: string; attempts: AttemptSummary[] } }
   | { purpose: 'learn-moves'; route: 'device-preferred'; allowCloudFrames: boolean;

@@ -6,7 +6,7 @@ import type {
   AttemptId, AttemptRecord, AttemptSummary, BrowserRunner, DeviceStatus, DiscoveryKnowledge, InferenceAdapter,
   InferenceRequest, RunInput, RunLimits, RunOptions, RunRecord, RunStore, Scenario, ScenarioDraft,
 } from '../contracts/index.ts';
-import { moveCandidates, resolveMoveDefinitions } from './moves.ts';
+import { includeInstructedKeys, moveCandidates, resolveMoveDefinitions } from './moves.ts';
 import { actionLabel } from './progression.ts';
 import { playScoredQueue } from './queue.ts';
 import { playAttempt, summarizeAttempt } from './attempt.ts';
@@ -188,10 +188,11 @@ export function createCampaign({
     async start(input, options) {
       if (active) throw new Error('A campaign is already active.');
       const normalized = normalizeRunInput(input);
+      const taught = includeInstructedKeys(options.demonstration?.knowledge, normalized.input.instructions);
       const time = new Date().toISOString();
       const journal = createJournal({
         ...normalized,
-        ...(options.demonstration ? { demonstration: options.demonstration, knowledge: options.demonstration.knowledge } : {}),
+        ...(options.demonstration ? { demonstration: options.demonstration, knowledge: taught } : {}),
         schemaVersion: RUN_SCHEMA_VERSION,
         id: createId('run'),
         revision: 0,
@@ -233,7 +234,7 @@ export function createCampaign({
                 triedPaths: discoveryResults.flatMap(a => a.checkpoint ? [a.checkpoint.scene] : []),
                 limitations: discoveryResults.filter(a => a.outcome?.stopReason === 'model-error').map(a => a.outcome!.observedOutcome),
               };
-              await journal.save({ knowledge: ensureDiscoveryStartupLimitation(mergeKnowledge(journal.run.demonstration?.knowledge, knowledge), discoveryResults) });
+              await journal.save({ knowledge: ensureDiscoveryStartupLimitation(mergeKnowledge(taught, knowledge), discoveryResults) });
               continue;
             }
             let parsedKnowledge: DiscoveryKnowledge | undefined;
@@ -255,7 +256,7 @@ export function createCampaign({
               }
             }
             await journal.save({
-              knowledge: ensureDiscoveryStartupLimitation(mergeKnowledge(journal.run.demonstration?.knowledge, parsedKnowledge!), discoveryResults),
+              knowledge: ensureDiscoveryStartupLimitation(mergeKnowledge(taught, parsedKnowledge!), discoveryResults),
             });
           }
           const moves = journal.run.input.mode !== 'progression' && device.state === 'ready' ? await learnMoves(journal.run, discoveryResults, options) : [];

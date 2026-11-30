@@ -8,6 +8,7 @@ import type {
 
 export const INPUT_LIMITS = { holdMs: 750, waitMs: 2_000, scrollPx: 1_200 } as const;
 export const MAX_FINDINGS = 3;
+export const MAX_INSTRUCTION_LENGTH = 8_000;
 
 const text = z.string().trim().min(1).max(2_000);
 const unit = z.number().min(0).max(1);
@@ -39,7 +40,7 @@ export const gameUrlSchema = z.string().trim().max(4_096).transform((value, ctx)
 const runInputSchema: z.ZodType<RunInput> = z.strictObject({
   gameUrl: gameUrlSchema,
   mode: z.enum(['progression', 'scenarios']).optional(),
-  instructions: z.string().trim().max(8_000).optional(),
+  instructions: z.string().trim().max(MAX_INSTRUCTION_LENGTH).optional(),
   allowCloudFrames: z.boolean().optional(),
   limits: z.strictObject({
     concurrency: z.union([z.literal('auto'), z.number().int().positive()]).optional(),

@@ -509,18 +509,26 @@ test('teach in the controller, replay a fresh game and hand cumulative lessons t
     const { page } = session;
     try {
       await page.getByLabel('Game URL').fill(url + '/game');
+      const initial = 'Watch the square.';
+      await page.locator('summary').filter({ hasText: 'Test settings' }).click();
+      await page.getByLabel('Control hints (optional)').fill(initial);
+      const notes = page.getByRole('textbox', { name: 'Control notes (optional)' });
       await page.evaluate(() => {
         const inference = window.__firstFiveController!.inference!;
         const generate = inference.generate.bind(inference);
         let failOnce = true;
         inference.generate = (request, signal) => {
           if (request.purpose === 'demonstration') {
+            Reflect.set(window, '__reviewNotes', request.input.instructions);
             if (!request.input.frames) {
               throw new Error('Missing visible input effect.');
             }
             if (failOnce) { failOnce = false; throw new Error('Try analysis again.'); }
           }
-          if (request.purpose === 'play') Reflect.set(window, '__playerKnowledge', request.input.knowledge);
+          if (request.purpose === 'play') {
+            Reflect.set(window, '__playerKnowledge', request.input.knowledge);
+            Reflect.set(window, '__playerNotes', request.input.instructions);
+          }
           return generate(request, signal);
         };
       });
@@ -552,6 +560,11 @@ test('teach in the controller, replay a fresh game and hand cumulative lessons t
       await page.getByRole('alert').filter({ hasText: /Try analysis again/ }).waitFor();
       await page.getByRole('button', { name: 'Retry analysis' }).click();
       await page.getByText('Key k — The game changed color.', { exact: true }).waitFor();
+      assert.equal(await notes.inputValue(), initial);
+      const clarification = initial + ' Hold Shift to sprint.';
+      await notes.fill(clarification);
+      await notes.press('Tab');
+      assert.equal(await start.evaluate(el => el === document.activeElement), true);
       await page.setViewportSize({ width: 375, height: 812 });
       await more.click();
       await waitForColor([0, 0, 0]);
@@ -563,11 +576,19 @@ test('teach in the controller, replay a fresh game and hand cumulative lessons t
       await done.click();
       await page.getByText('Key j — The game changed color.', { exact: true }).waitFor();
       assert.equal(await page.getByText('Key k — The game changed color.', { exact: true }).count(), 1);
+      assert.equal(await notes.inputValue(), clarification);
+      assert.equal(await page.evaluate(() => Reflect.get(window, '__reviewNotes')), clarification);
+      const finalNotes = clarification + ' Release the key before turning.';
+      await notes.fill(finalNotes);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       assert.equal(loads, 3);
       assert.equal((await readRuns(page)).length, 0);
       await start.click();
       await page.waitForFunction(() => Boolean(Reflect.get(window, '__playerKnowledge')));
       const run = await latestRun(page);
+      assert.equal(run.input.instructions, finalNotes);
+      assert.equal(await page.evaluate(() => Reflect.get(window, '__playerNotes')), finalNotes);
+      assert.ok((await page.evaluate(() => Reflect.get(window, '__playerKnowledge').keys)).includes('Shift'));
       assert.equal(run.demonstration?.rounds, 2);
       assert.deepEqual(run.demonstration.knowledge.keys, ['k', 'j']);
       assert.ok(run.demonstration.actions.some(a => a.type === 'click'));

@@ -84,7 +84,7 @@ export function createPlaytestService(
         const measuredMotion = frames ? await measureDemoMotion(frames.before, frames.after) : undefined;
         const request: InferenceRequest = {
           purpose: 'demonstration', route: 'device-preferred', allowCloudFrames: Boolean(input.allowCloudFrames),
-          input: { action: example.action, frames, measuredMotion },
+          input: { action: example.action, instructions: input.instructions?.trim(), frames, measuredMotion },
         };
         const reply = await inference.generate(request, options?.signal);
         checkInferenceTrace(request, reply);
