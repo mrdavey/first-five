@@ -163,6 +163,7 @@ export const RUN_EXAMPLES: Record<RunPhase, RunRecord> = {
   },
   stopped: {
     ...discovered, revision: 5, phase: 'stopped', updatedAt: at(10),
+    metrics: { elapsedMs: 10_000, partial: false, requests: {}, computeSamples: 0, recentCompute: [] },
     scenarios: [...discovery, ...scored],
     attempts: [
       ...discoveryAttempts,

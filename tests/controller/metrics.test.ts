@@ -3,7 +3,7 @@ import test from 'node:test';
 import { RUN_EXAMPLES } from '../../src/contracts/examples.ts';
 import type { ControllerBridge, InferenceAdapter, InferenceRequest, RunMetrics } from '../../src/contracts/index.ts';
 import { createMemoryRunStore } from '../../src/controller/bridge.ts';
-import { emptyMetrics, sampleCompute, withRunMetrics } from '../../src/controller/metrics.ts';
+import { emptyMetrics, formatRunTime, sampleCompute, savedElapsedMs, withRunMetrics } from '../../src/controller/metrics.ts';
 
 const host = { total: 100, idle: 80, totalMemory: 2048, freeMemory: 1000, runnerRss: 120 };
 
@@ -43,7 +43,7 @@ test('run metrics count adapter requests once, use reported sources, isolate err
     await assert.rejects(inference.generate(request, AbortSignal.abort()));
     await ports.saveRun(run, null);
     return run;
-  }, false);
+  }, 'start');
   assert.deepEqual(saved.metrics?.requests.plan, { device: 2, cloud: 0, failed: 1, cancelled: 1, durationMs: 34 });
   assert.equal(live.at(-1)?.requests.plan?.cancelled, 1);
   assert.deepEqual(saved.metrics?.contextRecoveries, { visual: 0, text: 0 });
@@ -56,7 +56,7 @@ test('run metrics count adapter requests once, use reported sources, isolate err
     await inference.generate(request);
     await ports.saveRun(next, prior.revision);
     return next;
-  }, true);
+  }, 'retry');
   assert.equal(retried.metrics!.requests.plan?.device, 3);
   assert.deepEqual(retried.metrics?.contextRecoveries, { visual: 1, text: 0 });
   assert.equal(retried.metrics?.partial, false);
@@ -76,6 +76,70 @@ test('abandoned inference is counted immediately and a late reply cannot overwri
     await Promise.resolve();
     await ports.saveRun(RUN_EXAMPLES.setup, null);
     return RUN_EXAMPLES.setup;
-  }, false);
+  }, 'start');
   assert.deepEqual(result.metrics?.requests.plan, { device: 0, cloud: 0, failed: 0, cancelled: 1, durationMs: 0 });
+});
+
+test('elapsed time covers concurrent play and report synthesis, freezes on stop or failure and skips idle time on retries', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const bridge = { ...createMemoryRunStore(), readHostCounters: async () => host } as ControllerBridge;
+  const model: InferenceAdapter = { prepareDevice: async () => ({ state: 'ready' }), generate: async () => {
+    throw Error('Unexpected inference');
+  } };
+  const options = { signal: new AbortController().signal };
+  const failed = await withRunMetrics(bridge, model, options, async ports => {
+    const playing = { ...RUN_EXAMPLES.scored, revision: 0 };
+    now += 35_000;
+    await ports.saveRun(playing, null);
+    const failed = { ...playing, phase: 'failed' as const, revision: 1 };
+    now += 8000;
+    await ports.saveRun(failed, 0);
+    return failed;
+  }, 'start');
+  assert.equal(savedElapsedMs(failed), 43_000);
+  now += 8 * 86_400_000;
+  assert.equal(savedElapsedMs((await bridge.loadRun(failed.id))!), 43_000);
+  const retried = await withRunMetrics(bridge, model, options, async ports => {
+    const prior = (await ports.loadRun(failed.id))!;
+    now += 1300;
+    const finish = { ...prior, phase: 'stopped' as const, revision: 2 };
+    await ports.saveRun(finish, 1);
+    return finish;
+  }, 'retry');
+  assert.equal(savedElapsedMs(retried), 44_300);
+  const completed = await withRunMetrics(bridge, model, options, async ports => {
+    const prior = (await ports.loadRun(failed.id))!;
+    now += 700;
+    const finish = { ...RUN_EXAMPLES.completed, id: prior.id, revision: 3 };
+    await ports.saveRun(finish, 2);
+    return finish;
+  }, 'retry');
+  assert.equal(savedElapsedMs(completed), 45_000);
+  now += 2 * 86_400_000;
+  const edited = await withRunMetrics(bridge, model, options, async ports => {
+    const prior = (await ports.loadRun(failed.id))!;
+    now += 6000;
+    const edit = { ...prior, updatedAt: new Date().toISOString(), revision: 4 };
+    await ports.saveRun(edit, 3);
+    return edit;
+  }, 'brief');
+  assert.equal(savedElapsedMs(edited), 45_000);
+});
+
+test('historical duration requires corroborated timestamps and survives a later report edit', () => {
+  const start = '2026-11-30T17:24:47.688Z', end = '2026-11-30T18:08:01.318Z';
+  const run = { ...RUN_EXAMPLES.completed, createdAt: start, updatedAt: '2026-12-05T10:00:00.000Z',
+    report: { ...RUN_EXAMPLES.completed.report!, completedAt: end }, metrics: emptyMetrics() };
+  run.metrics.computeSamples = 1297;
+  run.metrics.recentCompute.push({ at: end, totalMemory: 2000, usedMemory: 1000, runnerRss: 150 });
+  assert.equal(savedElapsedMs(run), 2_593_630);
+  assert.equal(formatRunTime(savedElapsedMs(run)), '43m 13s');
+  assert.equal(formatRunTime(3_661_512), '1h 1m 1s');
+  assert.equal(savedElapsedMs({ ...run, report: { ...run.report, completedAt: run.updatedAt } }), null);
+  assert.equal(savedElapsedMs({ ...run, metrics: undefined }), null);
+  assert.equal(savedElapsedMs({ ...run, createdAt: 'invalid' }), null);
+  assert.equal(savedElapsedMs({ ...run, metrics: { ...run.metrics, partial: true } }), null);
+  assert.equal(savedElapsedMs({ ...run, metrics: { ...run.metrics, elapsedMs: null } }), null);
+  assert.equal(formatRunTime(null), 'Unavailable');
 });

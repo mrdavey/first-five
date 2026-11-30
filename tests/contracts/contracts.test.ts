@@ -60,6 +60,7 @@ test('IDs carry their record kind and do not change across serialization', () =>
   };
   assert.deepEqual(JSON.parse(JSON.stringify(request)), request);
   assert.deepEqual(JSON.parse(JSON.stringify(RUN_EXAMPLES.completed)), RUN_EXAMPLES.completed);
+  assert.equal(JSON.parse(JSON.stringify(RUN_EXAMPLES.stopped)).metrics.elapsedMs, 10_000);
 });
 
 test('accepts bounded input and rejects browser commands or over-budget actions', () => {

@@ -48,19 +48,19 @@ export function createPlaytestService(
 ): ControllerPlaytestService {
   const teaching = composePlaytestService(bridge, inference).teaching;
   let active = false;
-  async function measured(options: RunOptions, retry: boolean, operation: (service: ControllerPlaytestService, runOptions: RunOptions) => Promise<RunRecord>) {
+  async function measured(options: RunOptions, mode: 'start' | 'retry' | 'brief', operation: (service: ControllerPlaytestService, runOptions: RunOptions) => Promise<RunRecord>) {
     if (active) throw new Error('A playtest is already active.');
     active = true;
     try {
       return await withRunMetrics(bridge, inference, options,
-        (ports, model, runOptions) => operation(composePlaytestService(ports, model), runOptions), retry);
+        (ports, model, runOptions) => operation(composePlaytestService(ports, model), runOptions), mode);
     } finally { active = false; }
   }
   return {
     teaching,
-    regenerateBrief: (id, options) => measured(options, true, (service, activeOptions) => service.regenerateBrief!(id, activeOptions)),
-    start: (input, options) => measured(options, false, (service, activeOptions) => service.start(input, activeOptions)),
-    retryReport: (id, options, checkpoint) => measured(options, true,
+    regenerateBrief: (id, options) => measured(options, 'brief', (service, activeOptions) => service.regenerateBrief!(id, activeOptions)),
+    start: (input, options) => measured(options, 'start', (service, activeOptions) => service.start(input, activeOptions)),
+    retryReport: (id, options, checkpoint) => measured(options, 'retry',
       (service, activeOptions) => service.retryReport(id, activeOptions, checkpoint)),
   };
 }

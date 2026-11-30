@@ -10,7 +10,7 @@ During progression the player tries advertised controls in active gameplay. Open
 
 The saved report opens with a **TL;DR** covering what was tested, bugs or unusual results, and a next action. The device model selects from statements supported by the run. If the model is unavailable, the report shows a recorded-evidence summary. Choose **Summarize on device** to generate the brief later.
 
-Open **Metrics** while playing or from the saved report to see host CPU and memory, local and cloud replies by purpose, failed requests, context recoveries and frame-to-input delay.
+Open **Metrics** while playing or from the saved report to see total run time including reporting, host CPU and memory, local and cloud replies by purpose, failed requests, context recoveries and frame-to-input delay.
 
 Built for the **Firebase Hybrid AI Hackathon (#BuildHybridAI 2026)** ([official competition rules](https://firebasehybridaihackathon.devpost.com/rules)). Licensed under the [Apache License 2.0](LICENSE).
 

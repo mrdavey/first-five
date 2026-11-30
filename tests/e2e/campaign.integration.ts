@@ -648,6 +648,42 @@ test('teach in the controller, replay a fresh game and hand cumulative lessons t
   });
 });
 
+test('total run time ticks through cloud reporting and freezes in the reopened metrics screen', { timeout: 90_000 }, async () => {
+  const session = await openSession('');
+  const { page } = session;
+  try {
+    await page.evaluate(() => {
+      const model = window.__firstFiveController!.inference!;
+      const generate = model.generate.bind(model);
+      model.generate = async (request, signal) => {
+        if (request.purpose === 'report') {
+          await new Promise<void>(resolve => Reflect.set(window, '__releaseTimedReport', resolve));
+        }
+        return generate(request, signal);
+      };
+    });
+    await runPlaytest(page, { gameUrl: fixtureUrl + '/tap-a?seed=1', scored: 1, direct: true });
+    await page.waitForFunction(() => typeof Reflect.get(window, '__releaseTimedReport') === 'function');
+    await page.getByRole('button', { name: 'Metrics', exact: true }).click();
+    const time = page.locator('dt', { hasText: 'Total run time' }).locator('+ dd');
+    const initial = await time.innerText();
+    assert.match(initial, /\d+s$/);
+    await page.waitForFunction(value => Array.from(document.querySelectorAll('dt')).some(dt =>
+      dt.textContent === 'Total run time' && dt.nextElementSibling?.textContent !== value), initial);
+    await page.evaluate(() => Reflect.get(window, '__releaseTimedReport')());
+    await waitForPhase(page, 'Completed');
+    const saved = await latestRun(page);
+    const { formatRunTime } = await import('../../src/controller/metrics.ts');
+    assert.ok(saved.metrics?.elapsedMs && saved.metrics.elapsedMs > 2000);
+    const expected = formatRunTime(saved.metrics.elapsedMs);
+    assert.equal(await time.innerText(), expected);
+    await page.reload();
+    await page.getByLabel('Recent runs').selectOption(saved.id);
+    await page.getByRole('button', { name: 'Metrics', exact: true }).click();
+    assert.equal(await time.innerText(), expected);
+  } finally { await session.close(); }
+});
+
 test('an early report drains parallel play, retries from saved evidence and reopens in Recent runs', { timeout: 90_000 }, async () => {
   const session = await openSession('actionDelayMs=600&failReportOnce=1');
   const { page } = session;

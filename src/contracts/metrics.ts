@@ -18,6 +18,8 @@ export interface ComputeSample {
 }
 
 export interface RunMetrics {
+  /** Active wall time across play and report invocations. Null marks an unknown historical portion. */
+  elapsedMs?: number | null;
   /** Successful decisions after shortening a prompt that exceeded the model's context. */
   contextRecoveries?: { visual: number; text: number };
   /** A legacy run can start collecting telemetry when its report is retried. */

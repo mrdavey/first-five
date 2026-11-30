@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from 'react';
 import type { RunMetrics, RunRecord } from '../contracts/index.ts';
+import { formatRunTime, savedElapsedMs } from './metrics.ts';
 import { formatDurationMs } from './view-model.ts';
 
 const percent = (value?: number) => value === undefined ? '—' : Math.round(value) + '%';
@@ -39,6 +40,8 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
     return { actions, ended, median, recorded, stale };
   }, [run.attempts]);
   return <div className="ff-metrics">
+    <dl className="ff-stats"><Stat label="Total run time">{formatRunTime(metrics?.elapsedMs === undefined
+      ? savedElapsedMs(run) : metrics.elapsedMs)}</Stat></dl>
     <section aria-labelledby="ff-inference-heading">
       <h2 id="ff-inference-heading">Inference</h2>
       {!metrics ? <p className="ff-muted">Request counts were unavailable for this run.</p> : <>
