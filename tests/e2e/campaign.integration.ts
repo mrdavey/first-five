@@ -99,9 +99,9 @@ async function runPlaytest(page: Page, options: {
     await page.locator('textarea[name="instructions"]').fill(options.instructions);
   }
   await page.getByLabel('Scenarios', { exact: true }).fill(String(options.scored));
-  if (options.allowCloudFrames) {
+  if (options.allowCloudFrames !== undefined) {
     await page.locator('summary').filter({ hasText: 'Frame sharing' }).click();
-    await page.getByLabel('Share selected game frames with Cloud Gemini').check();
+    await page.getByLabel('Share selected game frames with Cloud Gemini').setChecked(options.allowCloudFrames);
   }
   if (options.direct) {
     await page.getByRole('button', { name: 'Start playtest' }).press('Enter');
@@ -220,7 +220,7 @@ test('broken fixture: one autonomous discovery attempt, 20 scored attempts, one 
   try {
     await runPlaytest(session.page, {
       gameUrl: `${fixtureUrl}/tap-b?seed=1`,
-      scored: 20, concurrency: 5,
+      scored: 20, concurrency: 5, allowCloudFrames: false,
       instructions: 'Close the Help dialog with the visible x button, then click a tile.',
     });
     await waitForPhase(session.page, 'Completed');
@@ -284,7 +284,8 @@ test('direct start learns the clean twin without a demonstration or control hint
     assert.ok(!/stays open|stuck|defect/i.test(run.report!.summary));
     assert.equal(contextOpenings(session.root, run.id), 5);
     const state = await readFakeState(session.page);
-    assert.equal(state.cloudFrameRequests, 0);
+    assert.equal(run.input.allowCloudFrames, true);
+    assert.ok(run.attempts.every(a => a.events.every(e => e.inference.source === 'device')));
     assert.deepEqual(state.leaks, []);
   } finally {
     await session.close();
@@ -360,19 +361,20 @@ test('Stop cancels concurrent attempts and saves their partial recordings', {
   }
 });
 
-test('declined frame sharing stays local; consented cloud fallback reports its source', {
+test('opted-out frame sharing stays local and the new-run default permits cloud fallback', {
   timeout: 300_000,
 }, async () => {
   const session = await openSession('deviceUnavailable=1&actionDelayMs=100');
   try {
     await runPlaytest(session.page, {
       gameUrl: `${fixtureUrl}/tap-b?seed=1`,
-      scored: 1,
+      scored: 1, allowCloudFrames: false,
       instructions: 'Close the Help dialog with the visible x button.',
     });
     await waitForPhase(session.page, 'Completed');
     const local = await latestRun(session.page);
     assert.equal(local.phase, 'completed');
+    assert.equal(local.input.allowCloudFrames, false);
     await session.page.getByTestId('fallback-notice').waitFor({ state: 'visible' });
     assert.match(await session.page.getByTestId('fallback-notice').innerText(), /never sent to Cloud Gemini/);
     let state = await readFakeState(session.page);
@@ -382,7 +384,7 @@ test('declined frame sharing stays local; consented cloud fallback reports its s
       gameUrl: `${fixtureUrl}/tap-b?seed=1`,
       scored: 1,
       instructions: 'Close the Help dialog with the visible x button.',
-      allowCloudFrames: true,
+      // Leave the new-run default unchanged.
     });
     await session.page.waitForFunction(() =>
       document.querySelector('[data-testid="actual-inference-source"]')?.textContent?.includes('Cloud'),
@@ -392,6 +394,7 @@ test('declined frame sharing stays local; consented cloud fallback reports its s
     assert.ok(state.cloudFrameRequests > 0, 'consented investigation attached selected frames');
     const cloud = await latestRun(session.page);
     assert.equal(cloud.phase, 'completed');
+    assert.equal(cloud.input.allowCloudFrames, true);
   } finally {
     await session.close();
   }
@@ -453,7 +456,7 @@ test('delayed startup, failed startup and ordinary loss through the controller p
     const session = await openSession('startupMode=1&actionDelayMs=40');
     try {
       await runPlaytest(session.page, {
-        gameUrl: `${startupBase}/delayed`,
+        gameUrl: `${startupBase}/delayed`, allowCloudFrames: false,
         scored: 1,
         instructions: 'Wait for loading, click Start, then press ArrowRight.',
       });
@@ -471,7 +474,7 @@ test('delayed startup, failed startup and ordinary loss through the controller p
       }
 
       await runPlaytest(session.page, {
-        gameUrl: `${startupBase}/broken`,
+        gameUrl: `${startupBase}/broken`, allowCloudFrames: false,
         scored: 1,
         instructions: 'Start the game and move right.',
       });
@@ -649,7 +652,7 @@ test('an early report drains parallel play, retries from saved evidence and reop
   const session = await openSession('actionDelayMs=600&failReportOnce=1');
   const { page } = session;
   try {
-    await runPlaytest(page, { gameUrl: fixtureUrl + '/tap-b?seed=2', scored: 12, concurrency: 2 });
+    await runPlaytest(page, { gameUrl: fixtureUrl + '/tap-b?seed=2', scored: 12, concurrency: 2, allowCloudFrames: false });
     await page.waitForFunction(() => document.querySelectorAll('.ff-session img').length === 2);
     await page.getByRole('button', { name: 'Metrics', exact: true }).click();
     await page.getByRole('table', { name: 'Model requests by purpose' }).getByRole('rowheader', { name: 'play', exact: true }).waitFor();

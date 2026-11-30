@@ -64,7 +64,7 @@ async function loadControllerBarrel(): Promise<{
   }
 }
 
-test('defaults cloud frame sharing to off and explains exact frame privacy rules', () => {
+test('explains both settings for cloud gameplay and selected investigation frames', () => {
   const offPolicy = describeCloudFramePolicy(false);
   assert.equal(offPolicy.allowCloudFrames, false);
   assert.match(offPolicy.headline, /Game frames and videos stay on this device/i);
@@ -182,8 +182,8 @@ test('resolves citations, attempt rows, retry steps, and renders ControllerApp m
   assert.ok(bootstrap.store);
 
   const defaultHtml = renderToStaticMarkup(createElement(ControllerApp));
-  assert.match(defaultHtml, /Game frames and videos stay on this device/);
-  assert.match(defaultHtml, /type="checkbox"\/>Share selected game frames/);
+  assert.match(defaultHtml, /live screenshots for fallback play and selected frames for analysis/);
+  assert.match(defaultHtml, /type="checkbox" checked=""\/>Share selected game frames/);
   assert.match(defaultHtml, /checked=""\/>Play game sound/);
 
   // Reopened reports lead with findings and defer attempts and media until requested.

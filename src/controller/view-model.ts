@@ -1,4 +1,5 @@
 import {
+  DEFAULT_ALLOW_CLOUD_FRAMES,
   DISCOVERY_ATTEMPT_COUNT,
   getReportCoverage,
   getReportNextStep,
@@ -330,7 +331,7 @@ export function describeCloudFramePolicy(allowCloudFrames: boolean): CloudFrameP
   return {
     allowCloudFrames: true,
     badge: 'Cloud frames ON (selected frames authorized)',
-    headline: 'Cloud Gemini may receive text and game frames. Videos stay on this device.',
+    headline: 'Cloud Gemini can use live screenshots for fallback play and selected frames for analysis. Videos stay on this device.',
     playFramesRule:
       'If the on-device model is unavailable, cloud play may use live screenshots.',
     cloudInvestigationRule:
@@ -489,7 +490,7 @@ export function deriveInferenceSummary(
   run: RunRecord | null,
   liveTrace: InferenceTrace | null,
   deviceStatus: DeviceStatus | null,
-  allowCloudFramesDraft = false,
+  allowCloudFramesDraft = DEFAULT_ALLOW_CLOUD_FRAMES,
 ): InferenceSummaryView {
   const counts = { device: 0, cloud: 0 };
   let usedCloudFallback = false;

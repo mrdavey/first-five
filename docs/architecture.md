@@ -11,7 +11,7 @@ First Five runs a React controller in a dedicated desktop Chrome profile. The No
 | `src/runner` | Isolate game contexts, apply input, record WebM and PNG evidence, and store SQLite checkpoints |
 | `src/controller` | Run setup, progress, saved attempts, report and replay |
 
-With frame sharing off, screenshot decisions require on-device inference. Discovery and planning text prefer the local model. Cloud Gemini receives structured summaries for investigation and reporting. Opting into frame sharing permits cloud fallback for gameplay and selected images for investigation. Recordings stay local.
+New runs have frame sharing on. Setup states that Cloud Gemini can use live screenshots for fallback play and selected frames for analysis. Turning sharing off requires on-device inference for screenshot decisions and limits cloud investigation to text. Discovery and planning prefer the local model. Recordings stay local. Report retries use the saved setting. Older checkpoints without a sharing setting keep frames local.
 
 Start playtest prepares the on-device model from the initiating click. When started directly from setup, the campaign runs two sequential discovery plays in fresh contexts. The first explores the opening. Without player notes, the second opens a visible guide when the title offers one, practices its current keyboard directions or turns guide pages, then returns to play. It resolves each target from the fresh screen. Discovery reads each current screenshot and visible control text, applies an input and captures the result.
 

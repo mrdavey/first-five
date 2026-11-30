@@ -12,7 +12,7 @@ import {
 import { measureDemoMotion } from '../inference/frame-change.ts';
 import { formatGameAction } from '../game-controls.ts';
 import { checkInferenceTrace } from '../campaign/model.ts';
-import { getReportNextStep, gameUrlSchema, parseModelOutput } from '../contracts/index.ts';
+import { getReportNextStep, gameUrlSchema, normalizeRunInput, parseModelOutput } from '../contracts/index.ts';
 import type {
   ControllerBridge, DemonstrationService, InferenceRequest, DeviceStatus, InferenceAdapter, PlaytestService, RunId, RunOptions, RunRecord,
 } from '../contracts/index.ts';
@@ -92,8 +92,9 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
   const teaching: DemonstrationService = {
     openDemo: bridge.openDemo, demoFrame: bridge.demoFrame, demoInput: bridge.demoInput,
     closeDemo: bridge.closeDemo, finishDemo: bridge.finishDemo,
-    async learn(capturing, input, previous, options) {
-      const gameUrl = gameUrlSchema.parse(input.gameUrl);
+    async learn(capturing, draft, previous, options) {
+      const { input } = normalizeRunInput(draft);
+      const { gameUrl } = input;
       if (previous && previous.gameUrl !== gameUrl) throw new Error('The previous demonstration belongs to another game.');
       const preparation = inference.prepareDevice(device => options?.onProgress?.({ device }), options?.signal);
       const [capture, device, prior] = await Promise.all([capturing, preparation, previous?.knowledge ?? bridge.loadGameLessons(gameUrl)]);
@@ -109,7 +110,7 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
         const frames = 'before' in example ? { before: example.before, after: example.after } : undefined;
         const measuredMotion = frames ? await measureDemoMotion(frames.before, frames.after) : undefined;
         const request: InferenceRequest = {
-          purpose: 'demonstration', route: 'device-preferred', allowCloudFrames: Boolean(input.allowCloudFrames),
+          purpose: 'demonstration', route: 'device-preferred', allowCloudFrames: input.allowCloudFrames,
           input: { action: example.action, instructions: input.instructions?.trim(), frames, measuredMotion },
         };
         const reply = await inference.generate(request, options?.signal);

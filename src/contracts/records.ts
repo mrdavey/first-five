@@ -35,6 +35,7 @@ export function isRecordId<Kind extends IdKind>(kind: Kind, value: unknown): val
     /^[A-Za-z0-9_-]{1,96}$/.test(value.slice(prefix.length));
 }
 
+export const DEFAULT_ALLOW_CLOUD_FRAMES = true;
 export const DEFAULT_MANUAL_CONCURRENCY = 5;
 export type PlayConcurrency = 'auto' | number;
 
@@ -51,7 +52,7 @@ export interface RunInput {
   sound?: boolean;
   mode?: 'progression' | 'scenarios';
   instructions?: string;
-  /** The user authorized cloud fallback and sharing selected frames for analysis. */
+  /** New runs allow cloud fallback and sharing selected frames for analysis unless set to false. */
   allowCloudFrames?: boolean;
   limits?: Partial<RunLimits>;
 }

@@ -12,7 +12,7 @@ import { z } from 'zod';
 
 test('accepts URL-only localhost and public games, with configurable attempt budgets', () => {
   assert.deepEqual(normalizeRunInput({ gameUrl: ' http://localhost:4173 ' }), {
-    input: { gameUrl: 'http://localhost:4173/', mode: 'progression', allowCloudFrames: false },
+    input: { gameUrl: 'http://localhost:4173/', mode: 'progression', allowCloudFrames: true },
     limits: { ...DEFAULT_RUN_LIMITS, maxDecisionsPerAttempt: 100, maxAttemptMs: 300_000 },
   });
   assert.deepEqual(normalizeRunInput({
@@ -28,6 +28,7 @@ test('accepts URL-only localhost and public games, with configurable attempt bud
     },
     limits: { ...DEFAULT_RUN_LIMITS, scoredAttempts: 400 },
   });
+  assert.equal(normalizeRunInput({ gameUrl: 'https://game.test', allowCloudFrames: false }).input.allowCloudFrames, false);
   for (const gameUrl of ['/game', 'http:game', 'file:///tmp/game.html', 'https://me:secret@example.com']) {
     assert.throws(() => normalizeRunInput({ gameUrl }));
   }

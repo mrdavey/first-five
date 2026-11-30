@@ -40,7 +40,7 @@ If your team already registered a reCAPTCHA Enterprise key, use its public site 
 
 1. Start your game with its usual development command. Open its URL in a fresh Chrome window and check that you can play without signing in. A local URL such as `http://localhost:5173/` works, as does a public HTTPS URL. Keep the game running and reserve port `4173` for First Five.
 2. In the First Five repository, run `npm start`. The launcher opens the controller in its own Chrome window at `http://127.0.0.1:4173/`. Use that window to start the test.
-3. Paste your **Game URL**, open **Test settings**, optionally add **Control hints**, and set **Scenarios** to **1** for a short first run (the default is 20). For parallel scenarios, leave **Concurrent plays** on **Auto** or choose **Manual limit** and enter a positive whole number (initially 5). Leave **Frame sharing** off to keep screenshots local. Cloud Gemini still receives text summaries.
+3. Paste your **Game URL**, open **Test settings**, optionally add **Control hints**, and set **Scenarios** to **1** for a short first run (the default is 20). For parallel scenarios, leave **Concurrent plays** on **Auto** or choose **Manual limit** and enter a positive whole number (initially 5). New runs start with **Frame sharing** on. Turn it off before starting to keep screenshots local. Cloud Gemini still receives text summaries.
 4. Choose **Start playtest**. First Five reads the game screen and tries its controls in two discovery plays before scoring. On first use, [check the Gemini Nano download](#download-and-check-gemini-nano).
 5. Watch the latest game frame during play. Open **Metrics** to view compute and model measurements, then **Live play** to return. Metrics is also available in the saved report. When the **Playtest report** appears, choose **View evidence** beneath a finding to see its recording and paired screenshots. Expand **Recorded attempts** for individual outcomes or **Run details** for model information and the JSON download.
 
@@ -50,7 +50,7 @@ For the next game, choose **New playtest** and paste its URL. If you closed Firs
 
 ### Download and check Gemini Nano
 
-With frame sharing off (the default), First Five needs a local Gemini Nano model to read game screenshots. Chrome downloads the model separately on first use. Use a compatible computer with at least 22 GB free on the drive containing the Chrome profile and an unmetered internet connection for the download. [Chrome hardware and network requirements](https://developer.chrome.com/docs/ai/prompt-api#hardware-requirements)
+With frame sharing off, First Five needs a local Gemini Nano model to read game screenshots. Chrome downloads the model separately on first use. Use a compatible computer with at least 22 GB free on the drive containing the Chrome profile and an unmetered internet connection for the download. [Chrome hardware and network requirements](https://developer.chrome.com/docs/ai/prompt-api#hardware-requirements)
 
 Choose **Start playtest** in the Chrome window opened by `npm start` and keep the controller open. If you chose to demonstrate, **Finished demonstrating** also prepares the model. During download the controller shows the model status. In **Run details**, **On-device model ready** means this profile can use the model. If the model is already installed, the controller can go straight to ready.
 

@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
+  DEFAULT_ALLOW_CLOUD_FRAMES,
   DEFAULT_MANUAL_CONCURRENCY,
   DEFAULT_RUN_LIMITS,
   MAX_RUN_LIMITS,
@@ -66,7 +67,7 @@ export function ControllerApp({
   const [gameUrl, setGameUrl] = useState<string>(() => initialRun?.input.gameUrl ?? '');
   const [instructions, setInstructions] = useState<string>(() => initialRun?.input.instructions ?? '');
   const [allowCloudFrames, setAllowCloudFrames] = useState<boolean>(
-    () => initialRun?.input.allowCloudFrames ?? false,
+    () => initialRun ? initialRun.input.allowCloudFrames === true : DEFAULT_ALLOW_CLOUD_FRAMES,
   );
   const [sound, setSound] = useState(initialRun?.input.sound ?? true);
   const [confirmFinish, setConfirmFinish] = useState(false);
@@ -156,7 +157,7 @@ export function ControllerApp({
     setSound(loaded.input.sound ?? true);
     setProgression(loaded.input.mode === 'progression');
     setInstructions(loaded.input.instructions ?? '');
-    setAllowCloudFrames(loaded.input.allowCloudFrames);
+    setAllowCloudFrames(loaded.input.allowCloudFrames === true);
     setScoredAttemptsInput(String(loaded.limits.scoredAttempts));
     setAutoConcurrency(typeof loaded.limits.concurrency !== 'number');
     setManualLimit(String(typeof loaded.limits.concurrency === 'number'
@@ -407,7 +408,7 @@ export function ControllerApp({
       setActionError(null);
       setFormError(null);
       setAttemptsOpen(false);
-      setAllowCloudFrames(false);
+      setAllowCloudFrames(DEFAULT_ALLOW_CLOUD_FRAMES);
       return;
     }
     const targetId = runIdValue as RunId;
@@ -535,8 +536,8 @@ export function ControllerApp({
               <input ref={urlRef} id={`${formIdPrefix}-url`} name="gameUrl" type="url" placeholder="https://your-game.example"
                 required value={gameUrl} onChange={e => setGameUrl(e.target.value)} />
               <div className="ff-entry-actions">
-                <button type="submit" className="ff-primary" data-testid="playtest-button">Start playtest</button>
-                <button type="submit" value="demonstrate">Demonstrate play</button>
+                <button type="submit" className="ff-primary" aria-describedby={formIdPrefix + '-privacy'} data-testid="playtest-button">Start playtest</button>
+                <button type="submit" value="demonstrate" aria-describedby={formIdPrefix + '-privacy'}>Demonstrate play</button>
               </div>
             </div>
             {formError && <p role="alert" className="ff-error" data-testid="form-error">{formError}</p>}
@@ -581,7 +582,7 @@ export function ControllerApp({
                 </div>
               </details>
             </div>
-            <p className="ff-muted" aria-live="polite" data-testid="cloud-frame-disclosure">{cloudPolicy.headline}</p>
+            <p id={formIdPrefix + '-privacy'} className="ff-muted" aria-live="polite" data-testid="cloud-frame-disclosure">{cloudPolicy.headline}</p>
           </form>
         )}
 

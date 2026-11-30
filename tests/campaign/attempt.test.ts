@@ -257,7 +257,7 @@ test('never applies a cloud decision based on a restricted frame', async () => {
     permissions.push(request.allowCloudFrames);
     return reply({ type: 'act', action: { type: 'click', x: 0.9, y: 0.1 }, expectedChange: 'Help opens.' }, 'cloud');
   });
-  const run = await campaign.start(game, {
+  const run = await campaign.start({ ...game, allowCloudFrames: false }, {
     signal: new AbortController().signal,
     onProgress: ({ inference }) => { if (inference) sources.push(inference.source); },
   });

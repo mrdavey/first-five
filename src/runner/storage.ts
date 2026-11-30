@@ -33,6 +33,13 @@ export async function findSavedMedia(root: string, runId: string, evidenceId: st
   return null;
 }
 
+function readCheckpoint(snapshot: unknown): RunRecord {
+  const run = JSON.parse(String(snapshot)) as RunRecord;
+  // Old checkpoints without a saved permission keep their screenshots local on read and retry.
+  run.input.allowCloudFrames = run.input.allowCloudFrames === true;
+  return run;
+}
+
 export class LocalRunStore implements RunStore, EvidenceReader {
   readonly root: string;
   private readonly database: DatabaseSync;
@@ -123,12 +130,12 @@ export class LocalRunStore implements RunStore, EvidenceReader {
   async loadRun(runId: RunId): Promise<RunRecord | null> {
     if (!isRecordId('run', runId)) throw new Error('Invalid run ID.');
     const row = this.database.prepare('SELECT snapshot FROM runs WHERE id=?').get(runId);
-    return row ? JSON.parse(String(row.snapshot)) as RunRecord : null;
+    return row ? readCheckpoint(row.snapshot) : null;
   }
 
   async listRuns(): Promise<RunRecord[]> {
     return this.database.prepare('SELECT snapshot FROM runs ORDER BY updated_at DESC, id').all()
-      .map(row => JSON.parse(String(row.snapshot)) as RunRecord);
+      .map(row => readCheckpoint(row.snapshot));
   }
 
   async evidenceUrl(runId: RunId, evidenceId: EvidenceId): Promise<string> {

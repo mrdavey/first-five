@@ -39,6 +39,8 @@ In preplanned scenario mode, Nano builds a move set for the game. During play it
 
 Run `npm start` and paste a playable URL into the Chrome window it opens. Open **Test settings** and set **Scenarios** to **1** for a short first run. Choose **Start playtest** to begin.
 
+**Frame sharing** starts on for new runs. Cloud Gemini can use live screenshots for fallback play and selected frames for analysis. Turn it off before starting to keep screenshots local. Videos always stay on your device.
+
 **Play game sound** in Test settings controls local playback during the demonstration and automated play. To show a move yourself, choose **Demonstrate play**, then **Finished demonstrating**. Review the learned controls or edit your notes before starting. Demonstration review can reuse lessons saved for the same game URL. **Finish and report** ends active play and asks Cloud Gemini to review the evidence collected so far. Open **Recent runs** to revisit a saved report.
 
 For a read-only review of a saved run, use `node bin/audit-run.ts <run-id>`. It checks local media and prints coverage, visible failures and cited event IDs. Older runs may need several minutes of local text recognition. Supply the runs directory as a second argument if it differs from `.first-five/runs`.

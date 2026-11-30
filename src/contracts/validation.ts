@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { DEFAULT_RUN_LIMITS, DISCOVERY_ATTEMPT_COUNT, MAX_RUN_LIMITS, isRecordId } from './records.ts';
+import { DEFAULT_ALLOW_CLOUD_FRAMES, DEFAULT_RUN_LIMITS, DISCOVERY_ATTEMPT_COUNT, MAX_RUN_LIMITS, isRecordId } from './records.ts';
 import type { InferenceOutputs, InferenceRequest, ReportCorrectionFeedback } from './ports.ts';
 import type {
   ActionEvent, AttemptRecord, EventId, EvidenceFile, GameAction, ReportCoverage,
@@ -61,7 +61,7 @@ export function normalizeRunInput(value: unknown): Pick<RunRecord, 'input' | 'li
     maxAttemptMs: limits?.maxAttemptMs ?? (mode === 'progression' ? 300_000 : DEFAULT_RUN_LIMITS.maxAttemptMs),
   };
   return {
-    input: { gameUrl, ...(sound !== undefined ? { sound } : {}), mode, allowCloudFrames: allowCloudFrames ?? false, ...(instructions ? { instructions } : {}) },
+    input: { gameUrl, ...(sound !== undefined ? { sound } : {}), mode, allowCloudFrames: allowCloudFrames ?? DEFAULT_ALLOW_CLOUD_FRAMES, ...(instructions ? { instructions } : {}) },
     limits: resolved,
   };
 }

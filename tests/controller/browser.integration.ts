@@ -455,7 +455,8 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
 
       // Verify default cloud frame privacy disclosure BEFORE Playtest.
       const disclosureText = await page.getByTestId('cloud-frame-disclosure').innerText();
-      assert.match(disclosureText, /Game frames and videos stay on this device/);
+      assert.match(disclosureText, /live screenshots for fallback play and selected frames for analysis/);
+      assert.match(await page.getByTestId('playtest-button').getAttribute('aria-describedby') ?? '', /privacy/);
       await urlInput.fill('http://localhost:4173/tap-b');
       await urlInput.press('Tab');
       assert.equal(await page.getByTestId('playtest-button').evaluate(el => el === document.activeElement), true);
@@ -492,9 +493,9 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       await progression.press('Space');
       await page.locator('summary').filter({ hasText: 'Frame sharing' }).press('Enter');
       const share = page.getByLabel('Share selected game frames with Cloud Gemini');
+      assert.equal(await share.isChecked(), true);
       await share.press('Space');
-      assert.match(await page.getByTestId('cloud-frame-disclosure').innerText(), /may receive text and game frames/);
-      await share.press('Space');
+      assert.match(await page.getByTestId('cloud-frame-disclosure').innerText(), /Game frames and videos stay on this device/);
       await page.getByTestId('playtest-button').press('Enter');
       await page.getByRole('button', { name: 'Metrics', exact: true }).press('Enter');
       await page.getByRole('heading', { name: 'Run metrics' }).waitFor();
@@ -822,13 +823,15 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
     await assertNoPageErrors(page, async () => {
       await page.goto(controllerBaseUrl, { waitUntil: 'networkidle' });
 
-      // 1. Run #1: Cloud Frames OFF (default) -> verify strict privacy unavailability notice & no retry on setup failure.
+      // 1. Run #1: Cloud Frames OFF by explicit choice -> verify strict privacy unavailability notice & no retry on setup failure.
       await page.setViewportSize({ width: 375, height: 812 });
       await page.getByLabel('Game URL').fill('http://localhost:4173/tap-a');
       for (const name of ['Start playtest', 'Demonstrate play']) {
         const box = await page.getByRole('button', { name, exact: true }).boundingBox();
         assert.ok(box && box.x >= 0 && box.x + box.width <= 375);
       }
+      await page.locator('summary').filter({ hasText: 'Frame sharing' }).tap();
+      await page.getByLabel('Share selected game frames with Cloud Gemini').uncheck();
       await page.getByRole('button', { name: 'Start playtest' }).tap();
       await page.getByTestId('fallback-notice').waitFor({ state: 'visible' });
       assert.match(
@@ -839,7 +842,7 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
       await page.getByRole('button', { name: 'New playtest' }).click();
       await page.locator('summary').filter({ hasText: 'Frame sharing' }).click();
       // 2. Run #2: Cloud Frames ON -> verify SDK-reported cloud fallback + Stop cancellation via keyboard!
-      await page.getByLabel('Share selected game frames with Cloud Gemini').check();
+      assert.equal(await page.getByLabel('Share selected game frames with Cloud Gemini').isChecked(), true);
       await demonstrateAndStart(page);
       await page.waitForFunction(() =>
         document
@@ -914,7 +917,8 @@ test('Retry Report prepares the reopened player from the click and plays the res
   const checkpoint = structuredClone(RUN_EXAMPLES['follow-up']);
   checkpoint.revision = 0;
   checkpoint.input.gameUrl = new URL('tests/fixtures/mouse-working/index.html?seed=1', controllerBaseUrl).href;
-  checkpoint.input.allowCloudFrames = false;
+  // Historical snapshots may have no frame-sharing field.
+  Reflect.deleteProperty(checkpoint.input, 'allowCloudFrames');
   assert.equal(checkpoint.followUp.status, 'requested');
   const { attemptId } = checkpoint.followUp.request;
   const root = path.join(tempDir, 'reopened');
@@ -954,6 +958,7 @@ test('Retry Report prepares the reopened player from the click and plays the res
       await page.getByTestId('consolidated-report-section').waitFor();
       const played = await store.loadRun(checkpoint.id);
       assert.equal(played?.phase, 'completed');
+      assert.equal(played.input.allowCloudFrames, false);
       assert.equal(played.followUp.status, 'completed');
       assert.deepEqual(played.attempts.map(a => a.id), [...checkpoint.attempts.map(a => a.id), attemptId]);
       const attempt = played.attempts.at(-1)!;
