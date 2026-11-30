@@ -4,7 +4,7 @@ First Five helps browser game developers see how an AI player experiences an ear
 
 ## How it works
 
-The Web/Chrome controller uses Firebase AI Logic for on-device play and cloud investigation. New runs allow cloud fallback with gameplay screenshots and selected frames for investigation. Developers can turn off frame sharing before starting. Videos stay local. Cloud Gemini reviews structured summaries, can request one follow-up, and cites recorded actions when reporting a finding. Developers can inspect each citation in its video and compare the before and after frames.
+The Web/Chrome controller uses Firebase AI Logic for on-device play and cloud investigation. New runs allow cloud fallback with gameplay screenshots and selected frames for investigation. Developers can turn off frame sharing before starting. Videos stay local. Cloud Gemini reviews structured summaries, can request follow-up plays within the developer’s budget, and cites recorded actions when reporting a finding. Developers can inspect each citation in its video and compare the before and after frames.
 
 ## Work completed during the hackathon
 

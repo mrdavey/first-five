@@ -73,6 +73,14 @@ test('requires owned replay evidence for qualified leads and suppresses a stall 
   const report = auditReport(run);
   assert.equal(report.findings.length, 0);
   assert.deepEqual(report.leads[0]?.eventIds, ids);
+  const draft = { summary: 'The tester opened Help and observed a possible movement obstruction.',
+    findings: [], leads: [{ title: 'Possible movement obstruction', description: 'Movement may be blocked.', eventIds: ids }], limitations: [] };
+  assert.equal(auditReport(run, draft).summary, draft.summary);
+  assert.match(auditReport(run, { ...draft, summary: 'The tester opened Help.' }).summary, /^The tester opened Help\..*possible input stall/);
+  const cloudSummary = 'The highest observed score was 5,330. Long input stalls were observed where repeated movement inputs failed to change the display significantly.';
+  assert.equal(auditReport(run, { ...draft, summary: cloudSummary,
+    leads: [{ title: 'Long input stalls', description: 'Repeated inputs failed to change the display significantly.', eventIds: ids }] }).summary, cloudSummary);
+  assert.doesNotMatch(auditReport(run, { ...draft, summary: 'All clear. No stalls were observed.' }).summary, /all clear|no stalls/i);
   assert.equal(recoveryTarget(run)?.selectedBy, 'local-stall');
   let plan = planContext(run, 1);
   assert.equal(plan.slots[0]?.revisitOf, a.id);

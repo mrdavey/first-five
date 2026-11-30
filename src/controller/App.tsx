@@ -77,6 +77,7 @@ export function ControllerApp({
   const [scoredAttemptsInput, setScoredAttemptsInput] = useState<string>(
     () => String(initialRun?.limits.scoredAttempts ?? DEFAULT_RUN_LIMITS.scoredAttempts),
   );
+  const [followUpLimit, setFollowUpLimit] = useState(String(DEFAULT_RUN_LIMITS.maxFollowUps));
 
   const [autoConcurrency, setAutoConcurrency] = useState(typeof initialRun?.limits.concurrency !== 'number');
   const [manualLimit, setManualLimit] = useState(String(
@@ -228,6 +229,12 @@ export function ControllerApp({
       setFormError(`Scenarios must be a whole number between 1 and ${MAX_RUN_LIMITS.scoredAttempts}.`);
       return;
     }
+    const maxFollowUps = Number(followUpLimit);
+    if (!followUpLimit.trim() || !Number.isInteger(maxFollowUps) || maxFollowUps < 0 || maxFollowUps > MAX_RUN_LIMITS.maxFollowUps) {
+      if (settingsRef.current) settingsRef.current.open = true;
+      setFormError(`Maximum follow-ups must be a whole number between 0 and ${MAX_RUN_LIMITS.maxFollowUps}.`);
+      return;
+    }
 
     const concurrency = autoConcurrency ? 'auto' : Number(manualLimit);
     if (typeof concurrency === 'number' && (!Number.isSafeInteger(concurrency) || concurrency < 1)) {
@@ -243,7 +250,7 @@ export function ControllerApp({
         ...(instructions.trim() ? { instructions } : {}),
         allowCloudFrames, sound,
         mode: progression ? 'progression' : 'scenarios',
-        limits: { scoredAttempts: parsedBudget, concurrency },
+        limits: { scoredAttempts: parsedBudget, concurrency, maxFollowUps },
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Enter a valid HTTP or HTTPS game URL.';
@@ -513,7 +520,7 @@ export function ControllerApp({
         {!teachingInput && <div className="ff-title-row">
           <h1 ref={headingRef} tabIndex={-1} data-testid={isRunning && scenario?.isLive && !scoredQueue ? 'current-scenario-description' : undefined}>{title}</h1>
           {isRunning && <div className="ff-actions">
-            {run && (playing || run.phase === 'planning') && <button type="button" disabled={finishing || isStopping}
+            {run && (playing || run.phase === 'planning' || run.phase === 'investigating') && <button type="button" disabled={finishing || isStopping}
               onClick={() => setConfirmFinish(true)}>{finishing ? 'Finishing…' : 'Finish and report'}</button>}
             <button type="button" className="ff-stop" disabled={isStopping}
             onClick={handleStop} data-testid="stop-button">{isStopping ? 'Stopping…' : 'Stop'}</button></div>}
@@ -548,6 +555,10 @@ export function ControllerApp({
                   <label className="ff-field">Scenarios
                     <input type="number" name="scoredAttempts" min={1} max={MAX_RUN_LIMITS.scoredAttempts} step={1}
                       value={scoredAttemptsInput} onChange={e => setScoredAttemptsInput(e.target.value)} />
+                  </label>
+                  <label className="ff-field">Maximum follow-ups
+                    <input type="number" name="maxFollowUps" min={0} max={MAX_RUN_LIMITS.maxFollowUps} step={1}
+                      value={followUpLimit} onChange={e => setFollowUpLimit(e.target.value)} />
                   </label>
                   <div className="ff-field">
                     <label htmlFor={formIdPrefix + '-concurrency'}>Concurrent plays</label>
@@ -605,6 +616,10 @@ export function ControllerApp({
             <p className="ff-accent" role="status">
               {scoredQueue
                 ? `${activeCount} active · ${queued} queued · ${progress.scoredCompleted} of ${progress.scoredTarget} completed`
+                : run?.phase === 'follow-up' && scenario?.isLive
+                ? `Follow-up ${scenario.kindIndex} · Budget ${progress.followUpBudget}`
+                : run?.phase === 'investigating'
+                ? `${progress.followUpCompleted} follow-ups completed · Budget ${progress.followUpBudget}`
                 : playing && scenario?.isLive
                 ? `${scenario.scenario.kind === 'scored' ? 'Scenario' : progress.phase.label} ${scenario.kindIndex} of ${scenario.kindTotal}`
                 : run?.phase === 'discovery' ? `${progress.discoveryCompleted} of ${progress.discoveryTarget} discovery attempts completed`
@@ -643,12 +658,13 @@ export function ControllerApp({
           <div className="ff-stack ff-details">
             {report && <>
               <p data-testid="report-summary">{report.summary}</p>
-              <p>Report model · {report.inference.model ?? 'Cloud Gemini'} · {formatDurationMs(report.inference.durationMs)}</p>
+              <p>Report model · {report.inference.model ?? report.inference.source} · {formatDurationMs(report.inference.durationMs)}</p>
               {report.limitations.length > 0 && <div><h3>Tester limitations</h3><ul>{report.limitations.map((item, i) => <li key={i}>{item}</li>)}</ul></div>}
               <p>{Object.entries(report.coverage.stopReasons).map(([reason, count]) =>
                 `${formatStopReason(reason as Parameters<typeof formatStopReason>[0])}: ${count}`).join(' · ')}</p>
             </>}
-            <p data-testid="scored-progress-count">Scenarios {progress.scoredCompleted} / {progress.scoredTarget} · Discovery {progress.discoveryCompleted} / {progress.discoveryTarget} · Follow-up {progress.followUpStatus}</p>
+            <p data-testid="scored-progress-count">Scenarios {progress.scoredCompleted} / {progress.scoredTarget} · Discovery {progress.discoveryCompleted} / {progress.discoveryTarget} · Follow-ups {progress.followUpCompleted} / {progress.followUpBudget}</p>
+            {run.followUp.status === 'skipped' && <p>{run.followUp.reason}</p>}
             <p data-testid="persisted-privacy-badge">Frame sharing {run.input.allowCloudFrames ? 'on' : 'off'}</p>
             <div data-testid="inference-source-panel">
               <p>Latest model source · <strong data-testid="actual-inference-source">{inferenceSummary.sourceLabel}</strong></p>

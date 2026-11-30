@@ -398,7 +398,7 @@ export function createCampaign({
       const { scenario, attemptId } = run.followUp.request;
       const saved = run.attempts.find(({ id }) => id === attemptId);
       const next = getReportNextStep(run);
-      if (next === 'synthesize' && saved?.outcome && saved.scenarioId === scenario.id) return run;
+      if ((next === 'synthesize' || next === 'request-follow-up') && saved?.outcome && saved.scenarioId === scenario.id) return run;
       if (next !== 'run-follow-up' || !run.scenarios.some(({ id, kind }) => id === scenario.id && kind === 'follow-up')) {
         throw new Error('The saved follow-up is not ready to play.');
       }

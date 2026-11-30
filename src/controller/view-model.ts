@@ -1,6 +1,9 @@
 import {
   DEFAULT_ALLOW_CLOUD_FRAMES,
+  DEFAULT_RUN_LIMITS,
   DISCOVERY_ATTEMPT_COUNT,
+  getFollowUpBudget,
+  getFollowUpRequests,
   getReportCoverage,
   getReportNextStep,
   buildReplayIndex,
@@ -71,6 +74,7 @@ export interface RunProgressView {
   scoredCompleted: number;
   scoredTarget: number;
   followUpCompleted: number;
+  followUpBudget: number;
   followUpStatus: RunRecord['followUp']['status'];
   fraction: number;
   percent: number;
@@ -96,6 +100,7 @@ export interface AttemptRowView {
   ordinal: number;
   description: string;
   observableOutcome: string;
+  rationale?: string;
   observedOutcome: string;
   stopReason: AttemptStopReason | null;
   decisions: number;
@@ -360,6 +365,7 @@ export function deriveRunProgress(run: RunRecord | null): RunProgressView {
       scoredCompleted: 0,
       scoredTarget: 20,
       followUpCompleted: 0,
+      followUpBudget: DEFAULT_RUN_LIMITS.maxFollowUps,
       followUpStatus: 'pending',
       fraction: 0,
       percent: 0,
@@ -377,7 +383,7 @@ export function deriveRunProgress(run: RunRecord | null): RunProgressView {
   const totalSteps = discoveryTarget + scoredTarget + 2;
   let completedSteps = Math.min(discoveryTarget, coverage.discoveryAttempts)
     + Math.min(scoredTarget, coverage.scoredAttempts);
-  if (run.phase === 'follow-up' || run.phase === 'reporting') {
+  if (run.phase === 'follow-up' || run.phase === 'reporting' || (run.phase === 'investigating' && coverage.followUpAttempts > 0)) {
     completedSteps += 1;
   } else if (run.phase === 'completed') {
     completedSteps = totalSteps;
@@ -391,6 +397,7 @@ export function deriveRunProgress(run: RunRecord | null): RunProgressView {
     scoredCompleted: coverage.scoredAttempts,
     scoredTarget,
     followUpCompleted: coverage.followUpAttempts,
+    followUpBudget: getFollowUpBudget(run),
     followUpStatus: run.followUp.status,
     fraction,
     percent: Math.round(fraction * 100),
@@ -434,7 +441,6 @@ function deriveActiveScenario(run: RunRecord): ActiveScenarioView | null {
       request.scenario,
       attempt,
       isActiveRunPhase(run.phase),
-      request.rationale,
     );
   }
 
@@ -443,11 +449,7 @@ function deriveActiveScenario(run: RunRecord): ActiveScenarioView | null {
   if (latestAttempt) {
     const scenario = scenarioById.get(latestAttempt.scenarioId);
     if (scenario) {
-      const rationale = (followUp.status === 'requested' || followUp.status === 'completed') &&
-        followUp.request.scenario.id === scenario.id
-        ? followUp.request.rationale
-        : undefined;
-      return buildScenarioView(run, scenario, latestAttempt, false, rationale);
+      return buildScenarioView(run, scenario, latestAttempt, false);
     }
   }
 
@@ -463,7 +465,6 @@ function buildScenarioView(
   scenario: Scenario,
   attempt: AttemptRecord | null,
   isLive: boolean,
-  rationale?: string,
 ): ActiveScenarioView {
   const sameKindScenarios = run.scenarios.filter((item) => item.kind === scenario.kind);
   const foundIndex = sameKindScenarios.findIndex((item) => item.id === scenario.id);
@@ -472,7 +473,9 @@ function buildScenarioView(
     ? (run.demonstration ? 1 : DISCOVERY_ATTEMPT_COUNT)
     : scenario.kind === 'scored'
       ? run.limits.scoredAttempts
-      : 1;
+      : getFollowUpBudget(run);
+  const rationale = scenario.kind === 'follow-up'
+    ? getFollowUpRequests(run).find(request => request.scenario.id === scenario.id)?.rationale : undefined;
 
   return {
     scenario,
@@ -512,9 +515,11 @@ export function deriveInferenceSummary(
         latestPersisted = attempt.lastInference;
       }
     }
-    if ((run.followUp.status === 'requested' || run.followUp.status === 'completed') && run.followUp.request.inference) {
-      counts[run.followUp.request.inference.source]++;
-      latestPersisted = run.followUp.request.inference;
+    for (const request of getFollowUpRequests(run)) {
+      if (request.inference) {
+        counts[request.inference.source]++;
+        latestPersisted = request.inference;
+      }
     }
     if (run.report) {
       counts[run.report.inference.source]++;
@@ -624,6 +629,7 @@ export function deriveAttemptRows(run: RunRecord | null): AttemptRowView[] {
   if (!run) return [];
   const replays = buildReplayIndex(run);
   const scenarioById = new Map<string, Scenario>(run.scenarios.map((s) => [s.id, s]));
+  const reasons = new Map(getFollowUpRequests(run).map(request => [request.attemptId, request.rationale]));
   const counters: Record<AttemptKind, number> = {
     discovery: 0,
     scored: 0,
@@ -637,7 +643,7 @@ export function deriveAttemptRows(run: RunRecord | null): AttemptRowView[] {
     const ordinal = counters[kind];
     const kindPrefix =
       kind === 'discovery' ? 'Discovery' : kind === 'follow-up' ? 'Follow-up' : 'Scored';
-    const kindLabel = kind === 'follow-up' ? 'Follow-up' : `${kindPrefix} #${ordinal}`;
+    const kindLabel = `${kindPrefix} #${ordinal}`;
 
     const replayEvents: ReplayEvidence[] = [];
     for (const event of attempt.events) {
@@ -661,6 +667,7 @@ export function deriveAttemptRows(run: RunRecord | null): AttemptRowView[] {
       ordinal,
       description: scenario?.description ?? `Scenario ${attempt.scenarioId}`,
       observableOutcome: scenario?.observableOutcome ?? 'No target observable outcome recorded.',
+      rationale: reasons.get(attempt.id),
       observedOutcome: attempt.outcome?.observedOutcome ?? 'Attempt currently in progress…',
       stopReason: attempt.outcome?.stopReason ?? null,
       decisions: attempt.decisions,
@@ -689,7 +696,7 @@ export function deriveRetryState(run: RunRecord | null, isRunning: boolean): Ret
     nextStep === 'request-follow-up'
       ? 'Resume cloud investigation from saved playtests'
       : nextStep === 'run-follow-up'
-        ? 'Run saved follow-up scenario and synthesize report'
+        ? 'Resume the saved follow-up investigation'
         : 'Synthesize cloud report from completed playtests';
 
   return {

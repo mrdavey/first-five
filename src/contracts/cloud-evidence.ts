@@ -30,6 +30,9 @@ export function selectCloudEvidenceAttempts(input: InvestigationInput): AttemptS
   if (totalEvents <= MAX_CLOUD_ACTIONS) return attempts;
 
   const framed = new Set(input.frames.slice(0, MAX_CLOUD_FRAMES).map(({ eventId }) => eventId));
+  for (const stall of input.reportFacts?.suspectedStalls.slice(0, 5) ?? []) {
+    for (const id of stall.eventIds.slice(0, 4)) framed.add(id);
+  }
   let available = MAX_CLOUD_ACTIONS;
   const rows = attempts.map(attempt => {
     const selected = new Set(attempt.events.filter(event => framed.delete(event.id)));
@@ -57,6 +60,7 @@ export function selectCloudEvidenceAttempts(input: InvestigationInput): AttemptS
     for (let slot = 0; slot < extra; slot++) {
       selected.add(remaining[Math.floor((slot + 0.5) * remaining.length / extra)]!);
     }
-    return { ...attempt, events: attempt.events.filter(event => selected.has(event)) };
+    return { ...attempt, totalEvents: attempt.totalEvents ?? attempt.events.length,
+      events: attempt.events.filter(event => selected.has(event)) };
   });
 }

@@ -5,6 +5,8 @@ import type { AttemptSummary, InvestigationInput, ReportCorrectionFeedback } fro
 import {
   FirebaseInferenceAdapter, type FirebaseAIBinding, type ModelPart,
 } from '../../src/inference/index.ts';
+import { RUN_EXAMPLES } from '../../src/contracts/examples.ts';
+import { buildInvestigationInput, buildSynthesisInput } from '../../src/investigator/summaries.ts';
 
 function captureCloudRequests() {
   const calls: ModelPart[][] = [];
@@ -155,6 +157,33 @@ test('cloud synthesis covers every scenario and the zero-action follow-up in a 3
     }
   }
   assert.ok(retained < 6_000, 'The batch should exercise the request budget');
+});
+
+test('the full cloud report receives verified score coverage and replay-backed stalls with frame sharing off', async () => {
+  const run = structuredClone(RUN_EXAMPLES.completed);
+  run.input.allowCloudFrames = false;
+  const session = run.attempts.find(a => a.id === 'attempt_help')!;
+  for (const obs of session.observations) obs.result = { kind: 'loss', score: 120, summary: 'Game over. 120 points.' };
+  const first = session.events[0]!;
+  const second = { ...first, id: 'event_repeat_control' } as const;
+  session.events.push(second);
+  session.stallEvidence = { kind: 'control', keys: ['Close'], inputCount: 6, spanMs: 21_000,
+    eventIds: [first.id, second.id, 'event_missing'] };
+  const { input } = await buildSynthesisInput({ run, loadFrame: async () => assert.fail('Frames must stay local') });
+  const { adapter, calls } = captureCloudRequests();
+  await adapter.generate({ purpose: 'report', route: 'cloud-only', allowCloudFrames: false, input });
+  const facts = readEvidence(calls[0]!).reportFacts;
+  assert.deepEqual(facts.scoredRounds, { total: 2, wins: 0, losses: 1, unknown: 1, verifiedScores: 1,
+    highestScore: 120, medianScore: 120, distribution: [{ label: '120', count: 1 }] });
+  assert.equal(facts.totalStallSessions, 1);
+  assert.equal(facts.suspectedStalls[0].attemptId, session.id);
+  assert.deepEqual(facts.suspectedStalls[0].eventIds, [first.id, second.id]);
+  assert.match(facts.suspectedStalls[0].observation, /6 clicks.*21 seconds/);
+  assert.ok(calls[0]!.every(part => !part.inlineData));
+  assert.equal((await buildInvestigationInput({ run })).reportFacts, undefined);
+  await adapter.generate({ purpose: 'report', route: 'cloud-only', allowCloudFrames: false, input: { ...input,
+    correction: { attempt: 1, maxAttempts: 1, error: 'Only one citation remains.', rejectedEventIds: [], eligibleEventIds: [first.id] } } });
+  assert.deepEqual(readEvidence(calls[1]!).reportFacts.suspectedStalls, []);
 });
 
 test('only replay-verified actions are marked eligible, including when older callers omit eligibility', async () => {

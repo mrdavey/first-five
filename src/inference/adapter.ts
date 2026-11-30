@@ -38,7 +38,7 @@ const SHAPES: Record<InferenceRequest['purpose'], string> = {
   plan: '[{"description":"...","observableOutcome":"..."}]',
   play: '{"type":"act","action":{"type":"key","key":"<learned key>"},"expectedChange":"...","previousObservedChange":"..."} or '
     + '{"type":"finish","outcome":"completed"|"loss"|"blocked","detail":"...","previousObservedChange":"..."}',
-  'follow-up': '{"description":"...","observableOutcome":"...","rationale":"..."} or null',
+  'follow-up': '{"description":"...","observableOutcome":"...","rationale":"...","basisAttemptId":"attempt_...","basisEventId":"event_..."} or null',
   report: '{"summary":"...","findings":[{"title":"...","description":"...","eventIds":[]}],'
     + '"leads":[{"title":"...","description":"...","eventIds":[]}],"limitations":["..."]}',
 };
@@ -295,15 +295,17 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
         }
       }
     }
-    const attempts = selectedAttempts.map((attempt, index) => ({
+    const attempts = selectedAttempts.map(attempt => ({
       attemptId: attempt.attemptId,
       scenarioId: attempt.scenarioId,
       kind: attempt.kind,
+      ...(attempt.basisAttemptId ? { basisAttemptId: attempt.basisAttemptId } : {}),
+      ...(attempt.basisEventId ? { basisEventId: attempt.basisEventId } : {}),
       description: attempt.description,
       observableOutcome: attempt.observableOutcome,
       stopReason: attempt.stopReason,
       observedOutcome: attempt.observedOutcome,
-      totalEvents: input.attempts[index]!.events.length,
+      totalEvents: attempt.totalEvents ?? attempt.events.length,
       events: attempt.events.map((event) => ({
         id: event.id,
         eligible: isEligible(event.id),
@@ -315,8 +317,15 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
       })),
     }));
     const instruction = request.purpose === 'follow-up'
-      ? 'Prioritize reproducing a suspected failure in a fresh layout, or explore a meaningful untested mechanic. Propose at most one feasible follow-up scenario with an observable outcome, or null.'
-      : 'Write a short report covering the batch and any follow-up. '
+      ? 'Select the single most informative next play, or return null when another round would add little. '
+        + 'Compare all completed attempts, including prior follow-ups and their observed outcomes. '
+        + 'Use a visible unresolved failure, a contradictory observation, or a meaningful untested mechanic suggested by recorded play. '
+        + 'Cite the exact supporting attemptId as basisAttemptId and its action id as basisEventId if it has one. Use an observation that has not already prompted a follow-up. Explain what new information this play could establish. '
+        + 'Describe a specific action, condition and visible result. Reacquire the target in a fresh layout. '
+        + 'Do not repeat an earlier follow-up with different wording or solely to get more samples.'
+      : 'Write a short report covering the scored batch and every completed follow-up. Explain what the follow-ups reproduced, ruled out, or left unresolved. '
+        + 'Use reportFacts for scored outcomes, score distribution and possible stalls. In the summary give observed wins, losses and unknown outcomes, score coverage, highest and typical score when available. Describe any long input stall and a concrete next check. '
+        + 'Keep unknown endings separate from losses. Zero observed wins alone cannot establish a defect or excessive difficulty. A suspected stall is a lead until alternatives such as blocked movement, a scripted wait or player error are ruled out. '
         + 'For each finding or lead, copy the exact id of each cited action marked eligible. '
         + 'Only report a defect or unusual lead when a displayed rule, labeled control, or established interaction indicates a specific expected effect and the cited action shows an incompatible effect. '
         + 'Use “Expected: … Observed: …” in its description. When citing text evidence, copy the expectedChange and observedChange from the same action exactly. '
@@ -336,9 +345,14 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
           : 'Check every citation against the supplied actions and cite only exact IDs from eligibleEventIds, or return empty findings and leads arrays ([]).')
         + `\nCorrection: ${JSON.stringify(outgoingCorrection)}`
       : '';
+    const reportFacts = request.purpose === 'report' && input.reportFacts;
     parts.push(
       { text: `${rules}\n${instruction} Verify outcomes against observed changes. An applied input, generic frame difference, HUD click or menu loop caused by the player is insufficient evidence for gameplay success or a usability issue.${correction}` },
-      { text: JSON.stringify({ knowledge: input.knowledge, coverage: input.coverage, attempts }) },
+      { text: JSON.stringify({ knowledge: input.knowledge, coverage: input.coverage, attempts,
+        ...(reportFacts ? { reportFacts: { ...reportFacts, suspectedStalls: reportFacts.suspectedStalls.flatMap(stall => {
+          const eventIds = stall.eventIds.filter(id => seenOutgoingEligible.has(id));
+          return eventIds.length >= 2 ? [{ ...stall, eventIds }] : [];
+        }) } } : {}) }) },
     );
     for (const frame of frames) {
       parts.push({ text: JSON.stringify({ eventId: frame.eventId, when: frame.when }) });

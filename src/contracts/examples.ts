@@ -128,6 +128,25 @@ const reporting: RunRecord = {
   followUp: { status: 'completed', request: followUp },
 };
 
+const goalFollowUp: FollowUpRequest = {
+  scenario: {
+    id: 'scenario_goal_route', kind: 'follow-up',
+    description: 'Approach the outlined target from above after the right-hand route caused a loss.',
+    observableOutcome: 'The tile reaches the target or shows a new loss screen.',
+  },
+  attemptId: 'attempt_goal_route', basisAttemptId: moveAttempt.id,
+  rationale: 'Check whether a second approach to the target avoids the hazard.',
+  inference: cloud,
+};
+
+/** The second reservation keeps the first round and its citations available on retry. */
+export const SECOND_FOLLOW_UP_EXAMPLE: RunRecord = {
+  ...reporting, phase: 'follow-up', revision: 13, updatedAt: at(25),
+  limits: { ...reporting.limits, maxFollowUps: 3 },
+  followUpHistory: [followUp], followUp: { status: 'requested', request: goalFollowUp },
+  scenarios: [...reporting.scenarios, goalFollowUp.scenario],
+};
+
 /** Illustrative saved snapshots. The two-scenario batch keeps the sample readable. */
 export const RUN_EXAMPLES: Record<RunPhase, RunRecord> = {
   setup,

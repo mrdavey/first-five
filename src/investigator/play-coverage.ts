@@ -1,17 +1,18 @@
+import { repeatsFollowUp } from './follow-up.ts';
 import { describeStall } from '../campaign/stall.ts';
 import { visibleGameKeys } from '../game-controls.ts';
-import { buildReplayIndex, classifyVisibleFailure, isRecoveryCaption, MAX_FINDINGS } from '../contracts/index.ts';
+import { buildReplayIndex, classifyVisibleFailure, getFollowUpRequests, isRecoveryCaption, MAX_FINDINGS } from '../contracts/index.ts';
 import type { ActionEvent, AttemptId, EventId, PlayCoverage, ReportDraft, ReportFinding, RunRecord } from '../contracts/index.ts';
 
-function terminalAttempts(run: RunRecord) {
+export function terminalAttempts(run: RunRecord) {
   const kinds = new Map(run.scenarios.map(s => [s.id, s.kind]));
-  const followUp = run.followUp.status === 'completed' || run.followUp.status === 'requested' ? run.followUp.request : undefined;
+  const followUps = new Map(getFollowUpRequests(run).map(request => [request.attemptId, request.scenario.id]));
   const seen = new Set<AttemptId>();
   return run.attempts.filter(attempt => {
     const kind = kinds.get(attempt.scenarioId);
     if (!attempt.outcome || !kind || seen.has(attempt.id)) return false;
     seen.add(attempt.id);
-    if (kind === 'follow-up') return followUp?.attemptId === attempt.id && followUp.scenario.id === attempt.scenarioId;
+    if (kind === 'follow-up') return followUps.get(attempt.id) === attempt.scenarioId;
     return kind === 'scored' || run.endedEarly;
   });
 }
@@ -148,7 +149,7 @@ export function visibleFailures(run: RunRecord): FailureEvidence[] {
     b.repeatedRetries - a.repeatedRetries);
 }
 
-function replayableStalls(run: RunRecord) {
+export function replayableStalls(run: RunRecord) {
   const candidates = terminalAttempts(run).filter(a => a.stallEvidence &&
     !['scripted', 'progressing'].includes(a.progressReview?.state ?? ''));
   const ids = new Set(candidates.flatMap(a => a.stallEvidence!.eventIds));
@@ -161,26 +162,37 @@ function replayableStalls(run: RunRecord) {
 }
 
 export function recoveryTarget(run: RunRecord) {
+  const revisited = new Set(run.scenarios.filter(s => s.revisitOf &&
+    run.attempts.some(a => a.scenarioId === s.id && a.outcome)).map(s => s.revisitOf));
+  const previous = run.scenarios.filter(s => s.kind === 'follow-up');
   for (const issue of visibleFailures(run)) {
     if (issue.attempts.size !== 1 || !issue.events.length) continue;
     const attemptId = [...issue.attempts][0]!;
-    if (run.scenarios.some(s => s.revisitOf === attemptId && run.attempts.some(a => a.scenarioId === s.id && a.outcome))) continue;
+    if (revisited.has(attemptId)) continue;
     const attempt = run.attempts.find(a => a.id === attemptId)!;
     const scenario = run.scenarios.find(s => s.id === attempt.scenarioId)!;
-    return {
+    const target = {
+      revisitOf: attemptId,
       selectedBy: 'visible-failure' as const,
       description: `Retry from a fresh session. Original goal: ${scenario.description.slice(0, 400)}`,
       observableOutcome: `Check whether “${issue.label}” returns. If it does, use the visible recovery control once and observe the result.`,
       rationale: 'An earlier session displayed an explicit game error. Check whether it recurs independently.',
     };
+    if (!repeatsFollowUp(target, previous)) return target;
   }
-  const candidate = replayableStalls(run).find(row => !run.scenarios.some(s => s.revisitOf === row.attempt.id));
-  if (candidate) return {
-    selectedBy: 'local-stall' as const,
-    description: 'Check this possible obstruction from a fresh start. ' + describeStall(candidate.evidence),
-    observableOutcome: 'Observe whether the input changes the visible scene. If movement stops, try another route or control and record whether play resumes.',
-    rationale: 'A series of recorded inputs left the playfield nearly unchanged. The recording needs a fresh check.',
-  };
+  for (const { attempt, evidence } of replayableStalls(run)) {
+    if (revisited.has(attempt.id)) continue;
+    const scene = attempt.checkpoint?.scene;
+    const controls = [...evidence.keys].sort().join(', ');
+    const target = {
+      revisitOf: attempt.id,
+      selectedBy: 'local-stall' as const,
+      description: `Check the suspected obstruction${scene ? ' at ' + scene : ''} using ${controls} from a fresh start.`,
+      observableOutcome: 'Observe whether the input changes the visible scene. If movement stops, try another route or control and record whether play resumes.',
+      rationale: describeStall(evidence),
+    };
+    if (!repeatsFollowUp(target, previous)) return target;
+  }
 }
 
 /** A replay establishes that an input occurred. The claim must also identify an
@@ -253,18 +265,25 @@ export function auditReport(run: RunRecord, draft?: ReportDraft, reviewedFrames:
     item.eventIds.some(id => error.events.includes(id)) &&
     (classifyVisibleFailure([item.title, item.description]) || /load(?:ing)? failure|failed recover/i.test(item.title)));
   const stallCitations = new Set(stalls.flatMap(row => row.events));
+  const mentionsStall = /\b(?:stall(?:s|ed|ing)?|obstructions?|stuck|unresponsive|blocked routes?|nearly unchanged)\b/i;
   const repeatsStall = (item: ReportFinding) => item.eventIds.some(id => stallCitations.has(id)) &&
-    /\b(?:stall(?:ed)?|movement|obstruction|stuck|unresponsive|blocked route)\b/i.test(item.title + ' ' + item.description);
+    (mentionsStall.test(item.title + ' ' + item.description) || /\bmovement\b/i.test(item.title + ' ' + item.description));
   for (const item of draft?.findings ?? []) if (additional(item) && !repeatsStall(item)) findings.push(item);
   for (const item of draft?.leads ?? []) if (additional(item) && !repeatsStall(item)) leads.push(item);
   if (coverage.hudClicks) limitations.push(`The tester targeted an on-screen timer ${coverage.hudClicks} times. Those clicks provide no evidence of gameplay progress.`);
   const limited = coverage.attempts === 0 || coverage.observedOutcomes === 0 && coverage.visibleEndings === 0 && !coverage.checkpoints.length;
   const coverageText = `${coverage.observedOutcomes} of ${coverage.attempts} ${run.endedEarly ? 'recorded' : 'scored and follow-up'} attempts recorded a completed test with frame evidence. ${coverage.limitStops} reached a time or decision limit.`;
-  const unsupported = draft && [...draft.findings, ...draft.leads].some(item => !concrete(item));
+  const unsupported = draft && (draft.findings.some(item => !concrete(item)) ||
+    draft.leads.some(item => !concrete(item) && !repeatsStall(item)));
   let summary = !unsupported && draft ? draft.summary : coverageText;
   if (limited) summary = 'Limited gameplay coverage. ' + coverageText;
   if (errors.length) summary = (limited ? summary : coverageText) + ' ' +
     errors.slice(0, 2).map(issue => `A saved frame showed “${issue.label.replace(/[.!?]+$/, '')}”.`).join(' ');
-  if (stalls.length) summary = (errors.length ? summary : coverageText) + ' A possible input stall has replayable evidence for review.';
+  if (stalls.length) {
+    if (/\b(?:all clear|no (?:issues|anomalies|stalls|obstructions)(?: were)? (?:found|observed|detected))\b/i.test(summary)) summary = coverageText;
+    if (!mentionsStall.test(summary)) {
+      summary += ' A possible input stall has replayable evidence for review.';
+    }
+  }
   return { summary, findings: findings.slice(0, MAX_FINDINGS), leads: [...findings.slice(MAX_FINDINGS), ...leads], limitations: [...new Set(limitations)] };
 }

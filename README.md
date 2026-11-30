@@ -8,7 +8,9 @@ Progression is on by default. The first player pursues the game's visible object
 
 During progression the player tries advertised controls in active gameplay. Open **Recorded attempts**, expand a scored attempt, and choose **Goal source** to see the instruction and frame behind its goal when available.
 
-The saved report opens with a **TL;DR** covering what was tested, bugs or unusual results, and a next action. The device model selects from statements supported by the run. If the model is unavailable, the report shows a recorded-evidence summary. Choose **Summarize on device** to generate the brief later.
+Set **Maximum follow-ups** in **Test settings** to give the tester up to 20 extra plays after the scored rounds. The default is 3. Set it to 0 to go straight to the report. Follow-ups run one at a time so each decision can use the previous result. Investigation ends early when there is no distinct test to run.
+
+Cloud Gemini writes the detailed final report from the recorded evidence, including completed follow-ups. The tester checks citations against the replay. The **TL;DR** covers what was tested, bugs or unusual results, and a next action. The on-device model selects those statements from the evidence. If the device model is unavailable, the report shows a recorded-evidence summary. **Summarize on device** refreshes the brief only.
 
 **Scored rounds** shows observed wins, losses, unknown outcomes and the distribution of verified final scores. Inspect a round to see the source frame. When repeated inputs stop producing progress, the tester can try another direction and schedule a fresh attempt. With frame sharing on, Cloud Gemini can compare four frames and their intervening inputs to help the next player decide what to try.
 

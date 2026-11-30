@@ -147,6 +147,30 @@ test('derives SDK-reported inference source, cloud fallback notice, and local un
   assert.match(strictPrivacyUnavailable.fallbackNotice ?? '', /never sent to Cloud Gemini/);
 });
 
+test('shows previous follow-ups, their rationales, and the current investigation budget', () => {
+  const run = structuredClone(RUN_EXAMPLES.reporting);
+  assert.equal(run.followUp.status, 'completed');
+  const first = run.followUp.request;
+  const second = { ...first, attemptId: 'attempt_menu_return' as const, rationale: 'Escape closed Help only once.',
+    scenario: { ...first.scenario, id: 'scenario_menu_return' as const, description: 'Close the overlay with Escape.' } };
+  run.phase = 'follow-up';
+  run.limits.maxFollowUps = 4;
+  run.followUpHistory = [first];
+  run.followUp = { status: 'requested', request: second };
+  run.scenarios.push(second.scenario);
+  run.attempts.push({ id: second.attemptId, scenarioId: second.scenario.id, startedAt: run.updatedAt,
+    observations: [], events: [], evidence: [], decisions: 0 });
+  const progress = deriveRunProgress(run);
+  assert.equal(progress.followUpCompleted, 1);
+  assert.equal(progress.followUpBudget, 4);
+  assert.equal(progress.activeScenario?.kindIndex, 2);
+  assert.equal(progress.activeScenario?.rationale, second.rationale);
+  assert.deepEqual(deriveAttemptRows(run).slice(-2).map(row => [row.kindLabel, row.rationale]), [
+    ['Follow-up #1', first.rationale], ['Follow-up #2', second.rationale],
+  ]);
+  assert.equal(deriveInferenceSummary(run, null, null).sourceCounts.cloud, 2);
+});
+
 test('resolves citations, attempt rows, retry steps, and renders ControllerApp markup without Chrome', async () => {
   const findings = deriveSelectableFindings(RUN_EXAMPLES.completed);
   assert.equal(findings.length, 1);
@@ -161,7 +185,8 @@ test('resolves citations, attempt rows, retry steps, and renders ControllerApp m
   assert.equal(attempts[2]?.kindLabel, 'Scored #1');
   assert.equal(attempts[2]?.stopReason, 'loss');
   assert.match(attempts[2]?.observedOutcome ?? '', /hazard and the loss screen appeared/);
-  assert.equal(attempts[4]?.kindLabel, 'Follow-up');
+  assert.equal(attempts[4]?.kindLabel, 'Follow-up #1');
+  assert.equal(attempts[4]?.rationale, 'The first Close click left Help open.');
 
   assert.equal(deriveRetryState(RUN_EXAMPLES.failed, false).canRetry, true);
   assert.equal(deriveRetryState(RUN_EXAMPLES.failed, false).nextStep, 'synthesize');
@@ -390,6 +415,47 @@ test('private report retry plays one reserved follow-up and reuses its result af
     const investigationCalls = original.followUp.status === 'pending' ? ['follow-up'] : [];
     assert.deepEqual(calls, ['prepare', ...investigationCalls, `open:${reserved}`, 'play', 'play', `close:${reserved}`, 'review-controls', 'report', 'report', 'report-brief']);
   }
+});
+
+test('finishing during the next cloud investigation reports on the completed follow-up', async () => {
+  const saved = structuredClone(RUN_EXAMPLES.reporting);
+  saved.phase = 'investigating';
+  saved.limits.maxFollowUps = 3;
+  saved.input.allowCloudFrames = false;
+  assert.equal(saved.followUp.status, 'completed');
+  const previous = saved.followUp.request;
+  const bridge = reportOnlyBridge(saved);
+  const finish = new AbortController();
+  const calls: string[] = [];
+  const service = createPlaytestService(bridge, {
+    async prepareDevice() { return { state: 'ready' }; },
+    async generate(request) {
+      calls.push(request.purpose);
+      if (request.purpose === 'follow-up') {
+        finish.abort();
+        return { output: null, trace: { source: 'cloud', route: 'cloud-only', durationMs: 1 } };
+      }
+      if (request.purpose === 'report-brief') return {
+        output: { tested: 0, issues: 0, nextAction: 0 }, trace: { source: 'device', route: request.route, durationMs: 1 },
+      };
+      assert.equal(request.purpose, 'report');
+      assert.equal(request.route, 'cloud-only');
+      assert.ok(request.input.attempts.some(a => a.attemptId === previous.attemptId));
+      return { output: { summary: 'The Help check was repeated.', findings: [], leads: [], limitations: [] },
+        trace: { source: 'cloud', route: 'cloud-only', durationMs: 1 } };
+    },
+  });
+  const stop = new AbortController();
+  const result = await service.retryReport(saved.id, { signal: stop.signal, finishEarly: finish.signal }, saved);
+  assert.equal(result.phase, 'completed', result.failure?.message);
+  assert.equal(result.endedEarly, true);
+  assert.deepEqual(calls, ['follow-up', 'report', 'report-brief']);
+  assert.deepEqual(result.followUpHistory, [previous]);
+  assert.deepEqual(result.attempts, saved.attempts);
+  assert.equal(result.report?.coverage.followUpAttempts, 1);
+  assert.equal(result.report?.inference.source, 'cloud');
+  assert.equal(result.report?.brief?.source, 'device');
+  assert.deepEqual(await bridge.loadRun(saved.id), result);
 });
 
 test('an optional demonstration must contain an input from the same game', async () => {

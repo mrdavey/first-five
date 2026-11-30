@@ -1,16 +1,17 @@
 export const RUN_SCHEMA_VERSION = 1;
 export const DISCOVERY_ATTEMPT_COUNT = 2;
-export const MAX_FOLLOW_UP_ATTEMPTS = 1;
 
 export const DEFAULT_RUN_LIMITS = {
   concurrency: 'auto',
   scoredAttempts: 20,
+  maxFollowUps: 3,
   maxDecisionsPerAttempt: 20,
   maxAttemptMs: 120_000,
 } as const;
 
 export const MAX_RUN_LIMITS = {
   scoredAttempts: 1_000,
+  maxFollowUps: 20,
   maxDecisionsPerAttempt: 100,
   maxAttemptMs: 600_000,
 } as const;
@@ -43,6 +44,8 @@ export interface RunLimits {
   /** Absent on older checkpoints. New runs default to Auto. */
   concurrency?: PlayConcurrency;
   scoredAttempts: number;
+  /** Older checkpoints retain their original budget of one follow-up. */
+  maxFollowUps?: number;
   maxDecisionsPerAttempt: number;
   maxAttemptMs: number;
 }
@@ -232,6 +235,8 @@ export type FollowUpRequest = {
   scenario: Scenario & { kind: 'follow-up' };
   attemptId: AttemptId;
   rationale: string;
+  basisAttemptId?: AttemptId;
+  basisEventId?: EventId;
 } & (
   | { selectedBy: 'visible-failure' | 'local-stall'; inference?: undefined }
   | { selectedBy?: 'cloud'; inference: InferenceTrace & { source: 'cloud'; route: 'cloud-only' } }
@@ -317,8 +322,21 @@ export interface RunRecord {
   moves?: LearnedMove[];
   scenarios: Scenario[];
   attempts: AttemptRecord[];
+  /** Completed requests preceding the current investigation decision, oldest first. */
+  followUpHistory?: FollowUpRequest[];
   followUp: FollowUpCheckpoint;
   endedEarly?: boolean;
   report?: RunReport;
   failure?: RunFailure;
+}
+
+export function getFollowUpBudget(run: Pick<RunRecord, 'limits'>): number {
+  return run.limits.maxFollowUps ?? 1;
+}
+
+/** Includes reserved rounds so a retry consumes the same slot and reuses its attempt ID. */
+export function getFollowUpRequests(run: Pick<RunRecord, 'followUp' | 'followUpHistory'>): FollowUpRequest[] {
+  const prior = run.followUpHistory ?? [];
+  return run.followUp.status === 'requested' || run.followUp.status === 'completed'
+    ? [...prior, run.followUp.request] : [...prior];
 }

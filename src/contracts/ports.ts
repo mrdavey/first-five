@@ -78,10 +78,14 @@ export interface AttemptSummary {
   attemptId: AttemptId;
   scenarioId: ScenarioId;
   kind: AttemptKind;
+  basisAttemptId?: AttemptId;
+  basisEventId?: EventId;
   description: string;
   observableOutcome: string;
   stopReason?: AttemptStopReason;
   observedOutcome?: string;
+  /** Number of source events before a large investigation payload was sampled. */
+  totalEvents?: number;
   events: Array<Pick<ActionEvent, 'id' | 'action' | 'expectedChange' | 'observedChange' | 'result' | 'inference'>>;
 }
 
@@ -103,6 +107,13 @@ export interface InvestigationInput {
   knowledge: DiscoveryKnowledge;
   coverage: ReportCoverage;
   attempts: AttemptSummary[];
+  /** Bounded aggregates of recorded result screens and replay-verified stall episodes for synthesis. */
+  reportFacts?: {
+    scoredRounds: { total: number; wins: number; losses: number; unknown: number; verifiedScores: number;
+      highestScore?: number; medianScore?: number; distribution: { label: string; count: number }[] };
+    suspectedStalls: { attemptId: AttemptId; kind: 'movement' | 'control'; observation: string; eventIds: EventId[] }[];
+    totalStallSessions: number;
+  };
   /** Replay-verified saved actions eligible for citations in this request. */
   eligibleEventIds?: EventId[];
   /** Ephemeral feedback for a bounded synthesis retry. Never persisted in a run. */
@@ -112,6 +123,8 @@ export interface InvestigationInput {
 
 export interface FollowUpDraft extends ScenarioDraft {
   rationale: string;
+  basisAttemptId?: AttemptId;
+  basisEventId?: EventId;
 }
 
 export interface MoveCandidate {

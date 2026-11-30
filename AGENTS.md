@@ -18,6 +18,7 @@
 - Keep metrics local, distinguish host and runner measurements, and count inference requests once across multi-action decisions and report retries.
 - Keep discovery sequential. Queue scored scenarios within one run, merge checkpoints by attempt ID, and share only finished plays as hints.
 - Give each attempt a fresh browser context. Keep models on visible game frames and ordinary input. Persist partial evidence after Stop and retry cloud reporting from saved checkpoints.
+- Reserve follow-ups sequentially within the saved run budget. Keep earlier follow-up evidence available to the cloud report and the local brief. Report retries must reuse completed attempts.
 - Keep progression memory tied to a visible observation and applied inputs. Preserve the per-action evidence when multiple inputs share a decision.
 - Keep local profiles (`.first-five/`), run media (`runs/`), demo video renders, and live configuration (`.env`) out of Git. Use the SDK-reported `response.inferenceSource` for inference provenance and verified event references for report citations.
 

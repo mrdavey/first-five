@@ -2492,3 +2492,124 @@ test('exercises actual investigator-to-FirebaseInferenceAdapter correction reque
   assert.deepEqual(cleanAfterExhaustion.report?.findings, []);
   assert.deepEqual(cleanAfterExhaustion.report?.leads, []);
 });
+
+test('runs distinct evidence-backed follow-ups up to budget and retries cloud synthesis without more gameplay', async () => {
+  const run = makeScoredFixtureRun({ scoredCount: 11, phase: 'scored' });
+  run.limits.maxFollowUps = 2;
+  const store = new StrictMemoryRunStore();
+  store.seed(run);
+  const played: AttemptId[] = [];
+  const purposes: string[] = [];
+  let reports = 0;
+  const investigator = createCloudInvestigator({
+    store,
+    async player({ attemptId, scenario }) {
+      played.push(attemptId);
+      return {
+        id: attemptId, scenarioId: scenario.id, startedAt: isoAt(92),
+        observations: [], evidence: [], events: [], decisions: 1,
+        outcome: { stopReason: 'completed', observedOutcome: scenario.observableOutcome, endedAt: isoAt(94) },
+      };
+    },
+    inference: {
+      async prepareDevice() { return { state: 'ready' }; },
+      async generate(request) {
+        purposes.push(request.purpose);
+        if (request.purpose === 'follow-up') {
+          const previous = request.input.attempts.filter(a => a.kind === 'follow-up');
+          assert.deepEqual(previous.map(a => a.attemptId), played);
+          return { output: previous.length ? {
+            description: 'Scroll the scoreboard sideways.', observableOutcome: 'The score label remains legible.',
+            rationale: 'Investigate score label flicker.', basisAttemptId: 'attempt_scored_11', basisEventId: 'event_scored_11_act',
+          } : {
+            description: 'Open Help and click Close.', observableOutcome: 'Help closes.',
+            rationale: 'Investigate the Help overlay.', basisAttemptId: 'attempt_scored_4', basisEventId: 'event_scored_4_act',
+          }, trace: CLOUD_TRACE };
+        }
+        if (request.purpose === 'report') {
+          assert.equal(request.route, 'cloud-only');
+          assert.deepEqual(request.input.attempts.filter(a => a.kind === 'follow-up').map(a => a.attemptId), played);
+          if (++reports === 1) throw new Error('Report service unavailable.');
+          return { output: { summary: 'Tested Help and score display.', findings: [], leads: [], limitations: [] }, trace: CLOUD_TRACE };
+        }
+        throw new Error('Device brief unavailable.');
+      },
+    },
+  });
+  const failed = await investigator.investigate(run, { signal: new AbortController().signal });
+  assert.equal(failed.failure?.stage, 'report');
+  assert.equal(played.length, 2);
+  assert.equal(new Set(played).size, 2);
+  const completed = await investigator.retryReport(run.id, { signal: new AbortController().signal });
+  assert.equal(completed.phase, 'completed');
+  assert.equal(completed.report?.inference.source, 'cloud');
+  assert.equal(completed.report?.coverage.followUpAttempts, 2);
+  assert.deepEqual(purposes, ['follow-up', 'follow-up', 'report', 'report', 'report-brief']);
+  assert.deepEqual(completed.followUpHistory?.map(r => [r.attemptId, r.basisEventId]), [[played[0], 'event_scored_4_act']]);
+});
+
+for (const [name, proposal, expectedReason] of [
+  ['reworded question', { description: 'Press Space again.', observableOutcome: 'Check whether the gate opens.', basisAttemptId: 'attempt_scored_2' }, /repeated a question/],
+  ['reused observation', { description: 'Examine the locked entrance.', observableOutcome: 'Determine if the door unlatches.', basisAttemptId: 'attempt_scored_1', basisEventId: 'event_scored_1_act' }, /already investigated/],
+  ['missing basis', { description: 'Search for new doors.', observableOutcome: 'Another exit is visible.' }, /did not cite/],
+  ['invented basis', { description: 'Inspect a portal.', observableOutcome: 'Portal appears.', basisAttemptId: 'attempt_unknown' }, /did not cite/],
+  ['unowned action', { description: 'Try the gate.', observableOutcome: 'The gate swings.', basisAttemptId: 'attempt_scored_2', basisEventId: 'event_scored_1_act' }, /outside its supporting attempt/],
+] as const) {
+  test(`ends further selection on a ${name}, retaining the first follow-up for cloud synthesis`, async () => {
+    const run = makeScoredFixtureRun({ scoredCount: 2 });
+    run.limits.maxFollowUps = 5;
+    const store = new StrictMemoryRunStore();
+    store.seed(run);
+    let played = 0;
+    const investigator = createCloudInvestigator({
+      store,
+      async player({ attemptId, scenario }) {
+        played++;
+        return { id: attemptId, scenarioId: scenario.id, startedAt: isoAt(92), observations: [], evidence: [], events: [], decisions: 1,
+          outcome: { stopReason: 'completed', observedOutcome: 'The gate stayed closed.', endedAt: isoAt(94) } };
+      },
+      inference: {
+        async prepareDevice() { return { state: 'ready' }; },
+        async generate(request) {
+          if (request.purpose === 'follow-up') return { output: { rationale: 'Check the lock.', ...(played ? proposal : {
+            description: 'Use the Space key.', observableOutcome: 'The gate opens.',
+            basisAttemptId: 'attempt_scored_1', basisEventId: 'event_scored_1_act',
+          }) }, trace: CLOUD_TRACE };
+          if (request.purpose === 'report') {
+            assert.equal(request.input.coverage.followUpAttempts, 1);
+            assert.equal(request.input.attempts.at(-1)?.kind, 'follow-up');
+            return { output: { summary: 'Checked the lock.', findings: [], leads: [], limitations: [] }, trace: CLOUD_TRACE };
+          }
+          throw new Error('Device brief unavailable.');
+        },
+      },
+    });
+    const result = await investigator.investigate(run, { signal: new AbortController().signal });
+    assert.equal(result.phase, 'completed');
+    assert.equal(played, 1);
+    assert.equal(result.followUp.status, 'skipped');
+    assert.match(result.followUp.reason, expectedReason);
+    assert.equal(result.followUpHistory?.length, 1);
+  });
+}
+
+test('a zero follow-up budget goes directly from scored play to cloud synthesis', async () => {
+  const run = makeScoredFixtureRun({ scoredCount: 2, phase: 'scored' });
+  run.limits.maxFollowUps = 0;
+  const store = new StrictMemoryRunStore();
+  store.seed(run);
+  const purposes: string[] = [];
+  const completed = await investigateRun(run, {
+    store, inference: {
+      async prepareDevice() { return { state: 'ready' }; },
+      async generate(request) {
+        purposes.push(request.purpose);
+        if (request.purpose !== 'report') throw new Error('Device brief unavailable.');
+        return { output: { summary: 'Scored rounds complete.', findings: [], leads: [], limitations: [] }, trace: CLOUD_TRACE };
+      },
+    },
+  }, { signal: new AbortController().signal });
+  assert.equal(completed.phase, 'completed');
+  assert.equal(completed.report?.coverage.followUpAttempts, 0);
+  assert.deepEqual(purposes, ['report', 'report-brief']);
+});

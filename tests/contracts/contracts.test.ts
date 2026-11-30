@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   CONTROLLER_BRIDGE_VERSION, DEFAULT_RUN_LIMITS, INPUT_LIMITS, assertCloudFramePolicy, createId,
-  gameActionSchema, getReportCoverage, getReportNextStep, isRecordId, modelOutputSchemas, normalizeRunInput,
+  gameActionSchema, getFollowUpBudget, getFollowUpRequests, getReportCoverage, getReportNextStep, isRecordId, modelOutputSchemas, normalizeRunInput,
   parseModelOutput, parseReportCorrection, requiresDeviceOnly, resolveReplayEvidence, validateReportDraft,
   validateScenarioBatch,
 } from '../../src/contracts/index.ts';
 import type { BridgeRequest, EventId, InferenceRequest, ReportCorrectionFeedback } from '../../src/contracts/index.ts';
-import { COMBINED_INPUT_EXAMPLE, RUN_EXAMPLES } from '../../src/contracts/examples.ts';
+import { COMBINED_INPUT_EXAMPLE, RUN_EXAMPLES, SECOND_FOLLOW_UP_EXAMPLE } from '../../src/contracts/examples.ts';
 import { z } from 'zod';
 
 test('accepts URL-only localhost and public games, with configurable attempt budgets', () => {
@@ -40,6 +40,12 @@ test('accepts URL-only localhost and public games, with configurable attempt bud
   }
   for (const scoredAttempts of [0, 1_001, 2.5]) {
     assert.throws(() => normalizeRunInput({ gameUrl: 'https://games.example/', limits: { scoredAttempts } }));
+  }
+  for (const maxFollowUps of [0, 1, 3, 20]) {
+    assert.equal(normalizeRunInput({ gameUrl: 'https://games.example/', limits: { maxFollowUps } }).limits.maxFollowUps, maxFollowUps);
+  }
+  for (const maxFollowUps of [-1, 0.5, 21, '3']) {
+    assert.throws(() => normalizeRunInput({ gameUrl: 'https://games.example/', limits: { maxFollowUps } }));
   }
 });
 
@@ -95,6 +101,10 @@ test('checks game decisions and distinct scored plans from untrusted model outpu
   assert.deepEqual(parseModelOutput('play', { type: 'finish', outcome: 'loss', detail: 'Game over.' }),
     { type: 'finish', outcome: 'loss', detail: 'Game over.' });
   assert.equal(parseModelOutput('follow-up', null), null);
+  const question = { description: 'Dismiss Help with Escape', observableOutcome: 'The board returns.',
+    rationale: 'The Close button left Help open.', basisAttemptId: 'attempt_help', basisEventId: 'event_help_close' };
+  assert.deepEqual(parseModelOutput('follow-up', question), question);
+  assert.throws(() => parseModelOutput('follow-up', { ...question, basisEventId: 'action_help_close' }));
 
   const drafts = [
     { description: 'Open   Help', observableOutcome: 'Help is visible.' },
@@ -190,6 +200,37 @@ test('report retries resume from saved investigation checkpoints without replayi
   assert.equal(getReportNextStep({
     ...RUN_EXAMPLES.reporting, followUp, attempts: [...attempts.slice(0, -1), partial],
   }), null);
+});
+
+test('counts reservations across retries and only reopens an investigation with budget remaining', () => {
+  const run = SECOND_FOLLOW_UP_EXAMPLE;
+  const [first, second] = getFollowUpRequests(run);
+  assert.ok(first && second);
+  assert.equal(getReportNextStep(run), 'run-follow-up');
+  assert.equal(getReportCoverage(run).followUpAttempts, 1);
+  assert.equal(getFollowUpBudget(RUN_EXAMPLES.reporting), 1);
+  assert.equal(getReportNextStep({ ...RUN_EXAMPLES.investigating,
+    limits: { ...run.limits, maxFollowUps: 0 } }), 'synthesize');
+
+  const result = { ...run.attempts.at(-1)!, id: second.attemptId, scenarioId: second.scenario.id };
+  const played = { ...run, attempts: [...run.attempts, result] };
+  assert.equal(getReportCoverage(played).followUpAttempts, 2);
+  assert.equal(getReportNextStep(played), 'request-follow-up');
+  assert.equal(getReportNextStep({ ...played, limits: { ...run.limits, maxFollowUps: 2 } }), 'synthesize');
+  assert.equal(getReportNextStep({ ...played, phase: 'reporting' }), 'synthesize');
+  assert.equal(getReportNextStep({ ...played, phase: 'failed',
+    failure: { stage: 'report', retryable: true, message: 'Cloud timed out' } }), 'synthesize');
+  assert.equal(getReportNextStep({ ...played, phase: 'failed',
+    failure: { stage: 'investigation', retryable: true, message: 'Cloud timed out' } }), 'request-follow-up');
+
+  const next = { ...played, followUpHistory: [first, second], followUp: { status: 'pending' } as const };
+  assert.equal(getReportNextStep(next), 'request-follow-up');
+  assert.equal(getReportNextStep({ ...next, followUp: { status: 'skipped', reason: 'No new lead.' } }), 'synthesize');
+  assert.equal(getReportNextStep({ ...played, limits: { ...run.limits, maxFollowUps: 1 } }), null);
+  assert.equal(getReportNextStep({ ...run, followUpHistory: [first, first] }), null);
+  assert.equal(getReportNextStep({ ...run, followUpHistory: [second] }), null);
+  assert.equal(getReportNextStep({ ...run, attempts: run.attempts.filter(a => a.id !== first.attemptId) }), null);
+  assert.equal(getReportNextStep({ ...run, attempts: [...run.attempts, { ...result, scenarioId: first.scenario.id }] }), null);
 });
 
 test('validates shared report correction feedback and rejects untyped or out-of-range retries', () => {

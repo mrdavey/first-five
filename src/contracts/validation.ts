@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { DEFAULT_ALLOW_CLOUD_FRAMES, DEFAULT_RUN_LIMITS, DISCOVERY_ATTEMPT_COUNT, MAX_RUN_LIMITS, isRecordId } from './records.ts';
+import { DEFAULT_ALLOW_CLOUD_FRAMES, DEFAULT_RUN_LIMITS, DISCOVERY_ATTEMPT_COUNT, MAX_RUN_LIMITS, getFollowUpBudget, getFollowUpRequests, isRecordId } from './records.ts';
 import type { InferenceOutputs, InferenceRequest, ReportCorrectionFeedback } from './ports.ts';
 import type {
   ActionEvent, AttemptRecord, EventId, EvidenceFile, GameAction, ReportCoverage,
@@ -47,6 +47,7 @@ const runInputSchema: z.ZodType<RunInput> = z.strictObject({
   limits: z.strictObject({
     concurrency: z.union([z.literal('auto'), z.number().int().positive()]).optional(),
     scoredAttempts: z.number().int().min(1).max(MAX_RUN_LIMITS.scoredAttempts).optional(),
+    maxFollowUps: z.number().int().min(0).max(MAX_RUN_LIMITS.maxFollowUps).optional(),
     maxDecisionsPerAttempt: z.number().int().min(1).max(MAX_RUN_LIMITS.maxDecisionsPerAttempt).optional(),
     maxAttemptMs: z.number().int().min(1).max(MAX_RUN_LIMITS.maxAttemptMs).optional(),
   }).optional(),
@@ -57,6 +58,7 @@ export function normalizeRunInput(value: unknown): Pick<RunRecord, 'input' | 'li
   const resolved: RunLimits = {
     concurrency: limits?.concurrency ?? DEFAULT_RUN_LIMITS.concurrency,
     scoredAttempts: limits?.scoredAttempts ?? DEFAULT_RUN_LIMITS.scoredAttempts,
+    maxFollowUps: limits?.maxFollowUps ?? DEFAULT_RUN_LIMITS.maxFollowUps,
     maxDecisionsPerAttempt: limits?.maxDecisionsPerAttempt ?? (mode === 'progression' ? 100 : DEFAULT_RUN_LIMITS.maxDecisionsPerAttempt),
     maxAttemptMs: limits?.maxAttemptMs ?? (mode === 'progression' ? 300_000 : DEFAULT_RUN_LIMITS.maxAttemptMs),
   };
@@ -122,7 +124,11 @@ export const modelOutputSchemas: { [Purpose in keyof InferenceOutputs]: z.ZodTyp
       previousObservedChange: text.optional(),
     }),
   ]),
-  'follow-up': scenario.extend({ rationale: text }).nullable(),
+  'follow-up': scenario.extend({
+    rationale: text,
+    basisAttemptId: z.templateLiteral(['attempt_', z.string()]).refine(id => isRecordId('attempt', id)).optional(),
+    basisEventId: eventId.optional(),
+  }).nullable(),
   report: z.strictObject({
     summary: text,
     findings: z.array(finding).max(MAX_FINDINGS),
@@ -227,10 +233,12 @@ export function getReportCoverage(run: RunRecord): ReportCoverage {
     discoveryAttempts: 0, scoredAttempts: 0, followUpAttempts: 0, stopReasons: {},
   };
   const scenarios = new Map(run.scenarios.map(({ id, kind }) => [id, kind]));
+  const reservations = new Map(getFollowUpRequests(run).map(r => [r.attemptId, r.scenario.id]));
   for (const attempt of run.attempts) {
     if (!attempt.outcome) continue;
     const kind = scenarios.get(attempt.scenarioId);
     if (kind === undefined) throw new Error(`Unknown scenario: ${attempt.scenarioId}`);
+    if (kind === 'follow-up' && reservations.get(attempt.id) !== attempt.scenarioId) continue;
     if (kind === 'discovery') coverage.discoveryAttempts++;
     if (kind === 'scored') coverage.scoredAttempts++;
     if (kind === 'follow-up') coverage.followUpAttempts++;
@@ -242,6 +250,35 @@ export function getReportCoverage(run: RunRecord): ReportCoverage {
 
 export type ReportNextStep = 'request-follow-up' | 'run-follow-up' | 'synthesize' | 'done';
 
+function nextFollowUpStep(run: RunRecord): ReportNextStep | null {
+  const budget = getFollowUpBudget(run);
+  const requests = getFollowUpRequests(run);
+  const reserved = new Map(requests.map(request => [request.attemptId, request.scenario.id]));
+  const scenarioIds = new Set(reserved.values());
+  if (!Number.isInteger(budget) || budget < 0 || budget > MAX_RUN_LIMITS.maxFollowUps ||
+      requests.length > budget || reserved.size !== requests.length || scenarioIds.size !== requests.length) return null;
+
+  const planned = run.scenarios.filter(scenario => scenario.kind === 'follow-up');
+  const plannedIds = new Set(planned.map(scenario => scenario.id));
+  if (plannedIds.size !== planned.length || requests.some(request => !plannedIds.has(request.scenario.id))) return null;
+  // A player can finish early between saving a reservation and opening its browser.
+  if (!run.endedEarly && planned.length !== requests.length) return null;
+  const completed = new Set<AttemptRecord['id']>();
+  for (const attempt of run.attempts) {
+    if (!reserved.has(attempt.id) && !plannedIds.has(attempt.scenarioId)) continue;
+    if (reserved.get(attempt.id) !== attempt.scenarioId || !attempt.outcome || completed.has(attempt.id)) return null;
+    completed.add(attempt.id);
+  }
+  if (run.followUpHistory?.some(request => !completed.has(request.attemptId))) return null;
+
+  const current = run.followUp;
+  const reporting = run.endedEarly || run.phase === 'reporting' || (run.phase === 'failed' && run.failure?.stage === 'report');
+  if (current.status === 'skipped') return 'synthesize';
+  if (current.status === 'completed' && !completed.has(current.request.attemptId)) return null;
+  if (current.status === 'requested' && !completed.has(current.request.attemptId)) return reporting ? null : 'run-follow-up';
+  return requests.length === budget || reporting ? 'synthesize' : 'request-follow-up';
+}
+
 /** A retry starts at the first missing investigation checkpoint. */
 export function getReportNextStep(run: RunRecord): ReportNextStep | null {
   if (run.phase === 'completed' && run.report) return 'done';
@@ -251,11 +288,7 @@ export function getReportNextStep(run: RunRecord): ReportNextStep | null {
 
   if (run.endedEarly) {
     if (!run.knowledge || !['reporting', 'failed'].includes(run.phase) || !run.attempts.every(a => a.outcome)) return null;
-    const followUp = run.followUp;
-    if (followUp.status === 'skipped') return 'synthesize';
-    if (followUp.status !== 'pending' && run.attempts.some(a =>
-      a.id === followUp.request.attemptId && a.scenarioId === followUp.request.scenario.id)) return 'synthesize';
-    return null;
+    return nextFollowUpStep(run);
   }
   const coverage = getReportCoverage(run);
   if (!run.knowledge || coverage.discoveryAttempts !== (run.demonstration ? 1 : DISCOVERY_ATTEMPT_COUNT) ||
@@ -265,20 +298,5 @@ export function getReportNextStep(run: RunRecord): ReportNextStep | null {
   if (planned.length !== run.limits.scoredAttempts || new Set(planned).size !== planned.length ||
       !planned.every((id) => finished.has(id))) return null;
 
-  const { followUp } = run;
-  if (coverage.followUpAttempts > 1) return null;
-  switch (followUp.status) {
-    case 'pending': return run.scenarios.some(({ kind }) => kind === 'follow-up') ? null : 'request-follow-up';
-    case 'skipped': return run.scenarios.some(({ kind }) => kind === 'follow-up') ? null : 'synthesize';
-    case 'completed':
-      return run.attempts.some(({ id, scenarioId, outcome }) =>
-        id === followUp.request.attemptId && scenarioId === followUp.request.scenario.id && outcome)
-        ? 'synthesize' : null;
-    case 'requested': {
-      const { attemptId } = followUp.request;
-      const attempt = run.attempts.find(({ id }) => id === attemptId);
-      if (attempt?.outcome && attempt.scenarioId === followUp.request.scenario.id) return 'synthesize';
-      return attempt || coverage.followUpAttempts > 0 ? null : 'run-follow-up';
-    }
-  }
+  return nextFollowUpStep(run);
 }

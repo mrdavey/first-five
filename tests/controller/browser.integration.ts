@@ -467,6 +467,17 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       await page.keyboard.press('Enter');
       const scenarios = page.getByLabel('Scenarios', { exact: true });
       await scenarios.fill('4');
+      await scenarios.press('Tab');
+      const followUps = page.getByLabel('Maximum follow-ups', { exact: true });
+      assert.equal(await followUps.evaluate(el => el === document.activeElement), true);
+      assert.equal(await followUps.inputValue(), '3');
+      await page.setViewportSize({ width: 375, height: 812 });
+      await followUps.fill('21');
+      await page.getByTestId('playtest-button').tap();
+      assert.match(await page.getByRole('alert').first().innerText(), /Maximum follow-ups must be a whole number between 0 and 20/);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await followUps.fill('0');
+      await page.setViewportSize({ width: 1280, height: 840 });
       const concurrency = page.getByLabel('Concurrent plays', { exact: true });
       assert.equal(await concurrency.inputValue(), 'auto');
       await concurrency.selectOption('manual');
@@ -538,6 +549,7 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       assert.equal(await page.getByTestId('replay-video').count(), 0);
       await page.setViewportSize({ width: 375, height: 812 });
       const rounds = page.getByRole('region', { name: 'Scored round results' });
+      assert.equal(await page.getByText('Report synthesis · Cloud Gemini', { exact: true }).isVisible(), true);
       assert.match(await rounds.innerText(), /Highest final score\s+0/);
       assert.match(await rounds.innerText(), /Final score distribution · 1 of 2 rounds/);
       await rounds.locator('summary').press('Enter');
@@ -559,6 +571,7 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
           .userActivationOnStart,
       );
       assert.equal(await page.evaluate(() => Reflect.get(window, '__testState').receivedInputs[0].mode), 'progression');
+      assert.equal(await page.evaluate(() => Reflect.get(window, '__testState').receivedInputs[0].limits.maxFollowUps), 0);
       assert.equal(activationCheck, true, 'Playtest activation must preserve userActivation');
 
       assert.match(

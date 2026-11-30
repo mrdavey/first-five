@@ -83,6 +83,7 @@ async function runPlaytest(page: Page, options: {
   scored: number;
   direct?: boolean;
   concurrency?: number;
+  maxFollowUps?: number;
   instructions?: string;
   allowCloudFrames?: boolean;
 }): Promise<void> {
@@ -99,6 +100,9 @@ async function runPlaytest(page: Page, options: {
     await page.locator('textarea[name="instructions"]').fill(options.instructions);
   }
   await page.getByLabel('Scenarios', { exact: true }).fill(String(options.scored));
+  if (options.maxFollowUps !== undefined) {
+    await page.getByLabel('Maximum follow-ups', { exact: true }).fill(String(options.maxFollowUps));
+  }
   if (options.allowCloudFrames !== undefined) {
     await page.locator('summary').filter({ hasText: 'Frame sharing' }).click();
     await page.getByLabel('Share selected game frames with Cloud Gemini').setChecked(options.allowCloudFrames);
@@ -236,7 +240,8 @@ test('broken fixture: one autonomous discovery attempt, 20 scored attempts, one 
     const peak = Math.max(...intervals.map(({ firstFrame }) =>
       intervals.filter(other => other.firstFrame <= firstFrame && other.close > firstFrame).length));
     assert.equal(peak, 5, 'five recording contexts were simultaneously playing');
-    assert.equal(run.followUp.status, 'completed');
+    assert.equal(run.report?.coverage.followUpAttempts, 1);
+    assert.equal(run.limits.maxFollowUps, 3, 'repeating the first proposal does not spend the remaining budget');
     assert.equal(contextOpenings(session.root, run.id), 22,
       'discovery + scored + follow-up each open exactly one game context');
     assert.equal(run.report?.findings.length, 1);
@@ -292,14 +297,14 @@ test('direct start learns the clean twin without a demonstration or control hint
   }
 });
 
-test('reopened run retries only the report and cites the saved follow-up evidence', {
+test('reopened run retries cloud reporting with evidence from two budgeted follow-ups and no additional play', {
   timeout: 300_000,
 }, async () => {
-  const session = await openSession('failReportOnce=1&rejectOnce=1&actionDelayMs=120');
+  const session = await openSession('failReportOnce=1&rejectOnce=1&investigateTile=1&actionDelayMs=120');
   try {
     await runPlaytest(session.page, {
       gameUrl: `${fixtureUrl}/tap-b?seed=1`,
-      scored: 2,
+      scored: 2, maxFollowUps: 2,
       instructions: 'Close the Help dialog with the visible x button.',
     });
     await session.page.getByTestId('retry-report-button').waitFor({ state: 'visible', timeout: 240_000 });
@@ -307,7 +312,7 @@ test('reopened run retries only the report and cites the saved follow-up evidenc
     assert.equal(failed.phase, 'failed');
     assert.equal(failed.failure?.stage, 'report');
     const opened = contextOpenings(session.root, failed.id);
-    assert.equal(opened, 4, '1 discovery + 2 scored + 1 saved follow-up');
+    assert.equal(opened, 5, '1 discovery + 2 scored + 2 saved follow-ups');
 
     await session.page.getByLabel('Recent runs').selectOption(failed.id);
     await session.page.getByTestId('retry-report-button').click();
@@ -317,6 +322,10 @@ test('reopened run retries only the report and cites the saved follow-up evidenc
     assert.equal(contextOpenings(session.root, retried.id), opened,
       'report retry opens zero additional game contexts');
     assert.equal(retried.report?.findings.length, 1);
+    assert.equal(retried.report?.coverage.followUpAttempts, 2);
+    assert.equal(retried.report?.inference.source, 'cloud');
+    assert.equal(retried.report?.brief?.source, 'device');
+    assert.match(retried.report!.brief!.tested, /2 follow-up sessions/);
     const followUp = retried.attempts.find((attempt) =>
       retried.scenarios.find((scenario) => scenario.id === attempt.scenarioId)?.kind === 'follow-up');
     assert.ok(followUp?.outcome, 'the saved follow-up attempt is reused');

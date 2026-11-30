@@ -87,7 +87,10 @@ export function Findings({ run, reader, regenerateBrief }: EvidenceProps & { reg
         </dl>
         {notice && <p role="status">{notice}</p>}
       </article>
-      <p className="ff-accent">{count} {count === 1 ? 'finding' : 'findings'}</p>
+      <div className="ff-actions">
+        <p className="ff-accent">{count} {count === 1 ? 'finding' : 'findings'}</p>
+        <small className="ff-muted">Report synthesis · Cloud Gemini</small>
+      </div>
       {count === 0 && <h2 data-testid="empty-findings">{run.report.leads.length
         ? (run.report.leads.length === 1 ? 'One observation to investigate' : `${run.report.leads.length} observations to investigate`)
         : limited ? 'Limited gameplay coverage' : 'No reproducible defects found'}</h2>}
@@ -191,6 +194,7 @@ function AttemptEvidence({ row, run, reader }: EvidenceProps & { row: AttemptRow
   const replay = selected && row.replayEvents[selected.index];
   return (
     <div className="ff-stack">
+      {row.rationale && <p><strong>Why this follow-up ran</strong> · {row.rationale}</p>}
       <p><strong>Expected</strong> · {row.observableOutcome}</p>
       {goal && goalFrame && reader && <FrameDisclosure key={goalFrame} runId={run.id} frameId={goalFrame} reader={reader}
         label="Goal source" alt="Game screen that supplied the goal" quote={goal.text} />}

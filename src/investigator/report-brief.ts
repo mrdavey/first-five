@@ -4,6 +4,7 @@ import type {
 } from '../contracts/index.ts';
 import { formatGameAction, visibleGameKeys } from '../game-controls.ts';
 import { scoredRoundResults } from './round-results.ts';
+import { terminalAttempts } from './play-coverage.ts';
 import { untilAborted } from '../campaign/model.ts';
 
 type Choices = ReportBriefSections<string[]>;
@@ -22,12 +23,10 @@ export function briefChoices(run: RunRecord, draft: ReportDraft, coverage: PlayC
   const tally = { scored: 0, 'follow-up': 0, discovery: 0 };
   let testerFailures = 0;
   const kinds = new Map(run.scenarios.map(s => [s.id, s.kind]));
-  for (const attempt of run.attempts) {
-    const kind = kinds.get(attempt.scenarioId);
-    if (!attempt.outcome || !kind || kind === 'discovery' && !run.endedEarly) continue;
-    if (kind === 'follow-up' && (run.followUp.status !== 'completed' || run.followUp.request.attemptId !== attempt.id)) continue;
+  for (const attempt of terminalAttempts(run)) {
+    const kind = kinds.get(attempt.scenarioId)!;
     tally[kind]++;
-    if (['model-error', 'browser-error'].includes(attempt.outcome.stopReason)) testerFailures++;
+    if (['model-error', 'browser-error'].includes(attempt.outcome!.stopReason)) testerFailures++;
     const owned = new Set(attempt.evidence.filter(e => e.kind === 'frame' && e.attemptId === attempt.id).map(e => e.id));
     const result = attempt.observations.findLast(o => o.result && owned.has(o.frameId))?.result;
     if (result && results.size < 4) results.add('Result screen: ' + sentence(clip(result.summary, 105)));

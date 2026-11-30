@@ -1,5 +1,5 @@
 import {
-  assertCloudFramePolicy, createId, MAX_CLOUD_FRAMES, getReportCoverage, getReportNextStep, isRecordId,
+  assertCloudFramePolicy, createId, MAX_CLOUD_FRAMES, getFollowUpBudget, getFollowUpRequests, getReportCoverage, getReportNextStep, isRecordId,
   parseModelOutput, buildReplayIndex, validateReportDraft,
 } from '../contracts/index.ts';
 import type {
@@ -8,6 +8,7 @@ import type {
 } from '../contracts/index.ts';
 import { briefChoices, createReportBrief } from './report-brief.ts';
 import { auditReport, describePlayCoverage, recoveryTarget } from './play-coverage.ts';
+import { reviewFollowUp } from './follow-up.ts';
 import { createBrowserFollowUpPlayer } from './player.ts';
 import {
   ensureReportStartupLimitation, hasInteractiveAction, isPersistentStartupFailureAttempt,
@@ -178,25 +179,22 @@ function buildReportCorrectionFeedback(options: {
 
 function finalizeReportDraft(run: RunRecord, draft: ReportDraft): ReportDraft {
   const report = ensureReportStartupLimitation(draft, run.attempts);
-  if (run.endedEarly) return { ...report, limitations: [...new Set([...report.limitations,
-    'The player ended the playtest early. Coverage includes only the recorded attempts.'])] };
-  if (run.followUp.status !== 'completed') return report;
-
-  const { attemptId, scenario } = run.followUp.request;
-  const attempt = run.attempts.find((item) => item.id === attemptId && item.scenarioId === scenario.id);
-  if (!attempt?.outcome || hasInteractiveAction(attempt.events)) return report;
-
-  // Older checkpoints recorded a finish on a loading screen as a loss.
-  const { stopReason, observedOutcome } = attempt.outcome;
-  const startupLoss = stopReason === 'loss' && isStartupOrLoadFailureFinish({
-    type: 'finish', outcome: stopReason, detail: observedOutcome,
-  });
-  if (!startupLoss && !isPersistentStartupFailureAttempt(attempt)) return report;
-
-  const description = compactSummaryText(scenario.description);
-  const limitation = `The requested follow-up “${description}” remained untested because the attempt ended during startup before any interactive input was applied.`;
-  if (report.limitations.includes(limitation)) return report;
-  return { ...report, limitations: [...report.limitations, limitation] };
+  const limitations = new Set(report.limitations);
+  if (run.endedEarly) limitations.add('The player ended the playtest early. Coverage includes only the recorded attempts.');
+  for (const { attemptId, scenario } of getFollowUpRequests(run)) {
+    const attempt = run.attempts.find(item => item.id === attemptId && item.scenarioId === scenario.id);
+    if (!attempt?.outcome || hasInteractiveAction(attempt.events)) continue;
+    // Older checkpoints recorded a finish on a loading screen as a loss.
+    const { stopReason, observedOutcome } = attempt.outcome;
+    const startupLoss = stopReason === 'loss' && isStartupOrLoadFailureFinish({
+      type: 'finish', outcome: stopReason, detail: observedOutcome,
+    });
+    if (startupLoss || isPersistentStartupFailureAttempt(attempt)) {
+      const description = compactSummaryText(scenario.description);
+      limitations.add(`The requested follow-up “${description}” remained untested because the attempt ended during startup before any interactive input was applied.`);
+    }
+  }
+  return { ...report, limitations: [...limitations] };
 }
 
 function stripFailure(run: RunRecord): Omit<RunRecord, 'failure'> {
@@ -326,7 +324,7 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
 
     if (allowScoredTransition && current.phase === 'scored') {
       const candidate: RunRecord = { ...current, phase: 'investigating' };
-      if (getReportNextStep(candidate) !== 'request-follow-up') {
+      if (getReportNextStep(candidate) === null) {
         throw new Error('Run cannot enter cloud investigation until discovery and scored play finish.');
       }
       if (options.signal.aborted) {
@@ -355,17 +353,31 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
 
       if (step === 'request-follow-up') {
         try {
-          if (current.phase !== 'investigating' || current.failure !== undefined) {
-            current = await saveCheckpoint(current, { phase: 'investigating' }, options, true);
+          if (current.followUp.status === 'requested' || current.followUp.status === 'completed') {
+            // A player may have checkpointed its terminal outcome before the controller
+            // recorded completion. Archive that reservation before selecting the next.
+            const followUpHistory = getFollowUpRequests(current);
+            const previousId = current.followUp.request.attemptId;
+            const previous = current.attempts.find(a => a.id === previousId);
+            if (previous?.outcome && ['browser-error', 'model-error'].includes(previous.outcome.stopReason) &&
+                !hasInteractiveAction(previous.events)) {
+              current = await saveCheckpoint(current, { phase: 'reporting', followUpHistory, followUp: {
+                status: 'skipped', reason: 'Follow-ups stopped because the tester could not interact with the game.',
+              } }, options);
+              continue;
+            }
+            current = await saveCheckpoint(current, { phase: 'investigating', followUpHistory, followUp: { status: 'pending' } }, options);
+          } else if (current.phase !== 'investigating' || current.failure !== undefined) {
+            current = await saveCheckpoint(current, { phase: 'investigating' }, options);
           }
 
           const target = recoveryTarget(current);
           let draft: ReturnType<typeof parseModelOutput<'follow-up'>> = target ?? null;
+          let skipReason = 'Cloud investigation requested no follow-up scenario.';
           let selection: Pick<FollowUpRequest, 'inference' | 'selectedBy'> = { selectedBy: target?.selectedBy ?? 'visible-failure' };
           if (!target) {
             const input = await buildInvestigationInput({
               run: current,
-              includeFollowUp: false,
               ...(loadFrame ? { loadFrame } : {}),
               cachedFrames,
               ...(maxSelectedEventPairs !== undefined ? { maxEventPairs: maxSelectedEventPairs } : {}),
@@ -395,6 +407,13 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
 
             draft = parseModelOutput('follow-up', reply.output);
             selection = { inference: cloudTrace };
+            if (draft) {
+              const reason = reviewFollowUp(current, draft, input.attempts);
+              if (reason) {
+                skipReason = reason;
+                draft = null;
+              }
+            }
           }
           if (draft === null) {
             current = await saveCheckpoint(
@@ -403,7 +422,7 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
                 phase: 'reporting',
                 followUp: {
                   status: 'skipped',
-                  reason: 'Cloud investigation requested no follow-up scenario.',
+                  reason: skipReason,
                 },
               },
               options,
@@ -414,11 +433,14 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
               scenario: {
                 id: createId('scenario'),
                 kind: 'follow-up',
+                ...(target ? { revisitOf: target.revisitOf } : {}),
                 description: draft.description,
                 observableOutcome: draft.observableOutcome,
               },
               attemptId: createId('attempt'),
               rationale: draft.rationale,
+              ...(draft.basisAttemptId ? { basisAttemptId: draft.basisAttemptId } : {}),
+              ...(draft.basisEventId ? { basisEventId: draft.basisEventId } : {}),
               ...(selection.inference ? { inference: selection.inference } : { selectedBy: selection.selectedBy === 'local-stall' ? 'local-stall' : 'visible-failure' }),
             };
 
@@ -489,7 +511,7 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
           current = await saveCheckpoint(
             current,
             {
-              phase: 'reporting',
+              phase: getFollowUpRequests(current).length < getFollowUpBudget(current) ? 'investigating' : 'reporting',
               attempts: upsertAttempt(current.attempts, attempt),
               followUp: { status: 'completed', request },
             },
@@ -523,6 +545,10 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
               options,
               true,
             );
+          } else if (current.followUp.status === 'pending' && getFollowUpBudget(current) === 0) {
+            current = await saveCheckpoint(current, { phase: 'reporting', followUp: {
+              status: 'skipped', reason: 'The follow-up budget was set to zero.',
+            } }, options);
           } else if (current.phase !== 'reporting' || current.failure !== undefined) {
             current = await saveCheckpoint(current, { phase: 'reporting' }, options, true);
           }

@@ -485,7 +485,7 @@ test('runs a saved follow-up with its reserved IDs and checkpoints its terminal 
   assert.equal(attempt?.id, request.attemptId);
   assert.equal(attempt?.scenarioId, request.scenario.id);
   assert.equal(attempt?.outcome?.stopReason, 'loss');
-  assert.equal(getReportNextStep(played), 'synthesize');
+  assert.equal(getReportNextStep(played), 'request-follow-up', 'there is budget to investigate a different question');
   assert.equal(opens.at(-1)?.attemptId, request.attemptId);
   assert.equal(closes.at(-1), request.attemptId);
   assert.deepEqual(await store.loadRun(run.id), played);

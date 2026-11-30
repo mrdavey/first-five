@@ -14,6 +14,7 @@ export interface FakeInferenceConfig {
   actionDelayMs?: number;
   rejectOnce?: boolean;
   failReportOnce?: boolean;
+  investigateTile?: boolean;
   startupMode?: boolean;
 }
 
@@ -70,6 +71,7 @@ export function readFakeConfig(search: string): FakeInferenceConfig {
     actionDelayMs: number('actionDelayMs') ?? 180,
     rejectOnce: params.get('rejectOnce') === '1',
     failReportOnce: params.get('failReportOnce') === '1',
+    investigateTile: params.get('investigateTile') === '1',
     startupMode: params.get('startupMode') === '1',
   };
 }
@@ -284,7 +286,17 @@ export function createFakeInference(config: FakeInferenceConfig): {
       const firstStuck = stuckEvents[0];
 
       if (request.purpose === 'follow-up') {
+        const previous = attempts.filter(a => a.kind === 'follow-up');
+        if (config.investigateTile && firstStuck && previous.length === 1) {
+          return reply(request, {
+            basisAttemptId: previous[0]!.attemptId,
+            description: 'Click a board tile while the overlay is visible.',
+            observableOutcome: 'Check whether a tile behind the overlay accepts pointer input and changes color.',
+            rationale: 'The previous play left the overlay visible. Its effect on board input is still unknown.',
+          });
+        }
         return reply(request, firstStuck ? {
+          basisAttemptId: attempts.find(a => a.events.some(e => e.id === firstStuck.id))?.attemptId,
           description: 'Open a fresh game context and click Close on the Help dialog again.',
           observableOutcome: 'The dialog closes and the tiles become reachable, or the dialog stays open.',
           rationale: 'Confirm whether the repeated behaviour also happens in a fresh context.',

@@ -7,7 +7,7 @@ First Five runs a React controller in a dedicated desktop Chrome profile. The No
 | `src/contracts` | Shared records, input validation, inference routes and evidence references |
 | `src/campaign` | Discover controls, plan distinct scenarios and record the results of each attempt |
 | `src/inference` | Initialize Firebase AI Logic and App Check, apply frame-sharing policy and record SDK inference provenance |
-| `src/investigator` | Review summaries in the cloud, optionally request one follow-up, validate citations and resume reporting |
+| `src/investigator` | Review evidence, schedule budgeted follow-ups, validate cloud report citations and resume reporting |
 | `src/runner` | Isolate game contexts, apply input, record WebM and PNG evidence, and store SQLite checkpoints |
 | `src/controller` | Run setup, progress, saved attempts, report and replay |
 
@@ -61,6 +61,8 @@ During progression, the runner samples luminance across the playfield and keeps 
 
 ## Report evidence
 
+New runs have a separate budget of 0–20 follow-ups, defaulting to 3. Older checkpoints retain their original budget of one. The investigator reserves one scenario and attempt ID before each play, then reviews the result before selecting another. A repeated proposal, no remaining question, a spent budget or **Finish and report** ends investigation. Completed rounds remain available to the cloud report and the on-device brief. Retrying a failed final report reuses the reserved and recorded evidence.
+
 Planning discards objective quotes copied from loading messages. During ordinary play the player reads a clock as status, including clocks rendered as buttons. A scenario about pausing or selecting a time can still target the clock.
 
 Visible system errors are saved with the observation that showed them. The player can try a visible recovery control and capture its result. A repeat in a fresh session or after an applied recovery can establish a finding with replayable evidence. A one-off error can remain a lead. The controller presents observed outcomes, milestones, endings, inputs tried, untested bindings and budget stops alongside the report. A run can exhaust its budget with limited coverage.
@@ -69,7 +71,7 @@ Report findings and leads require a replay-backed discrepancy. The investigator 
 
 Live and saved reviews count wins, losses and unknown results from finished scored rounds. The result frame must belong to the attempt. A tester completion or an unclassified ending supplies no verified win. Each round contributes at most one final score from a settled result checkpoint, matching successive ending frames, or an awarded record on the ending screen that confirms the displayed total. The distribution, highest score, median and on-device summary exclude missing scores and retain zero. Selecting a round opens its source frame.
 
-The cloud investigator receives at most 2,000 input events. Larger runs reserve events linked to shared frames, prioritize failures and distinctive observations from each attempt, and sample the rest across the timeline. The local report keeps access to the full recording.
+The cloud investigator receives at most 2,000 input events. Larger runs reserve events linked to shared frames and suspected stalls, prioritize distinctive observations from each attempt, and sample the rest across the timeline. The final synthesis also receives verified scored outcomes, score coverage, distribution, highest and median scores, and up to five replay-backed stall episodes. These text records are available when frame sharing is off. The local report keeps access to the full recording.
 
 After validating the detailed report, the investigator asks the on-device model to select a tested activity, an issue summary and a next action. The text-only request contains bounded options drawn from applied inputs, rendered results, cited findings, leads and coverage limits. The controller records device provenance only for a valid selection and SDK-confirmed on-device response. An unavailable model or invalid selection leaves the report usable with a labeled evidence summary. Completed and older reports can generate this brief from their existing evidence and update it with a revision-checked write, without additional play or cloud synthesis.
 

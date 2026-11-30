@@ -1,5 +1,5 @@
 import {
-  buildReplayIndex, getReportCoverage, isRecordId, selectCloudEvidenceAttempts,
+  buildReplayIndex, getFollowUpRequests, getReportCoverage, isRecordId, selectCloudEvidenceAttempts,
 } from '../contracts/index.ts';
 import type {
   ActionEvent, AttemptId, AttemptKind, AttemptRecord, AttemptSummary, EvidenceId, EvidenceReader,
@@ -9,6 +9,9 @@ import type {
 import type {
   EligibleReportEvent, FrameEvidence, FrameLoader, SynthesisInvestigationInput,
 } from './types.ts';
+import { describeStall } from '../campaign/stall.ts';
+import { replayableStalls } from './play-coverage.ts';
+import { scoredRoundResults, scoreDistribution } from './round-results.ts';
 
 export const DEFAULT_MAX_SELECTED_EVENT_PAIRS = 8;
 export const DEFAULT_MAX_SUMMARY_TEXT_LENGTH = 500;
@@ -23,13 +26,8 @@ export function compactSummaryText(value: string, maxLength = DEFAULT_MAX_SUMMAR
 }
 
 function isOwnedFollowUpAttempt(run: RunRecord, attempt: AttemptRecord): boolean {
-  if (run.followUp.status !== 'completed' && run.followUp.status !== 'requested') {
-    return false;
-  }
-  return (
-    attempt.id === run.followUp.request.attemptId &&
-    attempt.scenarioId === run.followUp.request.scenario.id
-  );
+  return getFollowUpRequests(run).some(({ attemptId, scenario }) =>
+    attempt.id === attemptId && attempt.scenarioId === scenario.id);
 }
 
 function isEligibleAttemptForKind(
@@ -119,6 +117,7 @@ export function summarizeAttempts(
   const seenAttemptIds = new Set<AttemptId>();
   const summaries: AttemptSummary[] = [];
   const eligibleEvents = options?.eligibleEvents;
+  const requestsByAttempt = new Map(getFollowUpRequests(run).map(request => [request.attemptId, request]));
 
   for (const attempt of run.attempts) {
     if (seenAttemptIds.has(attempt.id)) continue;
@@ -131,11 +130,15 @@ export function summarizeAttempts(
     const events = eligibleEvents
       ? attempt.events.filter((event) => eligibleEvents.get(event.id)?.attemptId === attempt.id)
       : attempt.events;
+    const request = requestsByAttempt.get(attempt.id);
+    const basisAttemptId = request?.basisAttemptId ?? request?.scenario.revisitOf;
 
     summaries.push({
       attemptId: attempt.id,
       scenarioId: scenario.id,
       kind: scenario.kind,
+      ...(basisAttemptId ? { basisAttemptId } : {}),
+      ...(request?.basisEventId ? { basisEventId: request.basisEventId } : {}),
       description: compactSummaryText(scenario.description, maxTextLength),
       observableOutcome: compactSummaryText(scenario.observableOutcome, maxTextLength),
       stopReason: attempt.outcome.stopReason,
@@ -406,11 +409,25 @@ export async function buildSynthesisInput(options: {
     ...(maxEventPairs !== undefined ? { maxEventPairs } : {}),
     ...(signal ? { signal } : {}),
   });
+  const results = scoredRoundResults(run);
+  const stalls = replayableStalls(run);
+  const suspectedStalls = stalls.slice(0, 5).flatMap(({ attempt, evidence, events }) => {
+    const eventIds = [...new Set(events.filter(id => allEligibleEvents.has(id)))].slice(0, 4);
+    if (eventIds.length < 2) return [];
+    return [{ attemptId: attempt.id, kind: evidence.kind, observation: compactSummaryText(describeStall(evidence), 240), eventIds }];
+  });
+  const reportFacts = {
+    scoredRounds: { total: results.rows.length, wins: results.wins, losses: results.losses, unknown: results.unknown,
+      verifiedScores: results.scores.length, highestScore: results.high, medianScore: results.median,
+      distribution: scoreDistribution(results.scores) },
+    suspectedStalls, totalStallSessions: stalls.length,
+  };
   const selectedAttempts = selectCloudEvidenceAttempts({
     knowledge: run.knowledge,
     coverage,
     attempts,
     frames,
+    reportFacts,
   });
   const eligibleEventIds = selectedAttempts.flatMap((summary) =>
     summary.events.map((event) => event.id),
@@ -427,9 +444,10 @@ export async function buildSynthesisInput(options: {
     input: {
       knowledge: { ...run.knowledge, limitations },
       coverage,
-      attempts,
+      attempts: selectedAttempts,
       frames,
       eligibleEventIds,
+      reportFacts,
     },
     eligibleEvents,
   };
@@ -437,7 +455,6 @@ export async function buildSynthesisInput(options: {
 
 export async function buildInvestigationInput(options: {
   run: RunRecord;
-  includeFollowUp: boolean;
   loadFrame?: FrameLoader;
   cachedFrames?: ReadonlyMap<EvidenceId, ModelImage>;
   maxEventPairs?: number;
@@ -446,7 +463,6 @@ export async function buildInvestigationInput(options: {
 }): Promise<InvestigationInput> {
   const {
     run,
-    includeFollowUp,
     loadFrame,
     cachedFrames,
     maxEventPairs,
@@ -454,23 +470,11 @@ export async function buildInvestigationInput(options: {
     signal,
   } = options;
 
-  if (includeFollowUp) {
-    const { input } = await buildSynthesisInput({
-      run,
-      ...(loadFrame ? { loadFrame } : {}),
-      ...(cachedFrames ? { cachedFrames } : {}),
-      ...(maxEventPairs !== undefined ? { maxEventPairs } : {}),
-      ...(maxSummaryTextLength !== undefined ? { maxSummaryTextLength } : {}),
-      ...(signal ? { signal } : {}),
-    });
-    return input;
-  }
-
   if (!run.knowledge) {
     throw new Error('Discovery knowledge is required before cloud investigation.');
   }
 
-  const kinds: readonly AttemptKind[] = ['scored'];
+  const kinds: readonly AttemptKind[] = ['scored', 'follow-up'];
   const coverage = getReportCoverage(run);
   const attempts = summarizeAttempts(run, kinds, maxSummaryTextLength);
   const frames = await selectInvestigationFrames({
@@ -482,10 +486,6 @@ export async function buildInvestigationInput(options: {
     ...(signal ? { signal } : {}),
   });
 
-  return {
-    knowledge: run.knowledge,
-    coverage,
-    attempts,
-    frames,
-  };
+  const input = { knowledge: run.knowledge, coverage, attempts, frames };
+  return { ...input, attempts: selectCloudEvidenceAttempts(input) };
 }
