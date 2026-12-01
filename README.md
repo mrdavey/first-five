@@ -53,7 +53,7 @@ Give an agent with access to this checkout the following prompt.
 - To run short, preplanned checks, clear **Play for progression across attempts**. **Concurrent plays** defaults to **Auto** and adjusts to your machine's capacity.
 - Choose **Finish and report** to review the evidence collected so far. Open **Recent runs** to revisit it later. If cloud reporting fails, **Retry report** reuses the saved play.
 - Open **Manage history** to select individual runs or **Select all**. Choose **Delete selected** and confirm to permanently remove their reports, screenshots, recordings, and logs. First Five keeps shared game lessons for future playtests.
-- Open **Metrics** for run time, CPU and memory use, and local and cloud requests. To inspect a saved run from the terminal, use `node bin/audit-run.ts <run-id>`. Add `--stalls` to check recorded frames for movement stalls.
+- Open **Metrics** for run time, CPU and memory use, and local and cloud requests. When goal selection fails, **Planning diagnostics** shows the affected rounds, the reason and how play continued. To inspect a saved run from the terminal, use `node bin/audit-run.ts <run-id>`. Add `--stalls` to check recorded frames for movement stalls.
 
 ## Development
 

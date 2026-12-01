@@ -992,9 +992,8 @@ test('default playthrough chooses new objectives from completed evidence and ind
   const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 3, concurrency: 1 } },
     { signal: new AbortController().signal });
   assert.equal(run.phase, 'investigating');
-  assert.deepEqual(contexts.map(c => c.completed), [0, 1, 2]);
-  assert.match(contexts[1]!.focus, /independently revisit/i);
-  assert.match(contexts[1]!.focus, /Connection lost/);
+  assert.deepEqual(contexts.map(c => c.completed), [0, 2], 'the single reproduction goal needs no model selection');
+  assert.match(run.scenarios.find(s => s.intent === 'reproduce')!.goalEvidence!.text, /Connection lost/);
   assert.ok(contexts[1]!.recent.some(e => e.observed === 'Connection lost.' && e.inputs.includes('click a visible target')));
   assert.deepEqual(run.scenarios.filter(s => s.kind === 'scored').map(s => s.intent), ['advance', 'reproduce', 'vary']);
   assert.equal(run.scenarios.find(s => s.intent === 'reproduce')!.revisitOf, run.attempts[2]!.id);
@@ -1016,8 +1015,34 @@ test('default playthrough continues under its budget when the adaptive planner c
     { signal: new AbortController().signal });
   assert.equal(run.phase, 'investigating');
   assert.equal(plans, 4);
+  assert.deepEqual(run.planningDiagnostics?.map(d => [d.firstRound, d.count, d.outcome,
+    d.requests.map(r => r.reason)]), [1, 2].map(n => [n, 1, 'fallback', Array(2).fill('Model reply did not match the scenario schema.')]));
   assert.deepEqual(run.scenarios.filter(s => s.kind === 'scored').map(s => s.intent), ['advance', 'explore']);
   assert.equal(run.attempts.length, 4);
+});
+
+test('a planning retry records the safe provider code, elapsed time and recovery beside its assigned goals', async () => {
+  let first = true;
+  const { campaign, snapshots } = createHarness(() => reply({
+    state: 'lost', then: 'observe', move: 'wait', seen: 'Game over', advance: false,
+  }), { onPlan({ input }) {
+    if (first) {
+      first = false;
+      throw Object.assign(new Error('Private token and game content'), {
+        code: 'fetch-error', customErrorData: { status: 429, response: 'private' },
+      });
+    }
+    return input.playthrough!.goalOptions!.map(choices => choices[0]);
+  } });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1 } }, { signal: new AbortController().signal });
+  const diagnostic = run.planningDiagnostics![0]!;
+  assert.equal(diagnostic.outcome, 'recovered');
+  assert.equal(diagnostic.requests[0]?.reason, 'Firebase AI error: fetch-error (HTTP 429).');
+  assert.ok(Number.isFinite(Date.parse(diagnostic.startedAt)));
+  assert.ok(diagnostic.durationMs >= diagnostic.requests[0]!.durationMs);
+  assert.doesNotMatch(JSON.stringify(diagnostic), /private/i);
+  const firstAssignment = snapshots.find(s => s.scenarios.some(goal => goal.kind === 'scored'));
+  assert.deepEqual(firstAssignment?.planningDiagnostics, run.planningDiagnostics);
 });
 
 test('a stalled adaptive plan uses the grounded default and continues the scored queue', async t => {
@@ -1046,6 +1071,11 @@ test('a stalled adaptive plan uses the grounded default and continues the scored
   assert.equal(run.phase, 'investigating');
   assert.equal(run.attempts.length, 4);
   assert.equal(run.scenarios.at(-1)?.description, expected);
+  const [diagnostic] = run.planningDiagnostics!;
+  assert.equal(diagnostic!.firstRound, 2);
+  assert.equal(diagnostic!.outcome, 'fallback');
+  assert.deepEqual(diagnostic!.requests.map(r => r.reason), ['Model reply did not match the scenario schema.', 'Planning deadline reached.']);
+  assert.ok(diagnostic!.durationMs >= 0 && diagnostic!.requests.every(r => r.durationMs >= 0));
   late.resolve([scenario]);
   await delay(0);
   assert.equal(run.scenarios.at(-1)?.description, expected);
@@ -1064,6 +1094,8 @@ test('Stop during adaptive planning preserves completed plays without starting t
     { signal: stop.signal });
   assert.equal(run.phase, 'stopped');
   assert.equal(run.scenarios.filter(s => s.kind === 'scored').length, 1);
+  assert.deepEqual(run.planningDiagnostics?.map(d => [d.firstRound, d.outcome, d.requests.map(r => r.reason)]),
+    [[2, 'cancelled', ['Planning was cancelled.']]]);
   assert.equal(run.attempts.length, 3);
   assert.ok(run.attempts.every(a => a.outcome));
 });
@@ -1120,18 +1152,21 @@ test('second discovery reads a moving guide, practices its directions, exits, an
   assert.deepEqual(run.scenarios.find(s => s.kind === 'scored')?.goalEvidence, second.observedObjectives[0]);
 });
 
-test('a model quote from a loading screen does not become the next player objective', async () => {
+test('a sole grounded objective is assigned directly while the loading-screen quote is excluded', async () => {
   const place = 'Mountain Valley';
-  let planningGoals: string[] | undefined;
+  let plans = 0;
   const { campaign } = createHarness(({ input }) => reply(input.history.length
     ? { state: 'lost', move: 'wait', then: 'observe', seen: 'Game over', advance: false }
     : { state: 'playing', move: 'Space', then: 'observe', seen: 'Opening screen', advance: false,
       objectiveQuote: place }), {
     visibleText: ['Loading ' + place + '…', 'Goal: Reach the summit.'],
-    onPlan({ input }) { planningGoals = input.knowledge.objectives; return [scenario]; },
+    onPlan() { plans++; return [scenario]; },
   });
-  await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1 } }, { signal: new AbortController().signal });
-  assert.deepEqual(planningGoals, ['Reach the summit.']);
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1 } }, { signal: new AbortController().signal });
+  assert.equal(plans, 0);
+  assert.equal(run.planningDiagnostics, undefined);
+  assert.deepEqual(run.knowledge?.objectives, ['Reach the summit.']);
+  assert.equal(run.scenarios.at(-1)?.goalEvidence?.text, 'Reach the summit.');
 });
 
 test('tries a newly advertised HUD ability on the same active frame before its prompt disappears', async () => {

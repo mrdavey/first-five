@@ -307,8 +307,21 @@ export interface RunFailure {
   retryable: boolean;
 }
 
+/** A scored planning batch that needed recovery. Raw model replies and provider messages stay transient. */
+export interface PlanningDiagnostic {
+  /** One-based ordinal of the first scored round the planner was assigning. */
+  firstRound: number;
+  count: number;
+  startedAt: string;
+  durationMs: number;
+  outcome: 'recovered' | 'fallback' | 'cancelled';
+  /** Failed or cancelled requests in call order. Successful retries are included in the batch duration. */
+  requests: Array<{ reason: string; durationMs: number }>;
+}
+
 export interface RunRecord {
   metrics?: import('./metrics.ts').RunMetrics;
+  planningDiagnostics?: PlanningDiagnostic[];
   schemaVersion: typeof RUN_SCHEMA_VERSION;
   id: RunId;
   revision: number;

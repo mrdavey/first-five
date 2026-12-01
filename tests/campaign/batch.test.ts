@@ -136,6 +136,9 @@ function fixture(
       }
       assert.equal(request.purpose, 'play');
       calls.play.push(request);
+      if (request.input.progression) {
+        return { trace, output: { state: 'lost', move: 'wait', then: 'observe', seen: 'Game over', advance: false } };
+      }
       const board = Buffer.from(request.input.image.base64, 'base64').toString();
       if (request.input.history.length) {
         assert.notEqual(board, 'opening board');
@@ -160,6 +163,18 @@ function fixture(
 
   return { campaign: createCampaign({ runner, inference, store }), calls, store };
 }
+
+test('a concurrent batch with only one available goal per slot opens both games without a planning request', async () => {
+  const { campaign, calls } = fixture();
+  const run = await campaign.start({
+    gameUrl: 'http://localhost:4173', limits: { scoredAttempts: 3, concurrency: 2 },
+  }, { signal: new AbortController().signal });
+  assert.equal(run.phase, 'investigating');
+  assert.deepEqual(calls.checkpointsOnOpen.slice(2).map(c => c.planned), [1, 3, 3]);
+  assert.equal(calls.peak, 2);
+  assert.deepEqual(calls.plan, []);
+  assert.equal(run.planningDiagnostics, undefined);
+});
 
 test('discovers the game twice, saves learned controls, then plays and checkpoints the default 20 scenarios', async () => {
   const { campaign, calls, store } = fixture();

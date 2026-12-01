@@ -58,6 +58,19 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
             <td>{counts.device}</td><td>{counts.cloud}</td><td>{counts.failed}</td><td>{counts.cancelled}</td></tr>)}</tbody>
         </table></div>}
       </>}
+      {!!run.planningDiagnostics?.length && <details>
+        <summary>Planning diagnostics <span>{run.planningDiagnostics.length}</span></summary>
+        <ol className="ff-stack ff-details">{run.planningDiagnostics.map(batch => <li key={batch.startedAt}>
+          <strong>{batch.count === 1 ? 'Round ' + batch.firstRound : 'Rounds ' + batch.firstRound + '–' + (batch.firstRound + batch.count - 1)}</strong>
+          {' · '}{formatDurationMs(batch.durationMs)}{' · '}
+          {{ recovered: 'Retry succeeded', fallback: 'Used grounded default goals', cancelled: 'Planning cancelled' }[batch.outcome]}
+          {batch.requests.length > 0 && <ul>{batch.requests.map((request, i) => <li key={i}>
+            {'Request ' + (i + 1)} · {request.reason} · {formatDurationMs(request.durationMs)}
+          </li>)}</ul>}
+        </li>)}</ol>
+      </details>}
+      {!run.planningDiagnostics && run.input.mode === 'progression' && !!metrics?.requests.plan?.failed &&
+        <p className="ff-muted">This run saved a planning failure count only.</p>}
     </section>
     <section aria-labelledby="ff-compute-heading"><h2 id="ff-compute-heading">Compute</h2>
       {compute && metrics ? <>

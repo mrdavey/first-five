@@ -1,6 +1,6 @@
 import { RUN_SCHEMA_VERSION } from './records.ts';
 import type {
-  AttemptRecord, DiscoveryKnowledge, FollowUpRequest, RunPhase, RunRecord, Scenario,
+  AttemptRecord, DiscoveryKnowledge, FollowUpRequest, PlanningDiagnostic, RunPhase, RunRecord, Scenario,
 } from './records.ts';
 import { getReportCoverage } from './validation.ts';
 
@@ -207,6 +207,11 @@ export const PROGRESSION_EXAMPLE: AttemptRecord = {
   learnedFrom: ['attempt_controls'],
   invalidReplies: 1,
   recoveredReplies: 1,
+};
+
+export const PLANNING_DIAGNOSTIC_EXAMPLE: PlanningDiagnostic = {
+  firstRound: 2, count: 2, startedAt: at(12), durationMs: 12000, outcome: 'fallback',
+  requests: [{ reason: 'Planning deadline reached.', durationMs: 12000 }],
 };
 
 /** A possible movement stall retains the real action references selected across its duration. */

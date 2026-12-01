@@ -6,13 +6,14 @@ import {
 } from '../contracts/index.ts';
 import type {
   AttemptId, AttemptRecord, AttemptSummary, BrowserRunner, DeviceStatus, DiscoveryKnowledge, InferenceAdapter,
-  InferenceRequest, RunInput, RunLimits, RunOptions, RunRecord, RunStore, Scenario, ScenarioDraft,
+  InferenceRequest, PlanningDiagnostic, RunInput, RunLimits, RunOptions, RunRecord, RunStore, Scenario, ScenarioDraft,
 } from '../contracts/index.ts';
 import { includeInstructedKeys, moveCandidates, resolveMoveDefinitions } from './moves.ts';
 import { reviewControls } from './review-controls.ts';
 import { reviewProgress } from './review-progress.ts';
 import type { FrameLoader } from '../investigator/types.ts';
 import { groundedGoalOptions, planContext } from './playthrough.ts';
+import { planningFailureReason } from './planning-diagnostic.ts';
 import { playScoredQueue } from './queue.ts';
 import { playAttempt, summarizeAttempt } from './attempt.ts';
 import { checkInferenceTrace, errorMessage, isModelDecodeError, untilAborted } from './model.ts';
@@ -231,8 +232,27 @@ export function createCampaign({
     const optionsBySlot = groundedGoalOptions(run, slots);
     context.goalOptions = optionsBySlot.map(choices => choices.map(({ description, observableOutcome }) => ({ description, observableOutcome })));
     let drafts = optionsBySlot.map(choices => choices[0]!);
+    async function admit(goals: typeof drafts, diagnostic?: PlanningDiagnostic) {
+      const batch = goals.map((draft, index) => ({
+        ...draft,
+        id: createId('scenario'), kind: 'scored' as const, intent: slots[index]!.intent,
+        ...(slots[index]!.revisitOf ? { revisitOf: slots[index]!.revisitOf } : {}),
+      }));
+      options.signal.throwIfAborted();
+      await journal.save(run => ({
+        phase: 'scored', scenarios: [...run.scenarios, ...batch],
+        ...(diagnostic ? { planningDiagnostics: [...(run.planningDiagnostics ?? []), diagnostic] } : {}),
+      }));
+      return batch;
+    }
+    if (optionsBySlot.every(choices => choices.length === 1)) return admit(drafts);
+    const startedAt = new Date().toISOString();
+    const started = performance.now();
+    const requests: PlanningDiagnostic['requests'] = [];
+    let outcome: PlanningDiagnostic['outcome'] = 'fallback';
     const signal = AbortSignal.any([options.signal, AbortSignal.timeout(PROGRESSION_PLAN_MS)]);
     for (let retry = 0; retry < MAX_PLAN_REPLIES; retry++) {
+      const requestStart = performance.now();
       try {
         const output = await generate({
           purpose: 'plan', route: 'device-preferred', allowCloudFrames: run.input.allowCloudFrames,
@@ -244,23 +264,27 @@ export function createCampaign({
         const proposed = validateScenarioBatch(output, count);
         const selected = proposed.map((draft, i) => optionsBySlot[i]!.find(option =>
           option.description === draft.description && option.observableOutcome === draft.observableOutcome));
-        if (selected.some(item => !item)) continue;
+        if (selected.some(item => !item)) throw new Error('Unknown goal selection.');
         drafts = selected.map(item => item!);
+        outcome = 'recovered';
         break;
-      } catch {
-        options.signal.throwIfAborted();
+      } catch (error) {
+        const reason = options.signal.aborted ? 'Planning was cancelled.'
+          : signal.aborted ? 'Planning deadline reached.' : planningFailureReason(error);
+        requests.push({ reason, durationMs: Math.round(performance.now() - requestStart) });
         if (signal.aborted) break;
         // Keep playing under the existing budget if the planner cannot supply a valid goal.
       }
     }
+    const diagnostic: PlanningDiagnostic = {
+      firstRound: assigned.length + 1, count, startedAt, durationMs: Math.round(performance.now() - started),
+      outcome: options.signal.aborted ? 'cancelled' : outcome, requests,
+    };
+    if (options.signal.aborted && requests.length) {
+      await journal.save(run => ({ planningDiagnostics: [...(run.planningDiagnostics ?? []), diagnostic] }));
+    }
     options.signal.throwIfAborted();
-    const batch = drafts.map((draft, index) => ({
-      ...draft,
-      id: createId('scenario'), kind: 'scored' as const, intent: slots[index]!.intent,
-      ...(slots[index]!.revisitOf ? { revisitOf: slots[index]!.revisitOf } : {}),
-    }));
-    await journal.save(run => ({ phase: 'scored', scenarios: [...run.scenarios, ...batch] }));
-    return batch;
+    return admit(drafts, requests.length ? diagnostic : undefined);
   }
 
   return {

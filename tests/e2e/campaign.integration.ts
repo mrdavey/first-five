@@ -10,6 +10,8 @@ import type { Page } from 'playwright';
 import { createServer as createViteServer } from 'vite';
 import type { ViteDevServer } from 'vite';
 import { launchController } from '../../src/runner/launcher.ts';
+import { LocalRunStore } from '../../src/runner/storage.ts';
+import { PLANNING_DIAGNOSTIC_EXAMPLE, RUN_EXAMPLES } from '../../src/contracts/examples.ts';
 import type { RunRecord } from '../../src/contracts/index.ts';
 import type { FakeInferenceState } from './fake-inference.ts';
 import { withStartupServer } from './startup-server.ts';
@@ -732,4 +734,32 @@ test('an early report drains parallel play, retries from saved evidence and reop
     assert.deepEqual(await row.locator('td').allTextContents(), ['0', '1', '1', '0']);
     assert.ok(completed.metrics!.requests.play!.device > 0);
   } finally { await session.close(); }
+});
+
+test('Metrics explains a saved planner fallback and handles older failure counts', async () => {
+  const { page, root, close } = await openSession('');
+  const store = new LocalRunStore(path.join(root, 'runs'));
+  try {
+    const run = structuredClone(RUN_EXAMPLES.completed);
+    run.revision = 0;
+    run.input.mode = 'progression';
+    run.metrics = { partial: false, computeSamples: 0, recentCompute: [],
+      requests: { plan: { device: 1, cloud: 0, failed: 1, cancelled: 0, durationMs: 180 } } };
+    await store.saveRun(run, null);
+    await page.goto(controllerBase + '?runId=' + run.id);
+    await page.getByRole('button', { name: 'Metrics', exact: true }).press('Enter');
+    await page.getByText('This run saved a planning failure count only.').waitFor();
+    run.revision++;
+    run.planningDiagnostics = [{ ...PLANNING_DIAGNOSTIC_EXAMPLE, firstRound: 1, startedAt: run.createdAt }];
+    await store.saveRun(run, 0);
+    await page.reload();
+    await page.getByRole('button', { name: 'Metrics', exact: true }).press('Enter');
+    const summary = page.locator('summary').filter({ hasText: 'Planning diagnostics' });
+    await summary.press('Enter');
+    await page.getByText('Rounds 1–2', { exact: true }).waitFor();
+    assert.match(await summary.locator('..').innerText(), /Used grounded default goals[\s\S]*Planning deadline reached\. · 12.00 s/);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await summary.press('Enter');
+    assert.equal(await page.getByText('Rounds 1–2', { exact: true }).isVisible(), false);
+  } finally { store.close(); await close(); }
 });
