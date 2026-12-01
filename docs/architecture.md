@@ -29,6 +29,8 @@ Game sound defaults to on. During an automated run, the controller can mute or u
 
 Finish and report drains active attempts before sending the saved partial coverage to cloud synthesis. Its explicit early-report checkpoint skips extra play and supports Retry report after a cloud error. Recent runs reopens completed reports from `runs/checkpoints.sqlite`. Manage history deletes the selected checkpoints in one transaction and queues their run folders for removal. The runner retries unfinished file cleanup when it opens the store. Deletion preserves shared game lessons, including lessons available only in legacy checkpoints.
 
+Recent runs reads an indexed summary for each run. Opening one loads its full checkpoint. The runner updates summaries and checkpoints in one transaction. Reopening the store also repairs summaries after an older runner has written to the same database.
+
 Discovery records each game's control descriptions and individual keyboard bindings. Pointer-only games can have an empty key list. Menus and gameplay use the inputs indicated by the current screen, learned controls, and user instructions.
 
 In preplanned scenario mode, Nano uses the learned controls and applied inputs to create a fixed set of named moves. Each move refers to an available key, observed hold, wait, or recorded pointer target. The campaign saves the validated set in the planning checkpoint and reuses it for scored and follow-up attempts. Runs with no usable move set use the full player.

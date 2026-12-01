@@ -2,7 +2,7 @@ import { cpus, freemem, totalmem } from 'node:os';
 import type { Page } from 'playwright';
 import { z } from 'zod';
 import {
-  CONTROLLER_BRIDGE_BINDING, CONTROLLER_BRIDGE_VERSION, demoInputSchema, gameActionSchema, gameUrlSchema, isRecordId,
+  CONTROLLER_BRIDGE_BINDING, CONTROLLER_BRIDGE_VERSION, demoInputSchema, gameActionSchema, gameUrlSchema, isRecordId, summarizeRun,
 } from '../contracts/index.ts';
 import type { BrowserRunner, ControllerBridge, DemoRunner, EvidenceReader, RunRecord, RunHistoryStore } from '../contracts/index.ts';
 
@@ -78,6 +78,9 @@ export function dispatchCommand(raw: unknown, runner: LiveRunner, store: RunHist
       const [id] = z.tuple([runId]).parse(args);
       return store.previousResults?.(id) ?? null;
     }
+    case 'listRunSummaries':
+      z.tuple([]).parse(args);
+      return store.listRunSummaries?.() ?? store.listRuns().then(runs => runs.map(summarizeRun));
     case 'listRuns':
       z.tuple([]).parse(args);
       return store.listRuns();

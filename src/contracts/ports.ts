@@ -2,7 +2,7 @@ import type {
   ActionEvent, ActionExecution, ActionId, AttemptId, AttemptKind, AttemptRecord, AttemptStopReason,
   DiscoveryKnowledge, EvidenceFile, EvidenceId, EventId, GameAction, ImageMimeType,
   InferenceTrace, LearnedMove, Observation, ObservationId, PlayerDecision, PlayerStyle, ReportBriefSections, ReportCoverage, ReportDraft,
-  PreviousResults, RunId, RunInput, RunRecord, ScenarioDraft, ScenarioId, StallTrialOutcome, StallTrialRole,
+  PreviousResults, RunId, RunInput, RunRecord, RunSummary, ScenarioDraft, ScenarioId, StallTrialOutcome, StallTrialRole,
 } from './records.ts';
 
 import type { DemoCapture, DemoRunner, Demonstration } from './demonstration.ts';
@@ -207,6 +207,7 @@ export interface InferenceAdapter {
 export interface RunStore {
   previousResults?(runId: RunId): Promise<PreviousResults | null>;
   loadGameLessons?(gameUrl: string): Promise<DiscoveryKnowledge | null>;
+  listRunSummaries?(): Promise<RunSummary[]>;
   listRuns(): Promise<RunRecord[]>;
   loadRun(runId: RunId): Promise<RunRecord | null>;
   saveRun(run: RunRecord, previousRevision: number | null): Promise<void>;
@@ -226,6 +227,7 @@ export const CONTROLLER_BRIDGE_VERSION = 1;
 export const CONTROLLER_BRIDGE_BINDING = '__firstFiveBridge';
 
 export interface ControllerBridge extends BrowserRunner, RunHistoryStore, EvidenceReader, DemoRunner {
+  listRunSummaries(): Promise<RunSummary[]>;
   previousResults(runId: RunId): Promise<PreviousResults | null>;
   setGameMuted(runId: RunId, muted: boolean): Promise<void>;
   loadGameLessons(gameUrl: string): Promise<DiscoveryKnowledge | null>;

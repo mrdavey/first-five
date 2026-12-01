@@ -400,6 +400,17 @@ export interface RunRecord {
   failure?: RunFailure;
 }
 
+export interface RunSummary extends Pick<RunRecord, 'id' | 'revision' | 'updatedAt' | 'phase'> {
+  gameUrl: string;
+  hasReport: boolean;
+  endedEarly: boolean;
+}
+
+export function summarizeRun(run: RunRecord): RunSummary {
+  return { id: run.id, revision: run.revision, updatedAt: run.updatedAt, phase: run.phase,
+    gameUrl: run.input.gameUrl, hasReport: Boolean(run.report), endedEarly: run.endedEarly === true };
+}
+
 export function getFollowUpBudget(run: Pick<RunRecord, 'limits'>): number {
   return run.limits.maxFollowUps ?? 1;
 }

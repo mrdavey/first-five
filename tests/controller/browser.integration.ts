@@ -1156,8 +1156,10 @@ test('run history shows loading, retries an unavailable store, and keeps selecti
     await page.addInitScript(run => {
       let listed = false;
       window.__firstFiveController = { store: {
-        async listRuns() {
-          if (listed) return [run];
+        async listRuns() { throw new Error('History requested whole checkpoints'); },
+        async listRunSummaries() {
+          if (listed) return [{ id: run.id, revision: run.revision, phase: run.phase, updatedAt: run.updatedAt,
+            gameUrl: run.input.gameUrl, hasReport: true, endedEarly: false }];
           // StrictMode can start more than one initial read.
           await new Promise<void>(resolve => window.addEventListener('release-history', () => resolve(), { once: true }));
           listed = true;
@@ -1179,5 +1181,8 @@ test('run history shows loading, retries an unavailable store, and keeps selecti
     await page.getByRole('button', { name: 'Delete 1 run', exact: true }).click();
     await page.getByText('Could not write to the run store.').waitFor();
     assert.ok(await all.isChecked());
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    await page.getByLabel('Recent runs').selectOption(RUN_EXAMPLES.completed.id);
+    await page.getByRole('heading', { name: 'Playtest report' }).waitFor();
   } finally { await page.close(); }
 });

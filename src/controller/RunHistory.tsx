@@ -1,15 +1,15 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import type { RunId, RunRecord } from '../contracts/index.ts';
+import type { RunId, RunSummary } from '../contracts/index.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { describePhase } from './view-model.ts';
 
-export function savedRunStatus(run: RunRecord) {
-  if (run.report) return run.endedEarly ? 'Early report' : 'Report ready';
+export function savedRunStatus(run: RunSummary) {
+  if (run.hasReport) return run.endedEarly ? 'Early report' : 'Report ready';
   return describePhase(run.phase).label;
 }
 
 interface RunHistoryProps {
-  runs: RunRecord[];
+  runs: RunSummary[];
   loading: boolean;
   loadError: string | null;
   onRetry(): void;
@@ -84,7 +84,7 @@ export function RunHistory({ runs, loading, loadError, onRetry, onClose, onDelet
         <ul className="ff-history-list">{runs.map(run => <li key={run.id}>
           <label className="ff-checkbox"><input type="checkbox" checked={selected.has(run.id)} disabled={deleting}
             onChange={() => toggle(run.id)} />
-            <span><strong>{run.input.gameUrl}</strong>
+            <span><strong>{run.gameUrl}</strong>
               <small>{savedRunStatus(run)} · <time dateTime={run.updatedAt}>{new Date(run.updatedAt).toLocaleString()}</time></small>
             </span>
           </label>

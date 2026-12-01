@@ -6,7 +6,7 @@ import {
   DEFAULT_RUN_LIMITS,
   MAX_RUN_LIMITS,
   MAX_INSTRUCTION_LENGTH,
-  normalizeRunInput,
+  normalizeRunInput, summarizeRun,
 } from '../contracts/index.ts';
 import type {
   AttemptId, Demonstration, RunInput,
@@ -15,7 +15,7 @@ import type {
   EvidenceReader,
   InferenceTrace,
   RunId, RunMetrics,
-  RunRecord,
+  RunRecord, RunSummary,
 } from '../contracts/index.ts';
 import {
   describeCloudFramePolicy,
@@ -52,7 +52,18 @@ function isAbortError(error: unknown): boolean {
   );
 }
 
-function upsertSavedRun(list: readonly RunRecord[], updated: RunRecord): RunRecord[] {
+type HistoryEntry = RunSummary & { checkpoint?: RunRecord };
+
+function historyEntry(run: RunRecord, store: ControllerRunStore | null): HistoryEntry {
+  return store?.listRunSummaries ? summarizeRun(run) : { ...summarizeRun(run), checkpoint: run };
+}
+
+async function listHistory(store: ControllerRunStore): Promise<HistoryEntry[]> {
+  if (store.listRunSummaries) return store.listRunSummaries();
+  return (await store.listRuns()).map(run => historyEntry(run, store));
+}
+
+function upsertSavedRun(list: readonly HistoryEntry[], updated: HistoryEntry): HistoryEntry[] {
   const filtered = list.filter((item) => item.id !== updated.id);
   return [updated, ...filtered].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
@@ -88,7 +99,7 @@ export function ControllerApp({
   ));
 
   const [run, setRun] = useState<RunRecord | null>(initialRun);
-  const [savedRuns, setSavedRuns] = useState<RunRecord[]>(() => (initialRun ? [initialRun] : []));
+  const [savedRuns, setSavedRuns] = useState<HistoryEntry[]>(() => (initialRun ? [historyEntry(initialRun, store)] : []));
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(Boolean(store));
   const [historyLoadError, setHistoryLoadError] = useState<string | null>(null);
@@ -128,16 +139,17 @@ export function ControllerApp({
     let cancelled = false;
     void (async () => {
       try {
-        const listed = await store.listRuns();
+        const listed = await listHistory(store);
         if (cancelled) return;
         setHistoryLoading(false);
         setHistoryLoadError(null);
         setSavedRuns((prev) => {
-          const merged = [...listed];
+          const merged = new Map(listed.map(item => [item.id, item]));
           for (const existing of prev) {
-            if (!merged.some((item) => item.id === existing.id)) merged.push(existing);
+            const listedItem = merged.get(existing.id);
+            if (!listedItem || existing.revision > listedItem.revision) merged.set(existing.id, existing);
           }
-          return merged.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+          return [...merged.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
         });
 
         if (!initialRun && historyRequest === 0 && typeof window !== 'undefined') {
@@ -218,7 +230,7 @@ export function ControllerApp({
 
   function recordCheckpoint(checkpoint: RunRecord) {
     setRun(checkpoint);
-    setSavedRuns(prev => upsertSavedRun(prev, checkpoint));
+    setSavedRuns(prev => upsertSavedRun(prev, historyEntry(checkpoint, store)));
     const active = new Set(checkpoint.attempts.filter(attempt => !attempt.outcome).map(attempt => attempt.id));
     setSessionFrames(prev => new Map([...prev].filter(([id]) => active.has(id))));
   }
@@ -335,7 +347,7 @@ export function ControllerApp({
     void runPromise
       .then((finalRun) => {
         setRun(finalRun);
-        setSavedRuns((prev) => upsertSavedRun(prev, finalRun));
+        setSavedRuns((prev) => upsertSavedRun(prev, historyEntry(finalRun, store)));
       })
       .catch(async (error) => {
         if (!isAbortError(error)) {
@@ -343,7 +355,7 @@ export function ControllerApp({
         }
         if (store) {
           try {
-            const listed = await store.listRuns();
+            const listed = await listHistory(store);
             setSavedRuns(listed);
           } catch {
             // Keep latest checkpoint in memory.
@@ -418,7 +430,7 @@ export function ControllerApp({
       }, run)
       .then((finalRun) => {
         setRun(finalRun);
-        setSavedRuns((prev) => upsertSavedRun(prev, finalRun));
+        setSavedRuns((prev) => upsertSavedRun(prev, historyEntry(finalRun, store)));
       })
       .catch((error) => {
         if (!isAbortError(error)) {
@@ -467,9 +479,8 @@ export function ControllerApp({
       }
     }
     const fallback = savedRuns.find((item) => item.id === targetId);
-    if (fallback) {
-      applyLoadedRun(fallback);
-    }
+    if (fallback?.checkpoint) applyLoadedRun(fallback.checkpoint);
+    else setActionError('This saved run is no longer available.');
   }
 
   function handleDownloadRunJson(): void {
@@ -537,7 +548,7 @@ export function ControllerApp({
                   onChange={e => void handleSelectSavedRun(e.target.value)}>
                   <option value="">Choose a run</option>
                   {savedRuns.map(saved => <option key={saved.id} value={saved.id}>
-                    {saved.input.gameUrl} · {savedRunStatus(saved)} · {new Date(saved.updatedAt).toLocaleString()}
+                    {saved.gameUrl} · {savedRunStatus(saved)} · {new Date(saved.updatedAt).toLocaleString()}
                   </option>)}
                 </select>
                 <span className="ff-select-arrow" aria-hidden="true" />
@@ -696,7 +707,7 @@ export function ControllerApp({
           const updated = await service.regenerateBrief!(run.id, { signal });
           signal.throwIfAborted();
           setMetrics(updated.metrics);
-          setSavedRuns(list => upsertSavedRun(list, updated));
+          setSavedRuns(list => upsertSavedRun(list, historyEntry(updated, store)));
           setRun(current => current?.id === updated.id ? updated : current);
           return updated.report?.brief?.source === 'device';
         })} />}

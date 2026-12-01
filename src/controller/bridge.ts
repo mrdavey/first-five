@@ -85,6 +85,7 @@ export function createBridgeClient(binding: BridgeBinding): ControllerBridge {
       return call('closeAttempt', [attemptId]);
     },
     previousResults: id => call('previousResults', [id]),
+    listRunSummaries: () => call('listRunSummaries', []),
     listRuns() {
       return call('listRuns', []);
     },

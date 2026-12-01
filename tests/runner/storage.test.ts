@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { RUN_EXAMPLES } from '../../src/contracts/examples.ts';
+import { summarizeRun } from '../../src/contracts/index.ts';
 import { installEvidenceRoute, LocalRunStore } from '../../src/runner/storage.ts';
 
 test('checkpoints survive reopening and competing writers cannot replace a newer revision', async t => {
@@ -36,6 +37,56 @@ test('checkpoints survive reopening and competing writers cannot replace a newer
   } finally {
     reopened.close();
   }
+});
+
+test('compact history migrates old checkpoints and tracks revisions, report comparisons and deletion atomically', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'first-five-history-index-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, 'checkpoints.sqlite');
+  const candidate = structuredClone(RUN_EXAMPLES.completed);
+  const legacy = new DatabaseSync(path);
+  legacy.exec('CREATE TABLE runs(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, updated_at TEXT NOT NULL, snapshot TEXT NOT NULL)');
+  legacy.prepare('INSERT INTO runs VALUES (?,?,?,?)').run(candidate.id, candidate.revision, candidate.updatedAt, JSON.stringify(candidate));
+  legacy.close();
+  const current = { ...RUN_EXAMPLES.setup, id: 'run_current' as const, createdAt: '2027-01-01T00:00:00.000Z',
+    updatedAt: '2027-01-01T00:00:00.000Z' };
+  const early = { ...candidate, id: 'run_early' as const, revision: 0, endedEarly: true,
+    report: { ...candidate.report!, completedAt: '2026-12-01T00:00:00.000Z' } };
+  const store = new LocalRunStore(root);
+  try {
+    assert.deepEqual(await store.listRunSummaries(), [summarizeRun(candidate)]);
+    await store.saveRun(early, null);
+    await store.saveRun(current, null);
+    assert.equal((await store.previousResults(current.id))?.runId, candidate.id);
+    await store.saveRun({ ...early, endedEarly: false, revision: 1 }, 0);
+    assert.equal((await store.previousResults(current.id))?.runId, early.id);
+    assert.deepEqual(await store.listRunSummaries(), (await store.listRuns()).map(summarizeRun));
+    const database = new DatabaseSync(path);
+    database.exec("CREATE TRIGGER reject_summary BEFORE INSERT ON run_history WHEN NEW.id='run_current' BEGIN SELECT RAISE(ABORT,'summary write failed'); END");
+    try {
+      await assert.rejects(store.saveRun({ ...current, revision: 1, phase: 'stopped' }, 0), /summary write failed/);
+      assert.deepEqual(await store.loadRun(current.id), current);
+      assert.deepEqual((await store.listRunSummaries()).find(r => r.id === current.id), summarizeRun(current));
+    } finally {
+      database.exec('DROP TRIGGER reject_summary');
+      database.close();
+    }
+  } finally { store.close(); }
+  const olderWriter = new DatabaseSync(path, { enableForeignKeyConstraints: false });
+  const stopped = { ...current, revision: 1, phase: 'stopped' as const };
+  try {
+    olderWriter.prepare('UPDATE runs SET revision=?, snapshot=? WHERE id=?')
+      .run(stopped.revision, JSON.stringify(stopped), current.id);
+    olderWriter.prepare('DELETE FROM runs WHERE id=?').run(early.id);
+  } finally { olderWriter.close(); }
+  const reopened = new LocalRunStore(root);
+  try {
+    assert.deepEqual(await reopened.listRunSummaries(), [summarizeRun(stopped), summarizeRun(candidate)]);
+    assert.equal((await reopened.previousResults(current.id))?.runId, candidate.id);
+    await reopened.deleteRuns([candidate.id]);
+    assert.equal(await reopened.previousResults(current.id), null);
+    assert.deepEqual(await reopened.listRunSummaries(), [summarizeRun(stopped)]);
+  } finally { reopened.close(); }
 });
 
 test('evidence URLs address a file within one run, including when its checkpoint is pending', async t => {

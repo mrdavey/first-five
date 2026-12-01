@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Page, Route } from 'playwright';
 import { gameUrlSchema, isRecordId, RUN_SCHEMA_VERSION } from '../contracts/index.ts';
-import type { DiscoveryKnowledge, EvidenceId, EvidenceReader, RunId, RunRecord, RunHistoryStore } from '../contracts/index.ts';
+import type { DiscoveryKnowledge, EvidenceId, EvidenceReader, RunId, RunRecord, RunSummary, RunHistoryStore } from '../contracts/index.ts';
 
 const mediaPrefix = '/__first_five_evidence/';
 const formats = [
@@ -52,6 +52,7 @@ export class LocalRunStore implements RunHistoryStore, EvidenceReader {
     this.database.prepare('ATTACH DATABASE ? AS lessons').run(join(root, 'game-lessons.sqlite'));
     this.database.exec(`
       PRAGMA busy_timeout=5000;
+      PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS lessons.games (url TEXT PRIMARY KEY, knowledge TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS pending_folder_deletions (id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS runs (
@@ -60,6 +61,26 @@ export class LocalRunStore implements RunHistoryStore, EvidenceReader {
         updated_at TEXT NOT NULL,
         snapshot TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS run_history (
+        id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        updated_at TEXT NOT NULL,
+        url TEXT NOT NULL,
+        phase TEXT NOT NULL,
+        has_report INTEGER NOT NULL,
+        ended_early INTEGER NOT NULL,
+        completed_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS earlier_game_results ON run_history(url, completed_at DESC, id)
+        WHERE phase='completed' AND ended_early=0;
+      CREATE INDEX IF NOT EXISTS recent_runs ON run_history(updated_at DESC, id);
+      DELETE FROM run_history WHERE id NOT IN (SELECT id FROM runs);
+      -- Only missing or stale summaries need the full snapshot, including after an older runner wrote to this store.
+      INSERT OR REPLACE INTO run_history(id, revision, updated_at, url, phase, has_report, ended_early, completed_at)
+        SELECT r.id, r.revision, r.updated_at, json_extract(r.snapshot,'$.input.gameUrl'), json_extract(r.snapshot,'$.phase'),
+          json_type(r.snapshot,'$.report') IS 'object', json_extract(r.snapshot,'$.endedEarly') IS 1,
+          json_extract(r.snapshot,'$.report.completedAt')
+        FROM runs r LEFT JOIN run_history h ON h.id=r.id WHERE h.revision IS NOT r.revision;
     `);
     this.cleanDeletedFolders();
   }
@@ -89,6 +110,10 @@ export class LocalRunStore implements RunHistoryStore, EvidenceReader {
             UPDATE runs SET revision=?, updated_at=?, snapshot=? WHERE id=? AND revision=?
           `).run(run.revision, run.updatedAt, snapshot, run.id, previousRevision);
       if (result.changes !== 1) throw new Error('Run checkpoint revision conflict.');
+      this.database.prepare(`INSERT OR REPLACE INTO run_history
+        (id, revision, updated_at, url, phase, has_report, ended_early, completed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(run.id, run.revision, run.updatedAt, run.input.gameUrl,
+          run.phase, Number(Boolean(run.report)), Number(run.endedEarly === true), run.report?.completedAt ?? null);
       if (changed && run.knowledge) {
         const before: DiscoveryKnowledge | undefined = previous?.knowledge ? JSON.parse(String(previous.knowledge)) : undefined;
         const url = gameUrlSchema.parse(run.input.gameUrl);
@@ -121,9 +146,9 @@ export class LocalRunStore implements RunHistoryStore, EvidenceReader {
     const row = this.database.prepare('SELECT knowledge FROM lessons.games WHERE url=?').get(url);
     if (row) return JSON.parse(String(row.knowledge));
     const old = this.database.prepare(`
-      SELECT json_extract(snapshot,'$.knowledge') AS knowledge FROM runs
-      WHERE json_extract(snapshot,'$.input.gameUrl')=? AND json_extract(snapshot,'$.knowledge') IS NOT NULL
-      ORDER BY updated_at DESC LIMIT 1`).get(url);
+      SELECT json_extract(r.snapshot,'$.knowledge') AS knowledge FROM run_history h JOIN runs r ON r.id=h.id
+      WHERE h.url=? AND json_extract(r.snapshot,'$.knowledge') IS NOT NULL
+      ORDER BY h.updated_at DESC, h.id LIMIT 1`).get(url);
     return old ? JSON.parse(String(old.knowledge)) : null;
   }
 
@@ -141,14 +166,22 @@ export class LocalRunStore implements RunHistoryStore, EvidenceReader {
     const run = await this.loadRun(runId);
     if (!run) return null;
     // Iterate newest first inside the runner. Only the aggregate of one eligible run crosses the bridge.
-    const query = this.database.prepare(`SELECT snapshot FROM runs WHERE json_extract(snapshot,'$.input.gameUrl')=?
-      AND json_extract(snapshot,'$.phase')='completed' AND json_extract(snapshot,'$.report.completedAt') < ?
-      ORDER BY json_extract(snapshot,'$.report.completedAt') DESC, id`);
+    const query = this.database.prepare(`SELECT r.snapshot FROM run_history h JOIN runs r ON r.id=h.id
+      WHERE h.url=? AND h.phase='completed' AND h.ended_early=0 AND h.completed_at < ?
+      ORDER BY h.completed_at DESC, h.id`);
     for (const row of query.iterate(run.input.gameUrl, run.createdAt)) {
       const previous = priorRunResults(run, readCheckpoint(row.snapshot));
       if (previous) return previous;
     }
     return null;
+  }
+
+  async listRunSummaries(): Promise<RunSummary[]> {
+    const rows = this.database.prepare(`SELECT id, revision, updated_at, url, phase, has_report, ended_early
+      FROM run_history ORDER BY updated_at DESC, id`).all();
+    return rows.map(row => ({ id: row.id as RunId, revision: Number(row.revision), updatedAt: String(row.updated_at),
+      phase: row.phase as RunSummary['phase'], gameUrl: String(row.url), hasReport: row.has_report === 1,
+      endedEarly: row.ended_early === 1 }));
   }
 
   async listRuns(): Promise<RunRecord[]> {
