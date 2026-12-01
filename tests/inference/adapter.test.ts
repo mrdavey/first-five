@@ -816,17 +816,27 @@ test('report briefs use only the local SDK model and require explicit on-device 
   }
 });
 
-test('adaptive goal selection can only return one of the supplied screen-grounded routes', async () => {
+test('adaptive goal selection constrains each simultaneous play to its own screen-grounded routes', async () => {
   const choice = { description: 'At the visible beacon, hold J.', observableOutcome: 'Observe the beacon after J.' };
-  const local = fakeModel({ reply: [0], source: 'on_device' });
-  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer: local }, newLog()) });
-  const response = await adapter.generate({ purpose: 'plan', route: 'device-preferred', allowCloudFrames: false,
-    input: { count: 1, existing: [], knowledge: { controls: [], objectives: [], limitations: [], triedPaths: [] },
-      playthrough: { goalOptions: [[choice]], completed: 1, focus: 'Explore', openGoals: [],
+  const second = { description: 'Follow the blue path.', observableOutcome: 'Observe the route beyond the turn.' };
+  const request: InferenceRequest = { purpose: 'plan', route: 'device-preferred', allowCloudFrames: false,
+    input: { count: 2, existing: [], knowledge: { controls: [], objectives: [], limitations: [], triedPaths: [] },
+      playthrough: { goalOptions: [[choice, second], [choice]], completed: 1, focus: 'Explore', openGoals: [],
         recent: [{objective: 'Invented car', stopped: 'loss', observed: 'Invented street', inputs: []}],
-        coverage: { uniqueMilestones: 0, leastVisited: [], appliedKeys: [], untriedKeys: ['j'] } } } });
-  assert.deepEqual(response.output, [choice]);
+        coverage: { uniqueMilestones: 0, leastVisited: [], appliedKeys: [], untriedKeys: ['j'] } } } };
+  const local = fakeModel({ reply: [1, 0], source: 'on_device' });
+  const log = newLog();
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer: local }, log) });
+  const response = await adapter.generate(request);
+  assert.deepEqual(response.output, [second, choice]);
+  assert.deepEqual(log.modelParams.at(-1)?.onDeviceParams?.promptOptions?.responseConstraint, {
+    type: 'array', minItems: 2, maxItems: 2, items: false,
+    prefixItems: [{ type: 'integer', enum: [0, 1] }, { type: 'integer', enum: [0] }],
+  });
   assert.doesNotMatch(local.calls[0]!.parts[0]!.text!, /Invented/);
+  const invalid = fakeModel({ reply: [1, 1], source: 'in_cloud' });
+  const fallback = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer: invalid }, newLog()) });
+  await assert.rejects(fallback.generate(request), /Unknown goal selection/);
 });
 
 test('latency recovery sends the fresh frame to the compact local player without recording a context overflow', async () => {

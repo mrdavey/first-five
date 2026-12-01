@@ -24,6 +24,7 @@ const PLAN_GROUP_SIZE = 10;
 const PLAN_CONTEXT_SIZE = 40;
 const PLAN_CONTEXT_TEXT_LENGTH = 200;
 const MAX_PLAN_REPLIES = 2;
+const PROGRESSION_PLAN_MS = 12_000;
 
 const discoveryDrafts: ScenarioDraft[] = [
   {
@@ -230,6 +231,7 @@ export function createCampaign({
     const optionsBySlot = groundedGoalOptions(run, slots);
     context.goalOptions = optionsBySlot.map(choices => choices.map(({ description, observableOutcome }) => ({ description, observableOutcome })));
     let drafts = optionsBySlot.map(choices => choices[0]!);
+    const signal = AbortSignal.any([options.signal, AbortSignal.timeout(PROGRESSION_PLAN_MS)]);
     for (let retry = 0; retry < MAX_PLAN_REPLIES; retry++) {
       try {
         const output = await generate({
@@ -238,7 +240,7 @@ export function createCampaign({
             knowledge: run.knowledge!, count, existing, playthrough: retry ? {
               ...context, focus: context.focus + '\nThe earlier draft was invalid or duplicated an assigned objective. Return exactly the requested distinct goals and observable outcomes.',
             } : context },
-        }, options);
+        }, { ...options, signal });
         const proposed = validateScenarioBatch(output, count);
         const selected = proposed.map((draft, i) => optionsBySlot[i]!.find(option =>
           option.description === draft.description && option.observableOutcome === draft.observableOutcome));
@@ -247,9 +249,11 @@ export function createCampaign({
         break;
       } catch {
         options.signal.throwIfAborted();
+        if (signal.aborted) break;
         // Keep playing under the existing budget if the planner cannot supply a valid goal.
       }
     }
+    options.signal.throwIfAborted();
     const batch = drafts.map((draft, index) => ({
       ...draft,
       id: createId('scenario'), kind: 'scored' as const, intent: slots[index]!.intent,

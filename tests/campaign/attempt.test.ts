@@ -34,7 +34,7 @@ function createHarness(
     sample?: () => string;
     visibleText?: string[] | (() => string[]);
     controls?: import('../../src/contracts/index.ts').VisibleControl[] | (() => import('../../src/contracts/index.ts').VisibleControl[]);
-    onPlan?: (request: Extract<InferenceRequest, { purpose: 'plan' }>) => unknown;
+    onPlan?: (request: Extract<InferenceRequest, { purpose: 'plan' }>, signal?: AbortSignal) => unknown;
     reviewControls?: (request: Extract<InferenceRequest, { purpose: 'review-controls' }>, signal?: AbortSignal) => Promise<InferenceReply> | undefined;
     startControl?: { x: number; y: number };
     resultScreen?: () => import('../../src/contracts/index.ts').Observation['result'];
@@ -109,7 +109,7 @@ function createHarness(
     async generate(request, signal) {
       if (request.purpose === 'plan') {
         assert.equal(request.input.count, 1);
-        if (hooks.onPlan) return reply(hooks.onPlan(request));
+        if (hooks.onPlan) return reply(await hooks.onPlan(request, signal));
         const context = request.input.playthrough;
         return reply(context?.goalOptions?.map(choices => choices[0]) ?? [scenario]);
       }
@@ -1018,6 +1018,54 @@ test('default playthrough continues under its budget when the adaptive planner c
   assert.equal(plans, 4);
   assert.deepEqual(run.scenarios.filter(s => s.kind === 'scored').map(s => s.intent), ['advance', 'explore']);
   assert.equal(run.attempts.length, 4);
+});
+
+test('a stalled adaptive plan uses the grounded default and continues the scored queue', async t => {
+  const original = AbortSignal.timeout.bind(AbortSignal);
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => ms === 12_000 ? deadline.signal : original(ms));
+  const late = Promise.withResolvers<unknown>();
+  const planSignals: Array<AbortSignal | undefined> = [];
+  let expected = '';
+  const { campaign } = createHarness(() => reply({
+    state: 'lost', then: 'observe', move: 'wait', seen: 'Game over', advance: false,
+  }), { onPlan({ input }, signal) {
+    const goal = input.playthrough!.goalOptions![0]![0]!;
+    if (!input.existing.length) return [goal];
+    planSignals.push(signal);
+    if (planSignals.length === 1) return [];
+    expected = goal.description;
+    queueMicrotask(() => deadline.abort(new DOMException('Planning deadline', 'TimeoutError')));
+    return late.promise;
+  } });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 2, concurrency: 1 } },
+    { signal: new AbortController().signal });
+  assert.equal(planSignals.length, 2);
+  assert.equal(planSignals[0], planSignals[1], 'both replies share a deadline');
+  assert.ok(planSignals[1]?.aborted);
+  assert.equal(run.phase, 'investigating');
+  assert.equal(run.attempts.length, 4);
+  assert.equal(run.scenarios.at(-1)?.description, expected);
+  late.resolve([scenario]);
+  await delay(0);
+  assert.equal(run.scenarios.at(-1)?.description, expected);
+});
+
+test('Stop during adaptive planning preserves completed plays without starting the next game', async () => {
+  const stop = new AbortController();
+  const { campaign } = createHarness(() => reply({
+    state: 'lost', then: 'observe', move: 'wait', seen: 'Game over', advance: false,
+  }), { onPlan({ input }) {
+    if (!input.existing.length) return [input.playthrough!.goalOptions![0]![0]];
+    queueMicrotask(() => stop.abort());
+    return new Promise(() => {});
+  } });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 2, concurrency: 1 } },
+    { signal: stop.signal });
+  assert.equal(run.phase, 'stopped');
+  assert.equal(run.scenarios.filter(s => s.kind === 'scored').length, 1);
+  assert.equal(run.attempts.length, 3);
+  assert.ok(run.attempts.every(a => a.outcome));
 });
 
 test('adaptive planning receives objective instructions grounded in the discovery frame', async () => {

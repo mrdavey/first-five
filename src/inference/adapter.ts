@@ -69,6 +69,16 @@ function moveDefinitionSchema(candidates: MoveCandidate[]) {
   };
 }
 
+function planningSchema(input: Extract<InferenceRequest, { purpose: 'plan' }>['input']) {
+  const slots = input.playthrough?.goalOptions;
+  if (!slots) return { ...modelOutputSchemas.plan.toJSONSchema(), minItems: input.count, maxItems: input.count };
+  if (slots.length !== input.count || slots.some(choices => !choices.length)) throw new Error('Each play needs a goal choice.');
+  return {
+    type: 'array', minItems: slots.length, maxItems: slots.length, items: false,
+    prefixItems: slots.map(choices => ({ type: 'integer', enum: choices.map((_, index) => index) })),
+  };
+}
+
 const MAX_PROMPT_CHARS = 14_000;
 
 function gameplayTargets(input: Extract<InferenceRequest, { purpose: 'play' }>['input']) {
@@ -520,9 +530,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
       : request.purpose === 'plan'
         ? this.binding.createModel(this.ensureAI(), {
           mode: this.binding.modes.PREFER_ON_DEVICE, inCloudParams: { model: this.cloudModelName },
-          onDeviceParams: { promptOptions: { responseConstraint: { ...(request.input.playthrough?.goalOptions
-            ? { type: 'array', items: { type: 'integer', minimum: 0, maximum: 3 } } : modelOutputSchemas.plan.toJSONSchema()),
-            minItems: request.input.count, maxItems: request.input.count } } },
+          onDeviceParams: { promptOptions: { responseConstraint: planningSchema(request.input) } },
         })
       : request.purpose === 'demonstration' || request.purpose === 'review-controls' || request.purpose === 'report-brief'
         ? this.binding.createModel(this.ensureAI(), {
