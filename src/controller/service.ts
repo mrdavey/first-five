@@ -58,6 +58,7 @@ export function createPlaytestService(
   }
   return {
     teaching,
+    setGameMuted: bridge.setGameMuted,
     regenerateBrief: (id, options) => measured(options, 'brief', (service, activeOptions) => service.regenerateBrief!(id, activeOptions)),
     start: (input, options) => measured(options, 'start', (service, activeOptions) => service.start(input, activeOptions)),
     retryReport: (id, options, checkpoint) => measured(options, 'retry',
@@ -193,12 +194,16 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
       }
       return finishReport(await createInvestigator().investigate(played, active), options);
     },
-    retryReport(runId, options, checkpoint) {
+    async retryReport(runId, options, checkpoint) {
       let preparation: Promise<DeviceStatus> | undefined;
       const prepare = () => preparation ??= campaign.prepareDevice(options);
-      if (checkpoint?.id === runId && !checkpoint.input.allowCloudFrames) {
+      if (checkpoint?.id === runId) {
         const step = getReportNextStep(checkpoint);
-        if (step === 'run-follow-up' || step === 'request-follow-up') prepare();
+        if (step === 'run-follow-up' || step === 'request-follow-up') {
+          if (!checkpoint.input.allowCloudFrames) prepare();
+          // A retry is a new live session. Apply its saved starting volume before opening a game.
+          await bridge.setGameMuted(runId, checkpoint.input.sound === false);
+        }
       }
       // The investigator reloads the run and waits for Nano only if it needs the player.
       return createInvestigator(prepare).retryReport(runId, playOptions(options)).then(result => finishReport(result, options));

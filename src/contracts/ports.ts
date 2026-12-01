@@ -215,6 +215,7 @@ export const CONTROLLER_BRIDGE_VERSION = 1;
 export const CONTROLLER_BRIDGE_BINDING = '__firstFiveBridge';
 
 export interface ControllerBridge extends BrowserRunner, RunHistoryStore, EvidenceReader, DemoRunner {
+  setGameMuted(runId: RunId, muted: boolean): Promise<void>;
   loadGameLessons(gameUrl: string): Promise<DiscoveryKnowledge | null>;
   readHostCounters(): Promise<import('./metrics.ts').HostCounters>;
   hasComputeHeadroom(): Promise<boolean>;
@@ -245,6 +246,7 @@ export interface DemonstrationService extends DemoRunner {
 }
 
 export interface PlaytestService {
+  setGameMuted?(runId: RunId, muted: boolean): Promise<void>;
   teaching?: DemonstrationService;
   regenerateBrief?(runId: RunId, options: RunOptions): Promise<RunRecord>;
   start(input: RunInput, options: RunOptions): Promise<RunRecord>;

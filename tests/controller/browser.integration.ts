@@ -343,6 +343,7 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
         const state = {
           userActivationOnStart: false,
           receivedInputs: [] as unknown[],
+          muteCalls: [] as [string, boolean][],
         };
         (window as unknown as { __testState: typeof state }).__testState = state;
 
@@ -353,6 +354,10 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
             },
           },
           service: {
+            async setGameMuted(runId, muted) {
+              state.muteCalls.push([runId, muted]);
+              if (state.muteCalls.length === 1) throw Error('Game browser unavailable.');
+            },
             async start(input, options) {
               if (options.demonstration) throw new Error('Unexpected demonstration in direct start.');
               state.userActivationOnStart = Boolean(navigator.userActivation?.isActive);
@@ -513,6 +518,11 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       await page.getByRole('heading', { name: 'Run metrics' }).waitFor();
       assert.match(await page.locator('.ff-metrics').innerText(), /40 MiB/);
       assert.equal(await page.getByTestId('stop-button').isVisible(), true);
+      const unmute = page.getByRole('button', { name: 'Unmute all games' });
+      await unmute.press('Enter');
+      await page.getByText('Could not change game sound. Try again.').waitFor();
+      await unmute.press('Enter');
+      await page.getByRole('button', { name: 'Mute all games', exact: true }).waitFor();
       await page.getByRole('button', { name: 'Live play', exact: true }).press('Enter');
       const sessions = page.getByRole('region', { name: 'Live sessions' });
       const help = sessions.getByRole('button', { name: /View scenario 2:/ });
@@ -531,10 +541,15 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       assert.match(await page.getByRole('region', { name: 'Scored round results' }).innerText(), /Waiting for a finished scored round/);
       await help.tap();
       assert.equal(await page.getByRole('dialog').isVisible(), true);
+      await page.getByRole('dialog').getByRole('button', { name: 'Mute all games', exact: true }).tap();
+      await page.getByRole('dialog').getByRole('button', { name: 'Unmute all games', exact: true }).waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, 'session-mobile.png') });
       await page.evaluate(() => Reflect.get(window, '__completeHelp')());
       await page.getByRole('dialog').waitFor({ state: 'hidden' });
+      assert.equal(await unmute.isVisible(), true);
+      assert.deepEqual(await page.evaluate(() => Reflect.get(window, '__testState').muteCalls),
+        [[completedSample.id, false], [completedSample.id, false], [completedSample.id, true]]);
       assert.equal(await help.count(), 0);
       const liveResults = page.getByRole('region', { name: 'Scored round results' });
       assert.match(await liveResults.innerText(), /Final score distribution · 1 of 1 rounds/);

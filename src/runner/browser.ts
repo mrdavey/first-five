@@ -1,3 +1,4 @@
+import { openGameAudioTab } from './game-audio.ts';
 import { PNG } from 'pngjs';
 import { sampleLuminance } from '../scene-sample.ts';
 import { gameViewport as viewport, restrictGamePage } from './game-page.ts';
@@ -16,7 +17,7 @@ import {
 } from '../contracts/index.ts';
 import type {
   ActionExecution, ActionId, AttemptId, BrowserRunner, CapturedObservation, EvidenceFile,
-  ExecuteAction, GameAction, ObservationId, OpenAttempt, StartupDiagnostics,
+  ExecuteAction, GameAction, ObservationId, OpenAttempt, RunId, StartupDiagnostics,
 } from '../contracts/index.ts';
 
 const CRITICAL_RESOURCE_TYPES = new Set(['document', 'script', 'fetch', 'xhr', 'other']);
@@ -24,6 +25,9 @@ type VideoEvidence = Extract<EvidenceFile, { kind: 'video' }>;
 
 class Attempt {
   readonly id: AttemptId;
+  readonly runId: RunId;
+  readonly initiallyMuted: boolean;
+  setMuted?: (muted: boolean) => Promise<void>;
   readonly media: string;
   readonly journal: string;
   readonly stop = new AbortController();
@@ -53,6 +57,8 @@ class Attempt {
 
   constructor(input: OpenAttempt, root: string) {
     this.id = input.attemptId;
+    this.runId = input.runId;
+    this.initiallyMuted = input.sound === false;
     this.readResultScreen = input.readResultScreen === true;
     this.origin = new URL(input.gameUrl).origin;
     this.media = join(root, input.runId, 'media');
@@ -135,12 +141,37 @@ export class ChromeRunner implements BrowserRunner {
   private readonly screenText = new ScreenTextReader();
   private readonly finished = new Map<AttemptId, VideoEvidence | null>();
 
-  private readonly quietBrowser?: () => Promise<Browser>;
+  private readonly audioExtension?: string;
+  private readonly mutedRuns = new Map<RunId, boolean>();
+  private audioChange = Promise.resolve();
 
-  constructor(browser: Browser, root: string, quietBrowser?: () => Promise<Browser>) {
-    this.quietBrowser = quietBrowser;
+  constructor(browser: Browser, root: string, audioExtension?: string) {
+    this.audioExtension = audioExtension;
     this.browser = browser;
     this.root = root;
+  }
+
+  async setGameMuted(runId: RunId, muted: boolean): Promise<void> {
+    if (!this.audioExtension) throw new Error('Live game audio is unavailable in this runner.');
+    const apply = () => Promise.all([...this.active.values()]
+      .filter(attempt => attempt.runId === runId && !attempt.stop.signal.aborted)
+      .map(async attempt => {
+        try { await attempt.setMuted?.(this.mutedRuns.get(runId) ?? attempt.initiallyMuted); }
+        catch (error) { if (!attempt.stop.signal.aborted) throw error; }
+      }));
+    const change = this.audioChange.then(async () => {
+      const previous = this.mutedRuns.get(runId);
+      this.mutedRuns.set(runId, muted);
+      try { await apply(); }
+      catch (error) {
+        if (previous === undefined) this.mutedRuns.delete(runId);
+        else this.mutedRuns.set(runId, previous);
+        await apply();
+        throw error;
+      }
+    });
+    this.audioChange = change.catch(() => {});
+    return change;
   }
 
   async openAttempt(input: OpenAttempt): Promise<void> {
@@ -152,7 +183,7 @@ export class ChromeRunner implements BrowserRunner {
     if (this.active.has(input.attemptId) || this.finished.has(input.attemptId)) throw new Error('Attempt ID already used.');
     const attempt = new Attempt({ ...input, gameUrl: url }, this.root);
     this.active.set(attempt.id, attempt);
-    attempt.opening = this.open(attempt, url, input.sound);
+    attempt.opening = this.open(attempt, url);
     try {
       await attempt.opening;
     } catch (error) {
@@ -161,7 +192,7 @@ export class ChromeRunner implements BrowserRunner {
     }
   }
 
-  private async open(attempt: Attempt, url: string, sound?: boolean) {
+  private async open(attempt: Attempt, url: string) {
     const signal = attempt.stop.signal;
     await mkdir(attempt.media, { recursive: true, mode: 0o700 });
     await writeFile(attempt.journal, JSON.stringify({
@@ -169,11 +200,15 @@ export class ChromeRunner implements BrowserRunner {
     }) + '\n', { flag: 'wx', mode: 0o600 });
     attempt.journalCreated = true;
     signal.throwIfAborted();
-    const browser = sound === false && this.quietBrowser ? await this.quietBrowser() : this.browser;
-    const context = await browser.newContext({ viewport, deviceScaleFactor: 1, acceptDownloads: false });
+    const context = await this.browser.newContext({ viewport, deviceScaleFactor: 1, acceptDownloads: false });
     attempt.context = context;
     signal.throwIfAborted();
-    const page = await context.newPage();
+    const tab = this.audioExtension ? await openGameAudioTab(context, this.audioExtension) : undefined;
+    const page = tab?.page ?? await context.newPage();
+    if (tab) {
+      attempt.setMuted = tab.setMuted;
+      await tab.setMuted(this.mutedRuns.get(attempt.runId) ?? attempt.initiallyMuted);
+    }
     attempt.page = page;
     signal.throwIfAborted();
     const leaveGame = () => {

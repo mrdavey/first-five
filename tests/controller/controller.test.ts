@@ -259,6 +259,7 @@ function reportOnlyBridge(run: RunRecord): ControllerBridge {
   return {
     ...createMemoryRunStore([run]),
     version: CONTROLLER_BRIDGE_VERSION,
+    async setGameMuted() {},
     openAttempt: unexpected, capture: unexpected, execute: unexpected,
     openDemo: unexpected, demoFrame: unexpected, demoInput: unexpected, finishDemo: unexpected, closeDemo: unexpected,
     loadGameLessons: unexpected, readHostCounters: unexpected, hasComputeHeadroom: unexpected, closeAttempt: unexpected, evidenceUrl: unexpected,
@@ -352,13 +353,21 @@ test('synthesis retries use the saved follow-up even when its completion flag st
 
 test('private report retry plays one reserved follow-up and reuses its result after a cloud error', async () => {
   for (const original of [RUN_EXAMPLES['follow-up'], RUN_EXAMPLES.investigating]) {
-    const saved = { ...original, input: { ...original.input, allowCloudFrames: false } };
+    const saved = { ...original, input: { ...original.input, allowCloudFrames: false, sound: false } };
     const calls: string[] = [];
+    const audio: boolean[] = [];
     let moved = false;
     let reportCalls = 0;
     const bridge: ControllerBridge = {
       ...reportOnlyBridge(saved),
-      async openAttempt({ attemptId }) { calls.push(`open:${attemptId}`); },
+      async setGameMuted(runId, muted) {
+        assert.equal(runId, saved.id);
+        audio.push(muted);
+      },
+      async openAttempt({ attemptId }) {
+        assert.equal(audio.at(-1), true, 'apply the saved sound preference before opening a follow-up');
+        calls.push(`open:${attemptId}`);
+      },
       async capture(attemptId) {
         const suffix = moved ? 'after' : 'before';
         const frameId = `evidence_${suffix}` as const;
@@ -404,9 +413,11 @@ test('private report retry plays one reserved follow-up and reuses its result af
       },
     });
     const options = { signal: new AbortController().signal };
+    await service.setGameMuted!(saved.id, false);
     const retry = service.retryReport(saved.id, options, saved);
     assert.deepEqual(calls, ['prepare']);
     const failed = await retry;
+    assert.deepEqual(audio, [false, true]);
     assert.equal(failed.failure?.message, 'Cloud interrupted');
     assert.equal(failed.followUp.status, 'completed');
     const reserved = failed.followUp.request.attemptId;

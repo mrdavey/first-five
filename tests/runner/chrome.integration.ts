@@ -322,6 +322,19 @@ test('controller launcher and hybrid probe preserve unrelated disabled features 
 const headlessLinuxWithoutDisplay =
   process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
 
+async function nativeGameTabMuted(context: BrowserContext) {
+  const helper = context.pages().find(page => page.url().startsWith('chrome-extension://'))!;
+  return helper.evaluate(async () => {
+    const chrome = (window as unknown as { chrome: { tabs: {
+      getCurrent(): Promise<{ id: number }>; query(options: object): Promise<{ id: number; mutedInfo: { muted: boolean } }[]>;
+    } } }).chrome;
+    const self = await chrome.tabs.getCurrent();
+    const games = (await chrome.tabs.query({})).filter(tab => tab.id !== self.id);
+    if (games.length !== 1) throw Error('Expected exactly one private game tab.');
+    return games[0]!.mutedInfo.muted;
+  });
+}
+
 test('secondary input reaches the game and both sound modes finish their recordings', { timeout: 30_000 }, async t => {
   const controllerUrl = await serve(t, (_req, res) => res.end('<title>Controller</title>'));
   const received: string[] = [];
@@ -345,15 +358,14 @@ test('secondary input reaches the game and both sound modes finish their recordi
   try {
     const session = await launchController({ controllerUrl, root, headless: headlessLinuxWithoutDisplay });
     try {
-      for (const [index, sound] of [true, false].entries()) {
+      for (const sound of [true, false]) {
         const runId = createId('run');
         const attemptId = createId('attempt');
         await call(session.page, 'openAttempt', { attemptId, runId, gameUrl, sound });
-        const launch = launches.mock.calls[index]!;
+        const launch = launches.mock.calls[0]!;
         assert.equal(launch.arguments[0]?.headless, true);
-        if (sound) assert.deepEqual(launch.arguments[0]?.ignoreDefaultArgs, ['--mute-audio']);
-        else assert.ok(launch.arguments[0]?.args?.includes('--mute-audio'));
         const browser = await launch.result!;
+        assert.equal(await nativeGameTabMuted(browser.contexts()[0]!), !sound);
         const frame = await call(session.page, 'capture', attemptId);
         const result = await call(session.page, 'execute', { attemptId, actionId: createId('action'),
           beforeObservationId: frame.observation.id, action: { type: 'click', x: 0.5, y: 0.5, button: 'right' } });
@@ -369,6 +381,49 @@ test('secondary input reaches the game and both sound modes finish their recordi
       }
     } finally { await session.close(); }
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('live mute follows all existing and future game tabs in one run without interrupting Web Audio', { timeout: 40_000 }, async t => {
+  const controllerUrl = await serve(t, (_req, res) => res.end('<title>Controller</title>'));
+  const gameUrl = await serve(t, (_req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(`<button>Play sound</button><script>
+    document.querySelector('button').onclick = async () => {
+      const audio = window.audio = new AudioContext();
+      const tone = audio.createOscillator(), gain = audio.createGain();
+      gain.gain.value = 0.0003;
+      tone.connect(gain).connect(audio.destination);
+      tone.start(); await audio.resume();
+    };
+  </script>`));
+  const root = await mkdtemp(join(tmpdir(), 'first-five-live-mute-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const launches = t.mock.method(chromium, 'launch');
+  const session = await launchController({ controllerUrl, root, headless: true });
+  t.after(() => session.close());
+  const browser = await launches.mock.calls[0]!.result!;
+  const runId = createId('run');
+  const open = async (label: string, sound: boolean, run = runId) => {
+    await call(session.page, 'openAttempt', { runId: run, attemptId: createId('attempt'), gameUrl: gameUrl + '/' + label, sound });
+    return browser.contexts().find(context => context.pages().some(page => page.url() === gameUrl + '/' + label))!;
+  };
+  const otherRun = createId('run');
+  const [first, second, unrelated] = await Promise.all([
+    open('first', true), open('second', true), open('other-run', false, otherRun),
+  ]);
+  assert.deepEqual(await Promise.all([first, second, unrelated].map(nativeGameTabMuted)), [false, false, true]);
+  const game = first.pages().find(page => page.url().startsWith(gameUrl))!;
+  await game.getByRole('button').click();
+  await game.waitForFunction(() => Reflect.get(window, 'audio')?.state === 'running');
+  await call(session.page, 'setGameMuted', runId, true);
+  assert.deepEqual(await Promise.all([first, second, unrelated].map(nativeGameTabMuted)), [true, true, true]);
+  const later = await open('follow-up', true);
+  assert.equal(await nativeGameTabMuted(later), true);
+  const started = await game.evaluate(() => (Reflect.get(window, 'audio') as AudioContext).currentTime);
+  await game.waitForFunction(t => (Reflect.get(window, 'audio') as AudioContext).currentTime > t, started);
+  await call(session.page, 'setGameMuted', runId, false);
+  assert.deepEqual(await Promise.all([first, second, later, unrelated].map(nativeGameTabMuted)), [false, false, false, true]);
+  assert.equal(await nativeGameTabMuted(await open('initially-silent', false)), false);
+  await call(session.page, 'setGameMuted', otherRun, false);
+  assert.equal(await nativeGameTabMuted(unrelated), false);
 });
 
 test('headed controller launcher starts Chrome on-device model service for production text-and-image inputs from a user gesture', {

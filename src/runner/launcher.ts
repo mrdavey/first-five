@@ -4,6 +4,7 @@ import { chromium } from 'playwright';
 import type { Browser, BrowserContext, LaunchOptions } from 'playwright';
 import { installControllerBinding } from './bridge.ts';
 import { createDemoRunner } from './demonstration.ts';
+import { loadGameAudio } from './game-audio.ts';
 import { ChromeRunner } from './browser.ts';
 import { chromeModelLaunchArgs } from './chrome-args.ts';
 import { installEvidenceRoute, LocalRunStore } from './storage.ts';
@@ -46,7 +47,6 @@ export async function launchController({ controllerUrl, root, headless = false }
   const store = new LocalRunStore(runs);
   let controller: BrowserContext | undefined;
   let games: Browser | undefined;
-  let quietGames: Promise<Browser> | undefined;
   let runner: ChromeRunner | undefined;
   const demo = createDemoRunner();
   let closing: Promise<void> | undefined;
@@ -56,7 +56,7 @@ export async function launchController({ controllerUrl, root, headless = false }
         await Promise.all([runner?.shutdown(), demo.shutdown()]);
       } finally {
         try {
-          await Promise.all([games?.close(), quietGames?.then(browser => browser.close(), () => {}), controller?.close()]);
+          await Promise.all([games?.close(), controller?.close()]);
         } finally {
           store.close();
         }
@@ -71,10 +71,11 @@ export async function launchController({ controllerUrl, root, headless = false }
     );
     // A native context menu in a headed game window can hold Chrome's event loop
     // during teardown. The controller shows live frames, so only it needs a window.
-    games = await chromium.launch({ ...gameBrowserLaunchOptions(true), ignoreDefaultArgs: ['--mute-audio'] });
-    runner = new ChromeRunner(games, runs, () => quietGames ??= chromium.launch({
-      ...gameBrowserLaunchOptions(true), args: ['--mute-audio'],
-    }).catch(error => { quietGames = undefined; throw error; }));
+    games = await chromium.launch({ ...gameBrowserLaunchOptions(true),
+      ignoreDefaultArgs: ['--disable-extensions', '--mute-audio'],
+      args: ['--enable-unsafe-extension-debugging'],
+    });
+    runner = new ChromeRunner(games, runs, await loadGameAudio(games));
     const page = controller.pages()[0] ?? await controller.newPage();
     await installEvidenceRoute(page, store, url.href);
     page.on('framenavigated', frame => { if (frame === page.mainFrame()) void demo.shutdown().catch(() => {}); });

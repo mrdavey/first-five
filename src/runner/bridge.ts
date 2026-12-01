@@ -4,7 +4,9 @@ import { z } from 'zod';
 import {
   CONTROLLER_BRIDGE_BINDING, CONTROLLER_BRIDGE_VERSION, demoInputSchema, gameActionSchema, gameUrlSchema, isRecordId,
 } from '../contracts/index.ts';
-import type { BrowserRunner, DemoRunner, EvidenceReader, RunRecord, RunHistoryStore } from '../contracts/index.ts';
+import type { BrowserRunner, ControllerBridge, DemoRunner, EvidenceReader, RunRecord, RunHistoryStore } from '../contracts/index.ts';
+
+type LiveRunner = BrowserRunner & Pick<ControllerBridge, 'setGameMuted'>;
 
 const recordId = <K extends Parameters<typeof isRecordId>[0]>(kind: K) =>
   z.custom<`${K}_${string}`>(id => isRecordId(kind, id), `Invalid ${kind} ID.`);
@@ -43,7 +45,7 @@ function createCapacityProbe() {
   };
 }
 
-export function dispatchCommand(raw: unknown, runner: BrowserRunner, store: RunHistoryStore & EvidenceReader,
+export function dispatchCommand(raw: unknown, runner: LiveRunner, store: RunHistoryStore & EvidenceReader,
   hasComputeHeadroom = createCapacityProbe(), demo?: DemoRunner) {
   const { method, args } = envelope.parse(raw);
   const id = z.uuid();
@@ -66,6 +68,7 @@ export function dispatchCommand(raw: unknown, runner: BrowserRunner, store: RunH
     case 'hasComputeHeadroom':
       z.tuple([]).parse(args);
       return hasComputeHeadroom();
+    case 'setGameMuted': return runner.setGameMuted(...z.tuple([runId, z.boolean()]).parse(args));
     case 'openAttempt': return runner.openAttempt(...z.tuple([open]).parse(args));
     case 'capture': return runner.capture(...z.tuple([attemptId]).parse(args));
     case 'execute': return runner.execute(...z.tuple([execute]).parse(args));
@@ -82,7 +85,7 @@ export function dispatchCommand(raw: unknown, runner: BrowserRunner, store: RunH
   }
 }
 
-export async function installControllerBinding(page: Page, url: URL, runner: BrowserRunner, store: RunHistoryStore & EvidenceReader, demo?: DemoRunner) {
+export async function installControllerBinding(page: Page, url: URL, runner: LiveRunner, store: RunHistoryStore & EvidenceReader, demo?: DemoRunner) {
   const hasComputeHeadroom = createCapacityProbe();
   await page.exposeBinding(CONTROLLER_BRIDGE_BINDING, (source, raw: unknown) => {
     const caller = URL.parse(source.frame.url());

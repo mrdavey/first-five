@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import type { AttemptId, CapturedObservation, RunRecord } from '../contracts/index.ts';
 
 const PAGE_SIZE = 6;
 
-export function LiveSessions({ run, frames }: {
+export function LiveSessions({ run, frames, soundControl }: {
   run: RunRecord;
   frames: ReadonlyMap<AttemptId, CapturedObservation>;
+  soundControl: ReactNode;
 }) {
   const [page, setPage] = useState(0);
   const [selected, select] = useState<AttemptId | null>(null);
@@ -64,7 +66,10 @@ export function LiveSessions({ run, frames }: {
       {focused && <>
         <div className="ff-session-heading">
           <h2 id="session-title">Scenario {focused.number}</h2>
-          <button type="button" onClick={() => dialog.current?.close()}>Close</button>
+          <div className="ff-actions">
+            {soundControl}
+            <button type="button" onClick={() => dialog.current?.close()}>Close</button>
+          </div>
         </div>
         <p>{focused.scenario.description}</p>
         <div className="ff-session-screen">

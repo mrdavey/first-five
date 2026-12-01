@@ -48,6 +48,7 @@ Give an agent with access to this checkout the following prompt.
 
 ### Guide a run or revisit a report
 
+- Choose **Mute all games** during a run to silence every active game and each game that opens later in the run. **Unmute all games** restores playback. To start quietly, clear **Play game sound** in **Test settings**.
 - Add **Control hints** to focus discovery, or use **Demonstrate play** to show a move. Review the learned controls before starting.
 - To run short, preplanned checks, clear **Play for progression across attempts**. **Concurrent plays** defaults to **Auto** and adjusts to your machine's capacity.
 - Choose **Finish and report** to review the evidence collected so far. Open **Recent runs** to revisit it later. If cloud reporting fails, **Retry report** reuses the saved play.

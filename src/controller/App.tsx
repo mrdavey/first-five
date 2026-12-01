@@ -71,6 +71,8 @@ export function ControllerApp({
     () => initialRun ? initialRun.input.allowCloudFrames === true : DEFAULT_ALLOW_CLOUD_FRAMES,
   );
   const [sound, setSound] = useState(initialRun?.input.sound ?? true);
+  const [soundPending, setSoundPending] = useState(false);
+  const [soundError, setSoundError] = useState<string | null>(null);
   const [confirmFinish, setConfirmFinish] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const finishRef = useRef<AbortController | null>(null);
@@ -292,6 +294,9 @@ export function ControllerApp({
 
   function startPlaytest(input: RunInput, demonstration?: Demonstration) {
     if (!service) return;
+    setSound(input.sound ?? true);
+    setSoundPending(false);
+    setSoundError(null);
     setTeachingInput(null);
     setSessionFrames(new Map());
     const controller = new AbortController();
@@ -362,6 +367,21 @@ export function ControllerApp({
     active.abort();
   }
 
+  async function toggleGameSound() {
+    const active = abortRef.current;
+    if (!active || !run || !service?.setGameMuted || soundPending) return;
+    setSoundPending(true);
+    setSoundError(null);
+    try {
+      await service.setGameMuted(run.id, sound);
+      if (abortRef.current === active) setSound(!sound);
+    } catch {
+      if (abortRef.current === active) setSoundError('Could not change game sound. Try again.');
+    } finally {
+      if (abortRef.current === active) setSoundPending(false);
+    }
+  }
+
   function handleRetryReport(): void {
     if (!run || isRunning) return;
     if (!service) {
@@ -373,6 +393,9 @@ export function ControllerApp({
     }
 
     setActionError(null);
+    setSound(run.input.sound ?? true);
+    setSoundPending(false);
+    setSoundError(null);
     setSessionFrames(new Map());
     const controller = new AbortController();
     abortRef.current = controller;
@@ -495,6 +518,12 @@ export function ControllerApp({
   const report = run?.report;
   const game = run?.input.gameUrl ?? gameUrl;
   const deleteRuns = store?.deleteRuns?.bind(store);
+  const liveSoundControl = isRunning && run && run.phase !== 'reporting' && service?.setGameMuted && <>
+    <button type="button" disabled={soundPending} onClick={() => void toggleGameSound()}>
+      {sound ? 'Mute all games' : 'Unmute all games'}
+    </button>
+    {soundError && <span role="alert">{soundError}</span>}
+  </>;
 
   return (
     <div className="ff-shell">
@@ -546,6 +575,7 @@ export function ControllerApp({
         {!teachingInput && <div className="ff-title-row">
           <h1 ref={headingRef} tabIndex={-1} data-testid={isRunning && scenario?.isLive && !scoredQueue ? 'current-scenario-description' : undefined}>{title}</h1>
           {isRunning && <div className="ff-actions">
+            {liveSoundControl}
             {run && (playing || run.phase === 'planning' || run.phase === 'investigating') && <button type="button" disabled={finishing || isStopping}
               onClick={() => setConfirmFinish(true)}>{finishing ? 'Finishing…' : 'Finish and report'}</button>}
             <button type="button" className="ff-stop" disabled={isStopping}
@@ -654,7 +684,7 @@ export function ControllerApp({
             {deviceStatus?.state === 'downloading'
               ? <><p role="status">{deviceView.label}</p><progress value={deviceView.progress ?? 0} max={1} aria-label="On-device model download progress" /></>
               : <progress value={run ? progress.fraction : undefined} max={1} aria-label="Overall playtest progress" />}
-            {scoredQueue && run && activeCount > 0 && <LiveSessions run={run} frames={sessionFrames} />}
+            {scoredQueue && run && activeCount > 0 && <LiveSessions run={run} frames={sessionFrames} soundControl={liveSoundControl} />}
             {!scoredQueue && liveFrameSrc && <figure className="ff-stage" data-testid="latest-frame-panel">
               <img src={liveFrameSrc} alt="Latest captured game frame" data-testid="latest-game-frame-img" />
               {latestActionEvent && <figcaption>Latest action · {formatGameAction(latestActionEvent.action)}</figcaption>}

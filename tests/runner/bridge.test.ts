@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Page, Frame } from 'playwright';
 import { RUN_EXAMPLES } from '../../src/contracts/examples.ts';
-import type { BrowserRunner, EvidenceReader, RunHistoryStore } from '../../src/contracts/index.ts';
+import type { BrowserRunner, ControllerBridge, EvidenceReader, RunHistoryStore } from '../../src/contracts/index.ts';
 import { dispatchCommand, installControllerBinding } from '../../src/runner/bridge.ts';
 
-const runner: BrowserRunner = {
+const runner: BrowserRunner & Pick<ControllerBridge, 'setGameMuted'> = {
+  setGameMuted: async () => {},
   openAttempt: async () => {},
   capture: async () => { throw Error('unused'); },
   execute: async () => { throw Error('unused'); },
@@ -32,6 +33,8 @@ test('the bridge dispatches the shared command format and rejects malformed comm
     { ...list, method: 'openAttempt', args: [open, open] },
     { ...list, version: 2 },
     { ...list, method: 'shutdown' },
+    { ...list, method: 'setGameMuted', args: ['../other', true] },
+    { ...list, method: 'setGameMuted', args: ['run_01', 1] },
     { ...list, method: 'deleteRuns', args: [['run_first', '../other']] },
     { ...list, method: 'execute', args: [{
       attemptId: 'attempt_a', actionId: 'action_a', beforeObservationId: 'observation_a',

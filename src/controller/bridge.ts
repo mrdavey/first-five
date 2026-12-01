@@ -64,6 +64,7 @@ export function createBridgeClient(binding: BridgeBinding): ControllerBridge {
     loadGameLessons: gameUrl => call('loadGameLessons', [gameUrl]),
     readHostCounters: () => call('readHostCounters', []),
     hasComputeHeadroom: () => call('hasComputeHeadroom', []),
+    setGameMuted: (runId, muted) => call('setGameMuted', [runId, muted]),
     openAttempt(input) {
       return call('openAttempt', [input]);
     },
