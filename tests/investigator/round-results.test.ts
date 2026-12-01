@@ -48,7 +48,11 @@ test('separates verified wins from unclassified endings, incomplete rounds and t
   for (const kind of ['game-ended', 'completed'] as const) {
     final.result = { kind, summary: 'Game complete. Final score: -20.', score: -20 };
     assert.equal(scoredRoundResults(run).unknown, 2);
+    final.result.summary = 'Game complete. Winner: Opponent. View the victory requirements and play again.';
+    assert.equal(scoredRoundResults(run).unknown, 2);
   }
+  final.result = { kind: 'completed', summary: 'Game complete. Winner: You.' };
+  assert.equal(scoredRoundResults(run).wins, 1);
   final.result = { kind: 'completed', summary: 'Goal reached!', roundWon: true };
   assert.equal(scoredRoundResults(run).wins, 1);
   delete scored.outcome;

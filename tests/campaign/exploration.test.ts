@@ -69,6 +69,22 @@ test('workers reserve semantic questions across both the current batch and previ
   assert.ok(options(5).flat().some(g => g.questionKey === first.questionKey), 'a finished assignment releases its reservation');
 });
 
+test('a changing end-screen counter never becomes a final score target for the next round', () => {
+  const attempt = journey('attempt_ending', 'Game ended. The visible result was still changing.');
+  const frame = attempt.observations.at(-1)!;
+  frame.result = { kind: 'loss', summary: 'Game over. Final score: 813', score: 813 };
+  const run = { ...RUN_EXAMPLES.completed, attempts: [attempt], scenarios: [
+    { id: attempt.scenarioId, kind: 'discovery' as const, description: 'First play', observableOutcome: 'Observe' },
+  ] };
+  const endingGoals = () => groundedGoalOptions(run, planContext(run, 1).slots).flat().filter(g => g.questionKey.startsWith('ending:'));
+  assert.deepEqual(endingGoals(), []);
+  attempt.checkpoint!.score = 0;
+  frame.result = { ...frame.result, score: 0, summary: 'Game over. Final score: 0' };
+  assert.match(endingGoals()[0]!.description, /previous final score of 0/);
+  attempt.evidence = attempt.evidence.filter(e => e.id !== frame.frameId);
+  assert.deepEqual(endingGoals(), []);
+});
+
 test('a later player receives a conditional, paired action lesson and its setback without replaying old coordinates', () => {
   const a = journey('attempt_route', 'Garden');
   a.observations.at(-1)!.result = { kind: 'loss', summary: 'The bridge collapsed' };

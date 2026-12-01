@@ -269,7 +269,9 @@ export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof pla
   }
   const results = done.flatMap(attempt => {
     const frame = attempt.observations.find(o => o.id === attempt.checkpoint?.observationId);
-    return frame?.result ? [{ observationId: frame.id, ...frame.result }] : [];
+    if (!frame?.result || frame.result.score !== attempt.checkpoint?.score ||
+        !attempt.evidence.some(e => e.id === frame.frameId && e.kind === 'frame' && e.attemptId === attempt.id)) return [];
+    return [{ observationId: frame.id, ...frame.result }];
   }).sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity));
   const assigned = run.scenarios.filter(s => s.kind === 'scored');
   const used = (text: string) => assigned.filter(s => s.goalEvidence?.text === text).length;

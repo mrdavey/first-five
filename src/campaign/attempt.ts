@@ -64,6 +64,7 @@ export async function playAttempt(
   const style = playerStyleFor(run, scenario);
   if (style) attempt.playerStyle = style;
   const discovery = scenario.kind === 'discovery';
+  const readResultScreen = progression || !discovery;
   const guide = progression && discovery && !run.demonstration && !run.input.instructions?.trim() &&
     scenario.id === run.scenarios.filter(s => s.kind === 'discovery')[1]?.id ? discoveryGuide() : undefined;
   const memory = progression ? lessons(run, scenario) : undefined;
@@ -127,7 +128,7 @@ export async function playAttempt(
   try {
     await untilAborted(signal, () => {
       openingStarted = true;
-      return runner.openAttempt({ runId: run.id, attemptId: attempt.id, gameUrl: run.input.gameUrl, ...(run.input.sound !== undefined ? { sound: run.input.sound } : {}), ...(progression ? { readResultScreen: true } : {}) });
+      return runner.openAttempt({ runId: run.id, attemptId: attempt.id, gameUrl: run.input.gameUrl, ...(run.input.sound !== undefined ? { sound: run.input.sound } : {}), ...(readResultScreen ? { readResultScreen: true } : {}) });
     });
     let frame = await capture();
     let beforeFixedMove: CapturedObservation['image'] | undefined;
@@ -542,8 +543,10 @@ export async function playAttempt(
   } finally {
     // A real-time game can finish while the model is thinking. The play budget
     // still ends here. Read the screen before closing without issuing another input.
-    if (progression && attempt.observations.length && !options.signal.aborted &&
-        (stopReason === 'time-limit' || stopReason === 'decision-limit' || stopReason === 'model-error')) {
+    const interruptedPlay = stopReason === 'time-limit' || stopReason === 'decision-limit' || stopReason === 'model-error';
+    // A preplanned task may intentionally restart a game. Confirm its final result after the task finishes.
+    const scenarioEnding = !progression && attempt.observations.at(-1)?.result;
+    if (readResultScreen && attempt.observations.length && !options.signal.aborted && (interruptedPlay || scenarioEnding)) {
       const evidenceSignal = AbortSignal.any([options.signal, AbortSignal.timeout(2_500)]);
       const finalFrame = () => capture(undefined, undefined, evidenceSignal);
       try {

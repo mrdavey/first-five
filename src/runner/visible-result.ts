@@ -70,11 +70,12 @@ export function readVisibleResult(): Observation['result'] {
     // Prefer the smallest containing block so unrelated HUD text cannot supply an ending or win marker.
     if (!banner || banner.el.contains(el)) banner = { el, text, kind };
   }
+  const scoreLabel = /\b(?:final score|your score|total score)\s*[:=·]?\s*([−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?!\w|[.,:]\d)/i;
   function scoreOf(summary: string, allowPoints: boolean) {
-    const number = summary.match(/\b(?:final score|your score|total score)\s*[:·]?\s*([−-]?[\d][\d,]*)/i)?.[1]
-      ?? (allowPoints ? summary.match(/(?:^|\s)([−-]?[\d][\d,]*)\s+points\b/i)?.[1] : undefined);
+    const number = summary.match(scoreLabel)?.[1]
+      ?? (allowPoints ? summary.match(/(?:^|\s)([−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s+points\b/i)?.[1] : undefined);
     const score = number === undefined ? undefined : Number(number.replaceAll(',', '').replace('−', '-'));
-    return Number.isSafeInteger(score) ? { score } : {};
+    return score !== undefined && Math.abs(score) <= Number.MAX_SAFE_INTEGER ? { score } : {};
   }
   if (banner) {
     let summary = banner.text;
@@ -88,8 +89,8 @@ export function readVisibleResult(): Observation['result'] {
     } else {
       const panel = banner.el.parentElement;
       if (panel && /(?:final score|your score|total score)/i.test(panel.textContent ?? '')) {
-        const scoreLabel = textLines(panel).join(' ').match(/\b(?:final score|your score|total score)\s*[:·]?\s*[−-]?[\d][\d,]*/i)?.[0];
-        if (scoreLabel && !summary.includes(scoreLabel)) summary += ' ' + scoreLabel;
+        const scoreText = textLines(panel).join(' ').match(scoreLabel)?.[0];
+        if (scoreText && !summary.includes(scoreText)) summary += ' ' + scoreText;
       }
     }
     const roundWon = !!reset && !continuation && /^goal reached[!.…]*$/i.test(banner.text);

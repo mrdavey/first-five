@@ -701,6 +701,12 @@ test('progression reads the score only from a visible results panel with a repla
     assert.equal(await page.evaluate(readVisibleResult), undefined);
     await page.setContent('<main>Victory! Final score: 16 <button>Play again</button></main>');
     assert.equal((await page.evaluate(readVisibleResult))?.kind, 'completed');
+    await page.setContent('<section><h2>Game complete.</h2><p>Winner: Opponent</p><p>Final score: −1,234.75</p><button>Play again</button></section>');
+    assert.equal((await page.evaluate(readVisibleResult))?.score, -1234.75);
+    await page.setContent('<section role="status">Victory!</section><p>Your score: 9.75</p>');
+    assert.equal((await page.evaluate(readVisibleResult))?.score, 9.75);
+    await page.setContent('<section><h2>You lost!</h2><p>1.5 points</p><button>Play again</button></section>');
+    assert.equal((await page.evaluate(readVisibleResult))?.score, 1.5);
   } finally { await browser.close(); }
 });
 

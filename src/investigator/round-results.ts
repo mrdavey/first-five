@@ -29,7 +29,9 @@ export function scoredRoundResults(run: RunRecord) {
     const checkpoint = saved && attempt.observations.find(o => o.id === saved.observationId && o.result && owned.has(o.frameId));
     const frame = checkpoint || (last?.result && owned.has(last.frameId) ? last : undefined);
     const result = frame?.result;
-    const won = result?.kind === 'completed' && (result.roundWon || /\b(?:victory|you (?:win|(?:have )?won)|(?:game|match|round) won|winner|you (?:are |were )(?:the |a )?champion|mission accomplished)\b/i.test(result.summary));
+    // The summary starts with the observed banner. Later result-panel text can name an opponent as the winner.
+    const won = result?.kind === 'completed' && (result.roundWon ||
+      /^(?:victory|you (?:win|(?:have )?won)|(?:game|match|round) won|you (?:are |were )(?:the |a )?champion|mission accomplished)\b|^winner(?:[!.…](?:\s|$)|$)|(?:^|[.!?]\s+)winner\s*[:–—-]\s*you\b/i.test(result.summary.trim()));
     const outcome = result?.kind === 'loss' ? 'Loss' : won ? 'Win' : 'Unknown';
     // Modern checkpoints explicitly omit the score when a counter never settles.
     // Older runs can establish a final number from two matching, owned result frames.

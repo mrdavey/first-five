@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createCampaign } from '../../src/campaign/index.ts';
 import { createCloudInvestigator } from '../../src/investigator/index.ts';
+import { scoredRoundResults } from '../../src/investigator/round-results.ts';
 import { getReportCoverage, getReportNextStep, resolveReplayEvidence } from '../../src/contracts/index.ts';
 import type {
   ActionExecution, AttemptId, BrowserRunner, DeviceStatus, EvidenceFile, ExecuteAction, FollowUpRequest,
@@ -859,6 +860,27 @@ test('progression recovers on a fresh frame, carries a route to another attempt 
   assert.equal(second?.outcome?.stopReason, 'completed');
   assert.equal(second.decisions, 2);
   assert.equal(opens.length, closes.length);
+});
+
+test('preplanned play can restart at an ending and records the final game score separately from task completion', async () => {
+  let readResult = false, moves = 0;
+  const { campaign } = createHarness(({ input }) => {
+    if (!input.history.length) return reply({ type: 'act', action: { type: 'click', x: 0.4, y: 0.6 }, expectedChange: 'Restart the game.' });
+    if (input.history.length === 1) return reply({ type: 'act', action: { type: 'key', key: 'ArrowRight' }, expectedChange: 'Move into the goal.' });
+    return reply({ type: 'finish', outcome: 'completed', detail: 'The reset and second play were tested.' });
+  }, {
+    onOpen(input) { readResult = !!input.readResultScreen; moves = 0; },
+    onExecute(_input, execution) { moves++; return execution; },
+    resultScreen: () => !readResult || moves === 1 ? undefined : !moves ? { kind: 'loss', summary: 'You lost!' } :
+      { kind: 'completed', summary: 'Victory! Final score: 9.75', score: 9.75 },
+  });
+  const run = await campaign.start(game, { signal: new AbortController().signal });
+  const attempt = scoredAttempt(run);
+  assert.equal(attempt.events.length, 2);
+  assert.equal(attempt.outcome?.stopReason, 'completed');
+  assert.match(attempt.outcome!.observedOutcome, /reset and second play/);
+  assert.equal(attempt.checkpoint?.score, 9.75);
+  assert.equal(scoredRoundResults(run).wins, 1);
 });
 
 test('a confirmed visible result cancels a queued key, records its score and carries the best route', async () => {
