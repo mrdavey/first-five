@@ -14,6 +14,7 @@ class AutoConcurrency {
   private soloLatency?: number;
   private previousRate = 0;
   private coolingDown = false;
+  private readonly modelBackoffs = new Map<number, { healthyGroups: number; remaining: number }>();
 
   observe({ attempt, elapsedMs, generation }: Sample, headroom: boolean) {
     if (generation !== this.generation) return;
@@ -22,7 +23,13 @@ class AutoConcurrency {
     if ((this.limit === 1 || this.soloLatency === undefined) && latency !== undefined) this.soloLatency = latency;
     const slow = latency !== undefined && this.soloLatency !== undefined &&
       latency > this.soloLatency + Math.max(250, this.soloLatency * 0.5);
-    const failed = ['time-limit', 'model-error', 'browser-error'].includes(attempt.outcome?.stopReason ?? '');
+    const reason = attempt.outcome?.stopReason;
+    const failed = reason === 'time-limit' || reason === 'model-error' || reason === 'browser-error';
+    if (reason === 'model-error' && this.limit > 1) {
+      const previous = this.modelBackoffs.get(this.limit);
+      const healthyGroups = Math.min(8, (previous?.healthyGroups ?? 1) * 2);
+      this.modelBackoffs.set(this.limit, { healthyGroups, remaining: healthyGroups });
+    }
     if (!headroom || slow || failed) {
       this.resize(Math.max(1, Math.floor(this.limit / 2)), true);
       return;
@@ -32,10 +39,17 @@ class AutoConcurrency {
 
     const meanDuration = this.durations.reduce((a, b) => a + b, 0) / this.durations.length;
     const rate = this.limit / meanDuration;
+    // A full healthy group rehabilitates this width. Repeated failures there
+    // require progressively more healthy work at the width immediately below it.
+    this.modelBackoffs.delete(this.limit);
+    const nextWidth = this.modelBackoffs.get(this.limit + 1);
+    if (nextWidth && nextWidth.remaining > 0) nextWidth.remaining--;
     if (this.coolingDown) {
       this.resize(this.limit, false);
     } else if (this.limit > 1 && rate <= this.previousRate) {
       this.resize(this.limit - 1, true);
+    } else if (nextWidth && nextWidth.remaining > 0) {
+      this.resize(this.limit, false);
     } else {
       this.resize(this.limit + 1, false);
       this.previousRate = rate;
