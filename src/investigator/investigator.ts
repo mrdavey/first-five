@@ -8,6 +8,7 @@ import type {
 } from '../contracts/index.ts';
 import { briefChoices, createReportBrief } from './report-brief.ts';
 import { auditReport, describePlayCoverage, recoveryTarget } from './play-coverage.ts';
+import { reviewStallTrial } from '../campaign/review-progress.ts';
 import { reviewFollowUp } from './follow-up.ts';
 import { createBrowserFollowUpPlayer } from './player.ts';
 import {
@@ -351,6 +352,19 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
         return saveStopped(current, options);
       }
 
+      // Campaign playback can finish and save its video before the investigator resumes.
+      // Compare that existing recording before archiving the reservation or reporting.
+      if ((step === 'request-follow-up' || step === 'synthesize') && current.followUp.status === 'requested' &&
+          current.followUp.request.scenario.stallTrial && current.input.allowCloudFrames && loadFrame) {
+        const { scenario, attemptId } = current.followUp.request;
+        const recorded = current.attempts.find(a => a.id === attemptId && a.scenarioId === scenario.id && a.outcome);
+        if (recorded && !recorded.trialReview) {
+          const review = await reviewStallTrial(current, scenario, recorded, loadFrame, inference, options);
+          if (review) current = await saveCheckpoint(current, { attempts: upsertAttempt(current.attempts, { ...recorded, trialReview: review }) }, options);
+          if (options.signal.aborted) return saveStopped(current, options);
+        }
+      }
+
       if (step === 'request-follow-up') {
         try {
           if (current.followUp.status === 'requested' || current.followUp.status === 'completed') {
@@ -434,6 +448,7 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
                 id: createId('scenario'),
                 kind: 'follow-up',
                 ...(target ? { revisitOf: target.revisitOf } : {}),
+                ...(target && 'stallTrial' in target ? { stallTrial: target.stallTrial } : {}),
                 description: draft.description,
                 observableOutcome: draft.observableOutcome,
               },
@@ -508,11 +523,18 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
             throw new Error('Follow-up player returned an incomplete attempt without a terminal outcome.');
           }
 
+          let reviewedAttempt = attempt;
+          if (request.scenario.stallTrial && !attempt.trialReview && loadFrame && current.input.allowCloudFrames) {
+            const snapshot = { ...current, attempts: upsertAttempt(current.attempts, attempt) };
+            const review = await reviewStallTrial(snapshot, request.scenario, attempt, loadFrame, inference, options);
+            if (review) reviewedAttempt = { ...attempt, trialReview: review };
+          }
+          if (options.signal.aborted) return saveStopped(current, options, reviewedAttempt);
           current = await saveCheckpoint(
             current,
             {
               phase: getFollowUpRequests(current).length < getFollowUpBudget(current) ? 'investigating' : 'reporting',
-              attempts: upsertAttempt(current.attempts, attempt),
+              attempts: upsertAttempt(current.attempts, reviewedAttempt),
               followUp: { status: 'completed', request },
             },
             options,
@@ -553,6 +575,11 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
             current = await saveCheckpoint(current, { phase: 'reporting' }, options, true);
           }
 
+          if (current.previousResults === undefined && store.previousResults) {
+            // Pin the comparison before inference so report retries use the same reference.
+            const previousResults = await store.previousResults(current.id).catch(() => undefined);
+            if (previousResults !== undefined) current = await saveCheckpoint(current, { previousResults }, options);
+          }
           const { input: baseInput, eligibleEvents } = await buildSynthesisInput({
             run: current,
             ...(loadFrame ? { loadFrame } : {}),

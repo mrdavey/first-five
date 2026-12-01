@@ -7,7 +7,7 @@ import {
   validateScenarioBatch,
 } from '../../src/contracts/index.ts';
 import type { BridgeRequest, EventId, InferenceRequest, ReportCorrectionFeedback } from '../../src/contracts/index.ts';
-import { COMBINED_INPUT_EXAMPLE, RUN_EXAMPLES, SECOND_FOLLOW_UP_EXAMPLE } from '../../src/contracts/examples.ts';
+import { PROGRESSION_EXAMPLE, COMBINED_INPUT_EXAMPLE, RUN_EXAMPLES, SECOND_FOLLOW_UP_EXAMPLE } from '../../src/contracts/examples.ts';
 import { z } from 'zod';
 
 test('accepts URL-only localhost and public games, with configurable attempt budgets', () => {
@@ -73,6 +73,7 @@ test('accepts bounded input and rejects browser commands or over-budget actions'
   for (const action of [
     { type: 'key', key: 'ArrowRight', holdMs: INPUT_LIMITS.holdMs },
     { type: 'click', x: 0, y: 1, button: 'right' },
+    { type: 'click', x: 0.3, y: 0.6, holdMs: INPUT_LIMITS.holdMs },
     { type: 'scroll', x: 0.5, y: 0.5, deltaX: -INPUT_LIMITS.scrollPx, deltaY: 0 },
     { type: 'wait', durationMs: INPUT_LIMITS.waitMs },
   ]) {
@@ -82,6 +83,7 @@ test('accepts bounded input and rejects browser commands or over-budget actions'
     { type: 'key', key: 'Control+L' },
     { type: 'key', key: 'ArrowRight', holdMs: 1_000 },
     { type: 'click', x: -0.01, y: Infinity },
+    { type: 'click', x: 0.3, y: 0.6, holdMs: INPUT_LIMITS.holdMs + 1 },
     { type: 'scroll', x: 0, y: 0, deltaX: 0, deltaY: 1_201 },
     { type: 'wait', durationMs: 2_001 },
     { type: 'goto', url: 'https://example.org' },
@@ -331,4 +333,25 @@ test('the optional report brief preserves old reports and requires only on-devic
   assert.equal(requiresDeviceOnly({ purpose: 'report-brief', route: 'device-preferred', allowCloudFrames: false,
     input: { tested: ['Used the menu'], issues: ['Menu stayed open'], nextAction: ['Repeat the click'] } }), true);
   assert.throws(() => parseModelOutput('report-brief', { tested: 'Finished all levels', issues: -1, nextAction: 0 }));
+});
+
+test('conditional action lessons point to both playable frames of their original input', () => {
+  const saved = structuredClone(RUN_EXAMPLES.completed);
+  const attempt = structuredClone(PROGRESSION_EXAMPLE);
+  saved.attempts = [attempt];
+  const lesson = attempt.actionLessons![0]!;
+  const replay = resolveReplayEvidence(saved, lesson.eventId);
+  assert.equal(replay?.event.beforeObservationId, lesson.beforeObservationId);
+  assert.equal(replay?.event.afterObservationId, lesson.afterObservationId);
+  assert.equal(replay?.before.attemptId, attempt.id);
+  assert.equal(replay?.after.attemptId, attempt.id);
+});
+
+test('frame comparisons keep an explicit inconclusive outcome and reuse the saved trial assignment', async () => {
+  const { STALL_CONTROL_TRIAL } = await import('../../src/contracts/examples.ts');
+  assert.deepEqual(JSON.parse(JSON.stringify(STALL_CONTROL_TRIAL)), { basisAttemptId: 'attempt_travel', role: 'open-route' });
+  const reply = { state: 'uncertain', observation: 'The landmark was out of view.',
+    nextExperiment: 'Approach it from another side.', comparison: 'inconclusive' };
+  assert.deepEqual(parseModelOutput('review-progress', reply), reply);
+  assert.throws(() => parseModelOutput('review-progress', { ...reply, comparison: 'confirmed' }));
 });

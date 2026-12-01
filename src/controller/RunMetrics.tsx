@@ -22,6 +22,7 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
     const actions = { key: 0, click: 0, scroll: 0, wait: 0 };
     const delays: number[] = [];
     let stale = 0;
+    let fastInputs = 0;
     let ended = 0;
     let recorded = 0;
     for (const attempt of run.attempts) {
@@ -30,6 +31,7 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
         recorded++;
         if (event.result === 'stale') stale++;
         if (event.result !== 'applied') continue;
+        if (event.inference.source === 'device' && event.inference.playMode === 'quick-move') fastInputs++;
         actions[event.action.type]++;
         delays.push(event.observationToInputMs);
       }
@@ -37,7 +39,7 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
     delays.sort((a, b) => a - b);
     const middle = Math.floor(delays.length / 2);
     const median = delays.length ? (delays[middle]! + delays[Math.floor((delays.length - 1) / 2)]!) / 2 : undefined;
-    return { actions, ended, median, recorded, stale };
+    return { actions, ended, median, recorded, stale, fastInputs };
   }, [run.attempts]);
   return <div className="ff-metrics">
     <dl className="ff-stats"><Stat label="Total run time">{formatRunTime(metrics?.elapsedMs === undefined
@@ -89,6 +91,7 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
       <dl className="ff-stats">
         <Stat label="Finished attempts">{play.ended}</Stat>
         <Stat label="Recorded inputs">{play.recorded}</Stat>
+        {!!play.fastInputs && <Stat label="Inputs from fast device choices">{play.fastInputs}</Stat>}
         <Stat label="Median frame to input">{play.median === undefined ? '—' : formatDurationMs(play.median)}</Stat>
       </dl>
       <p className="ff-muted">{play.actions.key} key inputs · {play.actions.click} clicks · {play.actions.scroll} scrolls · {play.actions.wait} waits · {play.stale} stale inputs skipped</p>

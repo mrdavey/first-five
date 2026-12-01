@@ -2613,3 +2613,66 @@ test('a zero follow-up budget goes directly from scored play to cloud synthesis'
   assert.equal(completed.report?.coverage.followUpAttempts, 0);
   assert.deepEqual(purposes, ['report', 'report-brief']);
 });
+
+test('a replay-backed obstruction automatically gets a paired ordinary case and alternate approach within its budget', async () => {
+  const { summarizeStallTrials } = await import('../../src/investigator/stall-trials.ts');
+  for (const allowCloudFrames of [true, false]) {
+    const run = makeScoredFixtureRun({ scoredCount: 1, allowCloudFrames });
+    run.limits.maxFollowUps = 3;
+    const basis = run.attempts.at(-1)!;
+    basis.events.push({ ...basis.events[0]!, id: 'event_repeat', videoOffsetMs: 42_000 });
+    basis.stallEvidence = { kind: 'movement', keys: ['ArrowRight'], inputCount: 8, spanMs: 42_000,
+      eventIds: basis.events.map(e => e.id) };
+    const store = new StrictMemoryRunStore();
+    store.seed(run);
+    const roles: string[] = [];
+    let reviewCalls = 0, reads = 0;
+    const service = createCloudInvestigator({ store,
+      async loadFrame() { reads++; return { mimeType: 'image/png', base64: PNG_PIXEL_BASE64 }; },
+      player: async ({ scenario, attemptId }) => {
+        roles.push(scenario.stallTrial!.role);
+        const observations = Array.from({ length: 4 }, (_, i) => ({ ...basis.observations[0]!,
+          capturedAt: isoAt(i + 30), id: `observation_${attemptId}_${i}` as const, frameId: `evidence_${attemptId}_${i}` as const }));
+        return { ...basis, id: attemptId, scenarioId: scenario.id, observations, stallEvidence: undefined,
+          events: [0, 2].map(n => ({ ...basis.events[0]!, playState: 'gameplay', id: `event_${attemptId}_${n}`,
+            beforeObservationId: observations[n]!.id, afterObservationId: observations[n + 1]!.id })),
+          evidence: [...observations.map(o => ({ id: o.frameId, kind: 'frame' as const, mimeType: 'image/png' as const, attemptId })),
+            { id: `evidence_video_${attemptId}`, kind: 'video', mimeType: 'video/webm', attemptId }] };
+      }, inference: {
+        async prepareDevice() { return { state: 'ready' }; },
+        async generate(request) {
+          if (request.purpose === 'review-progress') {
+            assert.equal(allowCloudFrames, true);
+            assert.equal(request.input.frames.length, 4);
+            assert.equal(request.input.reference?.role, roles.at(-1));
+            const comparison = ['stalled', 'advanced', 'escaped'][reviewCalls++]!;
+            return { trace: CLOUD_TRACE, output: { state: comparison === 'stalled' ? 'stalled' : 'progressing', observation: 'Position beside the rail was compared.',
+              nextExperiment: 'Approach from another side.', comparison } };
+          }
+          if (request.purpose === 'report-brief') return { trace: DEVICE_TRACE, output: { tested: 0, issues: 0, nextAction: 0 } };
+          assert.equal(request.purpose, 'report');
+          const counts = request.input.reportFacts!.stallTrials![0]!;
+          assert.equal(counts.attempted, 3);
+          assert.equal(counts.controls, 1);
+          assert.equal(counts.controlAdvanced, Number(allowCloudFrames));
+          assert.equal(counts.recurred, allowCloudFrames ? 2 : 0);
+          assert.equal(counts.escaped, Number(allowCloudFrames));
+          assert.equal(counts.inconclusive, allowCloudFrames ? 0 : 3);
+          return { trace: CLOUD_TRACE, output: { summary: 'Tested movement on fresh layouts.', findings: [], leads: [], limitations: [] } };
+        },
+      },
+    });
+    const result = await service.investigate(run, { signal: new AbortController().signal });
+    assert.equal(result.phase, 'completed', result.failure?.message);
+    assert.deepEqual(roles, ['reapproach', 'open-route', 'alternate-approach']);
+    assert.equal(reviewCalls, allowCloudFrames ? 3 : 0);
+    if (!allowCloudFrames) assert.equal(reads, 0);
+    if (allowCloudFrames) {
+      const first = result.attempts.find(a => a.trialReview)!;
+      first.evidence = first.evidence.filter(e => e.kind !== 'video');
+      const counts = summarizeStallTrials(result)[0]!;
+      assert.equal(counts.recurred, 1);
+      assert.equal(counts.inconclusive, 1);
+    }
+  }
+});

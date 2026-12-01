@@ -53,7 +53,9 @@ export async function recoverPlayDecision(
     }
     signal?.throwIfAborted();
     if (result.response.inferenceSource !== 'on_device') throw new Error('Context recovery requires confirmed on-device inference.');
-    const reply = JSON.parse(result.response.text().trim());
+    let reply;
+    try { reply = JSON.parse(result.response.text().trim()); }
+    catch { throw new Error('Model returned invalid JSON: compact play.'); }
     if (!reply || !schema.properties.state.enum.includes(reply.state)) throw new Error('Invalid compact play state.');
     let action = choices.get(reply.choice);
     if (mode === 'visual' && reply.choice === 'point' && [reply.x, reply.y].every(n => Number.isInteger(n) && n >= 0 && n <= 100)) {

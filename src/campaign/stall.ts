@@ -22,12 +22,29 @@ function zones(a: string, b: string) {
   return sums.map(sum => sum / 104);
 }
 
+// Keep only textured patches: a blank sky or flat wall cannot anchor the player's position.
+function sameLandmarks(anchor: string, current: string) {
+  const regions = new Set<number>();
+  for (let y = 4; y <= 16; y += 4) for (let x = 4; x <= 24; x += 4) {
+    let low = 255, high = 0, stable = 0;
+    for (let dy = 0; dy < 4; dy++) for (let dx = 0; dx < 4; dx++) {
+      const i = (y + dy) * GRID_WIDTH + x + dx;
+      const value = anchor.charCodeAt(i);
+      low = Math.min(low, value);
+      high = Math.max(high, value);
+      if (Math.abs(value - current.charCodeAt(i)) <= 10) stable++;
+    }
+    if (high - low >= 30 && stable >= 14) regions.add((y >= 12 ? 2 : 0) + (x >= 16 ? 1 : 0));
+  }
+  return regions.size >= 3;
+}
+
 function navigationTarget(controls: VisibleControl[] | undefined, x: number, y: number) {
   return controls?.find(c => Math.abs(x - c.x) < 0.02 && Math.abs(y - c.y) < 0.02 &&
     /^(?:close|dismiss|back|resume(?: game)?|start(?: game| run)?|play again|next level|main menu)$/i.test(c.label.trim()))?.label;
 }
 
-function movementKeys(bindings: AttemptRecord['observedBindings']) {
+export function movementKeys(bindings: AttemptRecord['observedBindings']) {
   return new Set(bindings?.filter(b => /\b(?:move|movement|steer|walk|run|strafe|turn|direction|navigate|drive|fly|swim)\b/i.test(b.text) &&
     !/\b(?:menu|cursor|select|selection|tile|piece|camera|inventory)\b/i.test(b.text)).map(b => b.key));
 }
@@ -60,18 +77,41 @@ interface Episode {
 export class StallWatch {
   private moved = false;
   private episode?: Episode;
+  private landmarkEpisode?: Episode;
+  /** A request for visual interpretation; static landmarks alone never establish an obstruction. */
+  reviewCandidate?: StallEvidence;
+
+  private compareLandmarks(a: string, b: string, event: ActionEvent, key: string) {
+    if (!sameLandmarks(a, b)) { this.landmarkEpisode = undefined; return; }
+    let ep = this.landmarkEpisode;
+    if (!ep || event.videoOffsetMs - ep.last > 12_000 || !sameLandmarks(ep.anchor, b)) {
+      ep = { kind: 'movement', anchor: a, first: event.videoOffsetMs, last: event.videoOffsetMs, ids: [], keys: new Set() };
+      this.landmarkEpisode = ep;
+    }
+    ep.ids.push(event.id);
+    ep.keys.add(key);
+    ep.last = event.videoOffsetMs;
+    const spanMs = ep.last - ep.first;
+    if (spanMs < 16_000 || ep.ids.length < 4) return;
+    this.reviewCandidate = { kind: 'movement', landmarkCandidate: true, spanMs, inputCount: ep.ids.length, keys: [...ep.keys],
+      eventIds: Array.from({ length: 4 }, (_, i) => ep.ids[Math.round(i * (ep.ids.length - 1) / 3)]!) };
+  }
+
 
   observe(event: ActionEvent, before: Screen, after: Screen, bindings: AttemptRecord['observedBindings']): StallEvidence | undefined {
+    this.reviewCandidate = undefined;
     const a = decode(before.sceneSample), b = decode(after.sceneSample);
     if (!a || !b || !event.afterObservationId || event.result !== 'applied' ||
         before.observation.result || after.observation.result || before.observation.visibleFailure || after.observation.visibleFailure) {
       this.episode = undefined;
+      this.landmarkEpisode = undefined;
       return;
     }
     const action = event.action;
     let kind: StallEvidence['kind'];
     let key: string;
     if (action.type === 'click') {
+      this.landmarkEpisode = undefined;
       const target = navigationTarget(before.visibleControls, action.x, action.y);
       if (!target || target !== navigationTarget(after.visibleControls, action.x, action.y) || action.button && action.button !== 'left') {
         this.episode = undefined;
@@ -81,6 +121,7 @@ export class StallWatch {
       kind = 'control'; key = target;
     } else {
       if (event.playState !== 'gameplay' || action.type === 'wait' || scripted(before) || scripted(after)) {
+        this.landmarkEpisode = undefined;
         this.episode = undefined;
         this.moved = false;
         return;
@@ -91,6 +132,7 @@ export class StallWatch {
         return;
       }
       kind = 'movement'; key = action.key;
+      this.compareLandmarks(a, b, event, key);
       // Require an approach that visibly moved the scene on at least three sides.
       if (zones(a, b).filter(x => x > 16).length >= 3) this.moved = true;
       if (!this.moved) return;
@@ -124,7 +166,21 @@ export class StallWatch {
   }
 }
 
+/** A review of an earlier window must not dismiss a later obstruction in the same game. */
+export function reviewForStall(attempt: AttemptRecord) {
+  const review = attempt.progressReview, episode = attempt.stallEvidence;
+  if (!review?.eventIds || !episode) return review; // Older checkpoints reviewed the saved episode after play ended.
+  const offsets = new Map(attempt.events.map(e => [e.id, e.videoOffsetMs]));
+  const times = (ids: EventId[]) => ids.flatMap(id => offsets.has(id) ? [offsets.get(id)!] : []);
+  const reviewed = times(review.eventIds), observed = times(episode.eventIds);
+  if (!reviewed.length || !observed.length) return;
+  if (Math.max(...reviewed) < Math.min(...observed) || Math.min(...reviewed) > Math.max(...observed)) return;
+  if (review.state !== 'stalled' && Math.max(...observed) - Math.max(...reviewed) > 16_000) return;
+  return review;
+}
+
 export function describeStall(stall: StallEvidence) {
+  if (stall.landmarkCandidate) return `${stall.inputCount} travel inputs (${stall.keys.join(', ')}) over ${Math.round(stall.spanMs / 1000)} seconds kept several visible landmarks in place.`;
   const input = stall.kind === 'movement' ? 'movement inputs (' + stall.keys.join(', ') + ')' : 'clicks on “' + stall.keys[0] + '”';
   return `${stall.inputCount} ${input} over ${Math.round(stall.spanMs / 1000)} seconds left the visible playfield nearly unchanged.`;
 }

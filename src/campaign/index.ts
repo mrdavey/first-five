@@ -122,17 +122,14 @@ export function createCampaign({
       observations: [], events: [], evidence: [], decisions: 0,
     };
     await journal.save(run => ({ attempts: [...run.attempts, started] }));
-    let result = await playAttempt(runner, inference, journal.run, scenario, started, limits, options);
+    const canReview = scenario.kind === 'scored' && journal.run.input.allowCloudFrames && loadFrame;
+    const result = await playAttempt(runner, inference, journal.run, scenario, started, limits, options,
+      canReview ? async (snapshot, episode, signal) => {
+        if (progressReviewsStarted >= 3 || signal.aborted) return;
+        progressReviewsStarted++;
+        return reviewProgress(journal.run, snapshot, canReview, inference, { ...options, signal }, episode);
+      } : undefined);
     await journal.save(run => ({ attempts: run.attempts.map(item => item.id === id ? result : item) }));
-    if (scenario.kind === 'scored' && result.stallEvidence && loadFrame && journal.run.input.allowCloudFrames &&
-        !options.signal.aborted && progressReviewsStarted < 3) {
-      progressReviewsStarted++;
-      const review = await reviewProgress(journal.run, result, loadFrame, inference, options);
-      if (review) {
-        result = { ...result, progressReview: review };
-        await journal.save(run => ({ attempts: run.attempts.map(item => item.id === id ? result : item) }));
-      }
-    }
     if (scenario.kind !== 'discovery' && result.outcome && !options.signal.aborted && journal.run.knowledge) {
       const { stopReason, observedOutcome } = result.outcome;
       const observations = result.events.flatMap(event => event.result === 'applied' && event.afterObservationId &&
@@ -396,7 +393,7 @@ export function createCampaign({
           }
           const requestedWidth = journal.run.limits.concurrency ?? 'auto';
           await playScoredQueue(scenarios, requestedWidth, options.signal,
-            (scenario, signal) => playScenario(journal, scenario, journal.run.limits, { ...options, signal }),
+            (scenario, signal, onInputTiming) => playScenario(journal, scenario, journal.run.limits, { ...options, signal, onInputTiming }),
             hasComputeHeadroom);
           options.signal.throwIfAborted();
           await journal.save({ phase: 'investigating' });

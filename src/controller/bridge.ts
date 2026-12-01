@@ -1,3 +1,4 @@
+import { priorRunResults } from '../investigator/round-results.ts';
 import {
   CONTROLLER_BRIDGE_BINDING,
   CONTROLLER_BRIDGE_VERSION,
@@ -83,6 +84,7 @@ export function createBridgeClient(binding: BridgeBinding): ControllerBridge {
       }
       return call('closeAttempt', [attemptId]);
     },
+    previousResults: id => call('previousResults', [id]),
     listRuns() {
       return call('listRuns', []);
     },
@@ -117,13 +119,23 @@ export function getDefaultBridgeClient(target: unknown = globalThis): Controller
  * Browser-safe in-memory RunStore used when the controller is opened without a
  * backing launcher bridge, preserving atomic revision checks.
  */
-export function createMemoryRunStore(initialRuns: readonly RunRecord[] = []): RunHistoryStore {
+export function createMemoryRunStore(initialRuns: readonly RunRecord[] = []): RunHistoryStore & Pick<ControllerBridge, 'previousResults'> {
   const records = new Map<RunId, RunRecord>();
   for (const run of initialRuns) {
     records.set(run.id, structuredClone(run));
   }
 
   return {
+    async previousResults(id) {
+      const run = records.get(id);
+      if (!run) return null;
+      const candidates = [...records.values()].filter(r => r.report).sort((a, b) => b.report!.completedAt.localeCompare(a.report!.completedAt));
+      for (const candidate of candidates) {
+        const previous = priorRunResults(run, candidate);
+        if (previous) return previous;
+      }
+      return null;
+    },
     async listRuns(): Promise<RunRecord[]> {
       return [...records.values()]
         .map((record) => structuredClone(record))

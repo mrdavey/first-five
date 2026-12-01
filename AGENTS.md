@@ -20,6 +20,8 @@
 - Keep discovery sequential. Queue scored scenarios within one run, merge checkpoints by attempt ID, and share only finished plays as hints.
 - Give each attempt a fresh browser context. Keep models on visible game frames and ordinary input. Persist partial evidence after Stop and retry cloud reporting from saved checkpoints.
 - Reserve follow-ups sequentially within the saved run budget. Keep earlier follow-up evidence available to the cloud report and the local brief. Report retries must reuse completed attempts.
+- Keep default progression questions, landmark routes and action lessons traceable to completed plays. Reacquire landmarks across layouts. Use observed timing for variations and full review when a familiar move stops working.
+- Keep obstruction comparisons within the saved follow-up and frame-sharing settings. Count inconclusive trials in the denominator. Pin comparable prior-run aggregates before cloud synthesis; distinguish tester stops from game results.
 - Keep progression memory tied to a visible observation and applied inputs. Preserve the per-action evidence when multiple inputs share a decision.
 - Keep local profiles (`.first-five/`), run media (`runs/`), demo video renders, and live configuration (`.env`) out of Git. Use the SDK-reported `response.inferenceSource` for inference provenance and verified event references for report citations.
 

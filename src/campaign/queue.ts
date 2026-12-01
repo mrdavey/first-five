@@ -1,4 +1,6 @@
-import type { AttemptRecord, PlayConcurrency, Scenario } from '../contracts/index.ts';
+import type { ActionExecution, AttemptRecord, PlayConcurrency, Scenario } from '../contracts/index.ts';
+
+type InputTiming = Pick<ActionExecution, 'result' | 'observationToInputMs'>;
 
 interface Sample {
   attempt: AttemptRecord;
@@ -14,7 +16,25 @@ class AutoConcurrency {
   private soloLatency?: number;
   private previousRate = 0;
   private coolingDown = false;
-  private readonly modelBackoffs = new Map<number, { healthyGroups: number; remaining: number }>();
+  private readonly inputBackoffs = new Map<number, { healthyGroups: number; remaining: number }>();
+
+  observeInputs(recent: InputTiming[], generation: number) {
+    if (generation !== this.generation || this.limit <= 1 || recent.length < 3) return;
+    const stale = recent.filter(input => input.result === 'stale').length;
+    const baseline = this.soloLatency;
+    const slow = baseline !== undefined && recent.slice(-3).every(input =>
+      input.observationToInputMs > baseline + Math.max(750, baseline * 0.75));
+    if (stale >= 2 || slow) this.backOffInput();
+  }
+
+  private backOffInput() {
+    if (this.limit > 1) {
+      const previous = this.inputBackoffs.get(this.limit);
+      const healthyGroups = Math.min(8, (previous?.healthyGroups ?? 1) * 2);
+      this.inputBackoffs.set(this.limit, { healthyGroups, remaining: healthyGroups });
+    }
+    this.resize(Math.max(1, Math.floor(this.limit / 2)), true);
+  }
 
   observe({ attempt, elapsedMs, generation }: Sample, headroom: boolean) {
     if (generation !== this.generation) return;
@@ -24,11 +44,10 @@ class AutoConcurrency {
     const slow = latency !== undefined && this.soloLatency !== undefined &&
       latency > this.soloLatency + Math.max(250, this.soloLatency * 0.5);
     const reason = attempt.outcome?.stopReason;
-    const failed = reason === 'time-limit' || reason === 'model-error' || reason === 'browser-error';
-    if (reason === 'model-error' && this.limit > 1) {
-      const previous = this.modelBackoffs.get(this.limit);
-      const healthyGroups = Math.min(8, (previous?.healthyGroups ?? 1) * 2);
-      this.modelBackoffs.set(this.limit, { healthyGroups, remaining: healthyGroups });
+    const failed = reason === 'time-limit' || reason === 'browser-error';
+    if (reason === 'model-error') {
+      this.backOffInput();
+      return;
     }
     if (!headroom || slow || failed) {
       this.resize(Math.max(1, Math.floor(this.limit / 2)), true);
@@ -41,8 +60,8 @@ class AutoConcurrency {
     const rate = this.limit / meanDuration;
     // A full healthy group rehabilitates this width. Repeated failures there
     // require progressively more healthy work at the width immediately below it.
-    this.modelBackoffs.delete(this.limit);
-    const nextWidth = this.modelBackoffs.get(this.limit + 1);
+    this.inputBackoffs.delete(this.limit);
+    const nextWidth = this.inputBackoffs.get(this.limit + 1);
     if (nextWidth && nextWidth.remaining > 0) nextWidth.remaining--;
     if (this.coolingDown) {
       this.resize(this.limit, false);
@@ -72,7 +91,7 @@ interface AdaptiveQueue {
 
 export async function playScoredQueue(
   source: Scenario[] | AdaptiveQueue, concurrency: PlayConcurrency, signal: AbortSignal,
-  play: (scenario: Scenario, signal: AbortSignal) => Promise<AttemptRecord>,
+  play: (scenario: Scenario, signal: AbortSignal, onInputTiming?: (input: InputTiming) => void) => Promise<AttemptRecord>,
   hasComputeHeadroom: () => Promise<boolean>,
 ) {
   const auto = new AutoConcurrency();
@@ -88,18 +107,26 @@ export async function playScoredQueue(
   try {
     while (next < total || active.size) {
       // Complete one baseline play before assigning its first alternatives.
-      const limit = next === 0 && !Array.isArray(source) ? 1 : concurrency === 'auto' ? auto.limit : concurrency;
-      while (!workerSignal.aborted && next < total && active.size < limit) {
+      const baseline = next === 0 && !Array.isArray(source);
+      const limit = () => baseline ? 1 : concurrency === 'auto' ? auto.limit : concurrency;
+      while (!workerSignal.aborted && next < total && active.size < limit()) {
         if (!Array.isArray(source) && next === scenarios.length) {
-          const count = Math.min(10, limit - active.size, total - next);
+          const count = Math.min(10, limit() - active.size, total - next);
           const batch = await source.plan(count, workerSignal);
           if (batch.length !== count) throw new Error('The planner returned an incomplete group of objectives.');
           scenarios.push(...batch);
+          if (workerSignal.aborted || active.size >= limit()) break;
         }
         const index = next++;
         const start = performance.now();
         const generation = auto.generation;
-        active.set(index, play(scenarios[index]!, workerSignal).then(attempt => ({
+        const recent: InputTiming[] = [];
+        const onInputTiming = concurrency === 'auto' ? (input: InputTiming) => {
+          recent.push(input);
+          if (recent.length > 4) recent.shift();
+          auto.observeInputs(recent, generation);
+        } : undefined;
+        active.set(index, play(scenarios[index]!, workerSignal, onInputTiming).then(attempt => ({
           index, attempt, generation, elapsedMs: performance.now() - start,
         }), (error: unknown) => ({ error })));
       }

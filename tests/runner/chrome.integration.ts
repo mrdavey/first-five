@@ -346,10 +346,14 @@ test('secondary input reaches the game and both sound modes finish their recordi
       res.writeHead(204).end();
       return;
     }
-    res.writeHead(200, { 'content-type': 'text/html' }).end(`<body style="min-height:100vh">
+    res.writeHead(200, { 'content-type': 'text/html', 'X-Game-Version': 'release.4' }).end(`<body style="min-height:100vh">
       <script>for (const type of ['pointerdown', 'pointerup', 'contextmenu']) {
         addEventListener(type, e => {
-          if (e.button === 2 && e.isTrusted && !e.defaultPrevented) navigator.sendBeacon('/event/' + type);
+          if (e.button === 2 && e.isTrusted && !e.defaultPrevented) {
+            if (type === 'pointerdown') window.downAt = performance.now();
+            if (type === 'pointerup') window.heldFor = performance.now() - window.downAt;
+            navigator.sendBeacon('/event/' + type);
+          }
         });
       }</script></body>`);
   });
@@ -367,11 +371,16 @@ test('secondary input reaches the game and both sound modes finish their recordi
         const browser = await launch.result!;
         assert.equal(await nativeGameTabMuted(browser.contexts()[0]!), !sound);
         const frame = await call(session.page, 'capture', attemptId);
+        assert.equal(frame.observation.gameVersion, 'release.4');
         const result = await call(session.page, 'execute', { attemptId, actionId: createId('action'),
-          beforeObservationId: frame.observation.id, action: { type: 'click', x: 0.5, y: 0.5, button: 'right' } });
+          beforeObservationId: frame.observation.id, action: { type: 'click', x: 0.5, y: 0.5, button: 'right', ...(sound ? {} : { holdMs: 260 }) } });
         assert.equal(result.result, 'applied');
         await call(session.page, 'capture', attemptId);
         await delivered.promise;
+        if (!sound) {
+          const game = browser.contexts()[0]!.pages().find(p => p.url() === new URL(gameUrl).href)!;
+          assert.ok(await game.evaluate(() => Reflect.get(window, 'heldFor') >= 220));
+        }
         assert.deepEqual(received.splice(0).sort(), ['contextmenu', 'pointerdown', 'pointerup']);
         delivered = Promise.withResolvers<void>();
         const video = await call(session.page, 'closeAttempt', attemptId);
@@ -731,9 +740,11 @@ test('a human demonstration plays local game audio after a forwarded gesture', {
   await version.close();
   for (const phase of ['down', 'up'] as const) {
     await demo.demoInput('sound', { type: 'pointer', phase, x: 0.02, y: 0.025, button: 'left' });
+    if (phase === 'down') await delay(260);
   }
   await toneEnded.promise;
-  await demo.finishDemo('sound');
+  const capture = await demo.finishDemo('sound');
+  assert.ok(capture.actions.some(a => a.type === 'click' && (a.holdMs ?? 0) >= 220 && a.holdMs! <= 750));
   assert.equal(browser.isConnected(), false);
   await demo.openDemo('quiet', gameUrl, false);
   const muted = await launches.mock.calls[1]!.result!;
@@ -979,4 +990,79 @@ test('a result appearing during model inference is saved when the play budget ex
   assert.equal(coverage.visibleEndings, 1);
   assert.equal(coverage.limitStops, 1);
   assert.equal(coverage.observedOutcomes, 0);
+});
+
+test('recognizes explicit terminal banners with Reset or without a replay, and ignores instructions and intermediate progress', async () => {
+  const { readVisibleResult } = await import('../../src/runner/visible-result.ts');
+  const browser = await chromium.launch({ channel: 'chrome' });
+  try {
+    const page = await browser.newPage();
+    await page.goto(new URL('../fixtures/keyboard/index.html?seed=0', import.meta.url).href);
+    assert.equal(await page.evaluate(readVisibleResult), undefined);
+    for (let i = 0; i < 12; i++) await page.keyboard.press('ArrowUp');
+    assert.deepEqual(await page.evaluate(readVisibleResult), { kind: 'loss', summary: 'Game over — no moves left' });
+    await page.getByRole('button', { name: 'Reset' }).click();
+    assert.equal(await page.evaluate(readVisibleResult), undefined);
+    for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowDown');
+    for (let i = 0; i < 2; i++) await page.keyboard.press('ArrowRight');
+    assert.deepEqual(await page.evaluate(readVisibleResult), { kind: 'completed', summary: 'Goal reached!', roundWon: true });
+    await page.setContent('<section role="status">You won!</section>');
+    assert.deepEqual(await page.evaluate(readVisibleResult), { kind: 'completed', summary: 'You won!' });
+    await page.setContent('<div>Game over</div>');
+    assert.equal((await page.evaluate(readVisibleResult))?.kind, 'loss');
+    await page.setContent('<section><span>Harbor</span><strong>You died.</strong><b>3,500</b> points <button>Run again</button></section>');
+    const inline = await page.evaluate(readVisibleResult);
+    assert.equal(inline?.kind, 'loss');
+    assert.equal(inline?.score, 3500);
+    for (const html of [
+      '<h1>Directions</h1><p>You win if you reach the goal.</p><p>If time expires, the game over screen appears.</p><button>Reset</button>',
+      '<p>When you see <b>Game over</b>, reset the round.</p><button>Play again</button>',
+      '<div aria-live="polite" hidden>You lost!</div><button>Reset</button>',
+      '<div role="status">Goal reached!</div><button>Reset</button><button>Continue</button>',
+      '<p>To earn your final score: 15 points per move.</p><button>Play again</button>',
+    ]) {
+      await page.setContent(html);
+      assert.equal(await page.evaluate(readVisibleResult), undefined, html);
+    }
+  } finally { await browser.close(); }
+});
+
+test('canvas result OCR distinguishes instructions and confirms a settled score on a fresh capture', async t => {
+  const { ChromeRunner } = await import('../../src/runner/browser.ts');
+  const { confirmResult } = await import('../../src/campaign/progression.ts');
+  const gameUrl = await serve(t, (_req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(
+    `<style>body{margin:0}</style><canvas width="960" height="640"></canvas><script>
+    const ctx = document.querySelector('canvas').getContext('2d');
+    window.draw = lines => {ctx.fillStyle = '#121821'; ctx.fillRect(0,0,960,640);
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 36px Arial'; lines.forEach((s,i) => ctx.fillText(s,220,170 + i*82));};
+    draw(['You win if time remains', 'Reset']);</script>`));
+  const root = await mkdtemp(join(tmpdir(), 'first-five-canvas-result-'));
+  const browser = await chromium.launch({ channel: 'chrome' });
+  const runner = new ChromeRunner(browser, root);
+  try {
+    const attemptId = createId('attempt');
+    await runner.openAttempt({ attemptId, runId: createId('run'), gameUrl, readResultScreen: true });
+    const page = browser.contexts()[0]!.pages()[0]!;
+    const capture = () => runner.capture(attemptId);
+    const draw = (lines: string[]) => page.evaluate(lines => Reflect.get(window, 'draw')(lines), lines);
+    const instructions = await capture();
+    assert.ok(instructions.visibleText?.some(line => /time remains/i.test(line)));
+    assert.equal(instructions.observation.result, undefined);
+    await draw(['Goal reached!', 'Next level', 'Reset']);
+    await delay(1050);
+    assert.equal((await capture()).observation.result, undefined);
+    await draw(['Game over', 'Final score: 12', 'Reset']);
+    await delay(1050);
+    const first = await capture();
+    assert.equal(first.observation.result?.score, 12, JSON.stringify(first.visibleText));
+    await draw(['Game over', 'Final score: 25', 'Reset']);
+    const settled = await confirmResult(first, capture, new AbortController().signal);
+    assert.equal(settled.result?.kind, 'loss');
+    assert.equal(settled.result?.score, 25);
+    await draw(['You won!', 'Final score: 30']);
+    const win = await capture();
+    assert.equal(win.observation.result?.kind, 'completed', JSON.stringify(win.visibleText));
+    await draw(['Score: 30', 'Reset']);
+    assert.equal((await capture()).observation.result, undefined);
+  } finally { await runner.shutdown(); await browser.close(); await rm(root, { recursive: true, force: true }); }
 });

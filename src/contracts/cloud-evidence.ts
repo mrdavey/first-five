@@ -33,6 +33,9 @@ export function selectCloudEvidenceAttempts(input: InvestigationInput): AttemptS
   for (const stall of input.reportFacts?.suspectedStalls.slice(0, 5) ?? []) {
     for (const id of stall.eventIds.slice(0, 4)) framed.add(id);
   }
+  for (const group of input.reportFacts?.stallTrials?.slice(0, 20) ?? []) {
+    for (const trial of group.trials.slice(0, 3)) for (const id of trial.eventIds.slice(0, 2)) framed.add(id);
+  }
   let available = MAX_CLOUD_ACTIONS;
   const rows = attempts.map(attempt => {
     const selected = new Set(attempt.events.filter(event => framed.delete(event.id)));

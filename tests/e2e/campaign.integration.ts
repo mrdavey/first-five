@@ -743,12 +743,14 @@ test('Metrics explains a saved planner fallback and handles older failure counts
     const run = structuredClone(RUN_EXAMPLES.completed);
     run.revision = 0;
     run.input.mode = 'progression';
+    run.attempts.find(a => a.events.length)!.events[0]!.inference.playMode = 'quick-move';
     run.metrics = { partial: false, computeSamples: 0, recentCompute: [],
       requests: { plan: { device: 1, cloud: 0, failed: 1, cancelled: 0, durationMs: 180 } } };
     await store.saveRun(run, null);
     await page.goto(controllerBase + '?runId=' + run.id);
     await page.getByRole('button', { name: 'Metrics', exact: true }).press('Enter');
     await page.getByText('This run saved a planning failure count only.').waitFor();
+    await page.getByText('Inputs from fast device choices').waitFor();
     run.revision++;
     run.planningDiagnostics = [{ ...PLANNING_DIAGNOSTIC_EXAMPLE, firstRound: 1, startedAt: run.createdAt }];
     await store.saveRun(run, 0);
@@ -761,5 +763,38 @@ test('Metrics explains a saved planner fallback and handles older failure counts
     await page.setViewportSize({ width: 375, height: 812 });
     await summary.press('Enter');
     assert.equal(await page.getByText('Rounds 1–2', { exact: true }).isVisible(), false);
+  } finally { store.close(); await close(); }
+});
+
+test('cloud reporting pins earlier comparable results and exposes a keyboard-accessible comparison after reopening', async () => {
+  const { page, root, close } = await openSession('');
+  const store = new LocalRunStore(path.join(root, 'runs'));
+  try {
+    const prior = structuredClone(RUN_EXAMPLES.completed);
+    prior.revision = 0;
+    await store.saveRun(prior, null);
+    const current: RunRecord = { ...structuredClone(prior), id: 'run_compare', revision: 0, phase: 'failed', report: undefined,
+      failure: { stage: 'report', message: 'Interrupted', retryable: true }, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    for (const a of current.attempts) a.playerStyle = 'explorer';
+    assert.equal(current.followUp.status, 'completed');
+    current.followUp.request.scenario.stallTrial = { basisAttemptId: 'attempt_help', role: 'open-route' };
+    await store.saveRun(current, null);
+    await page.goto(controllerBase + '?runId=' + current.id);
+    await page.getByTestId('retry-report-button').click();
+    await waitForPhase(page, 'Completed');
+    const saved = await store.loadRun(current.id);
+    assert.equal(saved?.previousResults?.runId, prior.id);
+    assert.equal(saved?.previousResults?.rounds, 2);
+    await store.deleteRuns([prior.id]);
+    await page.reload();
+    assert.match(await page.getByRole('region', { name: 'Obstruction checks' }).innerText(), /Inconclusive checks: 1 of 1/);
+    const details = page.locator('summary').filter({ hasText: 'Compare with previous run' });
+    await details.press('Enter');
+    const table = page.getByRole('table', { name: /Scored rounds compared/ });
+    assert.match(await table.innerText(), /Wins\s+0\/2\s+0\/2/);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.locator('summary').filter({ hasText: 'Results by player style' }).click();
+    await page.getByRole('rowheader', { name: 'explorer' }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   } finally { store.close(); await close(); }
 });

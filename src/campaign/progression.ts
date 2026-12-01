@@ -1,8 +1,9 @@
 import { z } from 'zod';
+import { relevantLessons, landmarkKey } from './exploration.ts';
 import { moveCandidates } from './moves.ts';
 import { untilAborted } from './model.ts';
 import { gameActionSchema, INPUT_LIMITS } from '../contracts/index.ts';
-import type { AttemptRecord, CapturedObservation, GameAction, ModelImage, ObservationId, RunRecord } from '../contracts/index.ts';
+import type { AttemptRecord, CapturedObservation, GameAction, ModelImage, ObservationId, RunRecord, Scenario } from '../contracts/index.ts';
 
 // A single required choice also works on small models that otherwise return an empty action list.
 export const progressionSchema = (controls: readonly string[], discovery = false) => ({
@@ -57,6 +58,21 @@ export function parseProgression(value: unknown, controls: readonly string[]) {
   return { ...reply, actions: batch };
 }
 
+/** Emit safe validation categories. Model output may include game content. */
+export function invalidProgressionReason(error: unknown) {
+  if (error instanceof z.ZodError) {
+    const issue = error.issues[0];
+    const field = issue?.path[0];
+    const fields = ['state', 'move', 'then', 'seen', 'advance', 'withKey', 'holdMs', 'x', 'y', 'button', 'deltaX', 'deltaY', 'expect', 'objectiveQuote', 'key'];
+    if (typeof field === 'string' && fields.includes(field)) return 'Invalid or missing field: ' + field + '.';
+    if (issue?.code === 'custom') return 'Invalid key combination.';
+    return 'Unexpected player reply structure.';
+  }
+  if (error instanceof Error && ['Choose a listed key.', 'Choose a listed follow-up key.',
+    'Combine listed gameplay keys and then observe.'].includes(error.message)) return error.message;
+  return 'Unrecognized player decision.';
+}
+
 export function holdEscapeKey(action: Extract<GameAction, { type: 'key' }>): GameAction {
   return { ...action, holdMs: INPUT_LIMITS.holdMs };
 }
@@ -101,10 +117,9 @@ export function recordCheckpoint(
   if (!route.length || !event) return;
   const checkpoint = { scene: plan.seen, observationId, eventId: event.id, route };
   // A ticking HUD alone does not establish another milestone.
-  const sceneKey = (scene: string) => scene.toLowerCase().replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, '').trim();
-  const key = sceneKey(plan.seen);
+  const key = landmarkKey(plan.seen);
   if (!key || !/\p{L}/u.test(key)) return;
-  if (!attempt.milestones?.some(m => sceneKey(m.scene) === key)) {
+  if (!attempt.milestones?.some(m => landmarkKey(m.scene) === key)) {
     (attempt.milestones ??= []).push(checkpoint);
   }
   attempt.checkpoint = checkpoint;
@@ -114,26 +129,30 @@ function finishedInOrder(run: RunRecord) {
   return run.attempts.filter(a => a.outcome).sort((a, b) => a.outcome!.endedAt.localeCompare(b.outcome!.endedAt));
 }
 
-export function lessons(run: RunRecord) {
+export function lessons(run: RunRecord, target?: Scenario) {
   const completed = finishedInOrder(run);
   // Scores may count moves, penalties or remaining time. A visible win and
   // observed advances are stronger cross-game evidence than the largest number.
   const best = completed.findLast(a => a.outcome?.stopReason === 'completed' && a.checkpoint) ??
     completed.findLast(a => a.milestones?.length) ?? completed.findLast(a => a.checkpoint);
   const latestReview = completed.findLast(a => a.progressReview);
-  const selected = [...new Set([latestReview, best, ...completed.slice(-2)])].filter((a): a is AttemptRecord => !!a);
+  const learned = relevantLessons(completed, target);
+  const selected = [...new Set([latestReview, best, ...completed.slice(-2), ...learned.map(item => item.attempt)])].filter((a): a is AttemptRecord => !!a);
   return {
     ids: selected.map(a => a.id),
     best: best?.checkpoint?.scene ?? '',
-    memory: selected.map(a => {
-      const checkpoint = a.checkpoint;
-      const route = checkpoint ? `Reached: ${checkpoint.scene}.` : '';
-      const lastInputs = a.events.filter(e => e.result === 'applied').slice(-4)
-        .map(e => e.action.type === 'click' ? 'click a visible target' : actionLabel(e.action)).join(', ');
-      const review = a.progressReview;
-      const feedback = review ? `Prior frame sequence (${review.state}): ${review.observation} Suggested experiment if the current scene fits: ${review.nextExperiment}. ` : '';
-      return `${feedback}${route} Last inputs: ${lastInputs || 'none'}. End: ${a.outcome!.stopReason}. ${a.outcome!.observedOutcome.slice(0, 180)}`;
-    }).join('\n'),
+    memory: [
+      latestReview?.progressReview && 'Frame review (' + latestReview.progressReview.state + '): ' +
+        latestReview.progressReview.observation.slice(0, 110) + ' Try: ' + latestReview.progressReview.nextExperiment.slice(0, 140),
+      ...learned.map(({ lesson }) => 'If you find ' + lesson.landmark.slice(0, 70) + ' here: ' +
+        lesson.input + ' was followed by ' + lesson.consequence.slice(0, 90)),
+      ...selected.map(a => {
+        const checkpoint = a.checkpoint;
+        const route = checkpoint ? `Reached: ${checkpoint.scene}.` : '';
+        const lastInputs = a.events.filter(e => e.result === 'applied').slice(-4)
+          .map(e => e.action.type === 'click' ? 'click a visible target' : actionLabel(e.action)).join(', ');
+        return `${route} Last inputs: ${lastInputs || 'none'}. End: ${a.outcome!.stopReason}. ${a.outcome!.observedOutcome.slice(0, 180)}`;
+      })].filter(Boolean).join('\n'),
   };
 }
 

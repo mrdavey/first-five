@@ -16,7 +16,8 @@ function withEnding(result: NonNullable<Observation['result']>) {
 test('scores each finished scored round once, with an owned ending and a settled or independently corroborated score', () => {
   const { run, scored } = withEnding({ kind: 'loss', summary: 'Out of lives. 0 points / New best attempt 0 pts', score: 0 });
   scored.observations[0]!.result = { kind: 'loss', summary: 'Out of lives. 375 points', score: 375 };
-  run.attempts.push(structuredClone(scored));
+  run.attempts.push({ ...structuredClone(scored), id: 'attempt_older_copy',
+    outcome: { ...scored.outcome!, endedAt: '2020-01-01T00:00:00.000Z' } });
   assert.equal(scoredRoundResults(run).rows.length, 2);
   run.attempts.pop();
   let result = scoredRoundResults(run);
@@ -48,6 +49,8 @@ test('separates verified wins from unclassified endings, incomplete rounds and t
     final.result = { kind, summary: 'Game complete. Final score: -20.', score: -20 };
     assert.equal(scoredRoundResults(run).unknown, 2);
   }
+  final.result = { kind: 'completed', summary: 'Goal reached!', roundWon: true };
+  assert.equal(scoredRoundResults(run).wins, 1);
   delete scored.outcome;
   assert.equal(scoredRoundResults(run).rows.length, 1);
 });
@@ -60,4 +63,31 @@ test('score distribution conserves rounds and separates real zeros and negative 
   const many = scoreDistribution([-10, -7, -3, 0, 0, 2, 6, 12, 15, 20]);
   assert.ok(many.length <= 6);
   assert.equal(many.reduce((n, b) => n + b.count, 0), 10);
+});
+
+test('difficulty comparisons retain the scored denominator, independent tester stops and recorded player style', async () => {
+  const { priorRunResults, outcomesByStyle, scoredOutcomes } = await import('../../src/investigator/round-results.ts');
+  const { run, scored } = withEnding({ kind: 'loss', score: 0, summary: 'You lost. New high score: 0.' });
+  scored.outcome!.stopReason = 'model-error';
+  scored.playerStyle = 'novice';
+  scored.observations[0]!.gameVersion = '1.0';
+  const results = scoredRoundResults(run);
+  assert.deepEqual(outcomesByStyle(results.rows), [{ style: 'novice', rounds: 1, wins: 0, losses: 1, unknown: 0, testerStops: 1 }]);
+  const stats = scoredOutcomes(results);
+  assert.equal(stats.gameVersion, undefined, 'an unversioned round prevents attribution to a build');
+  assert.equal(stats.testerStops, 1);
+  assert.equal(stats.rounds, 2);
+  assert.equal(stats.high, 0);
+  const later = { ...run, id: 'run_later' as const, createdAt: '2099-01-01T00:00:00.000Z' };
+  assert.equal(priorRunResults(later, run)?.unknown, 1);
+  for (const mismatch of [{ ...run, endedEarly: true }, { ...run, input: { ...run.input, instructions: 'Hint' } },
+    { ...run, input: { ...run.input, gameUrl: run.input.gameUrl + '?seed=3' } },
+    { ...run, limits: { ...run.limits, maxAttemptMs: 1 } }]) assert.equal(priorRunResults(later, mismatch), null);
+  assert.equal(priorRunResults(run, later), null);
+  const demo = { gameUrl: run.input.gameUrl, rounds: 1, knowledge: run.knowledge!, inference: run.report!.inference,
+    actions: [{ type: 'key' as const, key: 'a', holdMs: 125 }] };
+  const withDemo = { ...later, demonstration: demo };
+  assert.ok(priorRunResults(withDemo, { ...run, demonstration: structuredClone(demo) }));
+  assert.equal(priorRunResults(withDemo, { ...run, demonstration: { ...demo, actions: [{ type: 'key', key: 'a', holdMs: 1000 }] } }), null);
+  assert.equal(priorRunResults(withDemo, { ...run, demonstration: { ...demo, knowledge: { ...demo.knowledge, controls: ['Different route'] } } }), null);
 });

@@ -69,3 +69,19 @@ test('private, missing and unowned evidence cannot issue a cloud review', async 
   assert.equal(reads, 4);
   assert.equal(calls, 0);
 });
+
+test('a live review needs owned action frames but can run before the video closes; reference sharing also obeys consent', async () => {
+  const { run, a } = setup();
+  delete a.outcome;
+  a.evidence = a.evidence.filter(f => f.kind !== 'video');
+  const review = await reviewProgress(run, a, async () => image, model, options);
+  assert.equal(review?.state, 'stalled');
+  const unowned = a.evidence.find(f => f.id === a.observations[0]!.frameId)!;
+  unowned.attemptId = 'attempt_foreign';
+  let reads = 0;
+  assert.equal(await reviewProgress(run, a, async () => { reads++; return image; }, model, options), undefined);
+  assert.equal(reads, 0);
+  const denied: InferenceRequest = { purpose: 'review-progress', route: 'cloud-only', allowCloudFrames: false,
+    input: { frames: [], reference: { image, role: 'reapproach', inputs: 'Walk' } } };
+  assert.throws(() => buildInferencePrompt(denied), /sharing/);
+});

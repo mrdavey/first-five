@@ -81,7 +81,8 @@ export function formatGameAction(action: GameAction): string {
       const pctX = Math.round(action.x * 100);
       const pctY = Math.round(action.y * 100);
       const button = action.button && action.button !== 'left' ? ` (${action.button})` : '';
-      return `Click${button} at (${pctX}%, ${pctY}%)`;
+      const hold = action.holdMs ? ` (hold ${action.holdMs} ms)` : '';
+      return `Click${button} at (${pctX}%, ${pctY}%)${hold}`;
     }
     case 'scroll': {
       const pctX = Math.round(action.x * 100);

@@ -74,6 +74,10 @@ export function dispatchCommand(raw: unknown, runner: LiveRunner, store: RunHist
     case 'execute': return runner.execute(...z.tuple([execute]).parse(args));
     case 'closeAttempt': return runner.closeAttempt(...z.tuple([attemptId]).parse(args));
     case 'loadGameLessons': return store.loadGameLessons?.(...z.tuple([gameUrlSchema]).parse(args)) ?? null;
+    case 'previousResults': {
+      const [id] = z.tuple([runId]).parse(args);
+      return store.previousResults?.(id) ?? null;
+    }
     case 'listRuns':
       z.tuple([]).parse(args);
       return store.listRuns();

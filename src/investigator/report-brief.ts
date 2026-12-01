@@ -4,6 +4,7 @@ import type {
 } from '../contracts/index.ts';
 import { formatGameAction, visibleGameKeys } from '../game-controls.ts';
 import { scoredRoundResults } from './round-results.ts';
+import { summarizeStallTrials } from './stall-trials.ts';
 import { terminalAttempts } from './play-coverage.ts';
 import { untilAborted } from '../campaign/model.ts';
 
@@ -56,19 +57,33 @@ export function briefChoices(run: RunRecord, draft: ReportDraft, coverage: PlayC
   const rounds = scoredRoundResults(run);
   const outcomes = rounds.rows.length ? `Scored outcomes: ${rounds.wins} wins, ${rounds.losses} losses, ${rounds.unknown} unknown.` : '';
   const score = rounds.high === undefined ? '' : `Final scores from ${rounds.scores.length} of ${rounds.rows.length} rounds: highest ${rounds.high.toLocaleString()}, median ${rounds.median!.toLocaleString()}.`;
+  const previous = run.previousResults;
+  const comparison = previous && rounds.rows.length
+    ? `Wins in the previous comparable run: ${previous.wins}/${previous.rounds}. Wins here: ${rounds.wins}/${rounds.rows.length}.` : '';
   const panels = rounds.scores.length ? [] : [...results];
   const tested = Array.from({ length: Math.max(1, panels.length, details.length) }, (_, i) =>
-    [summary, outcomes, score, details.length && details[i % details.length], panels.length && panels[i % panels.length]].filter(Boolean).join(' '));
+    [summary, outcomes, score, comparison, details.length && details[i % details.length], panels.length && panels[i % panels.length]].filter(Boolean).join(' '));
   const issueTexts = confirmed.length ? confirmed.slice(0, 3).map(f => sentence(clip(f.title))) : ['No replay-backed defect confirmed.'];
   const stallEvents = new Map(run.attempts.flatMap(a => a.stallEvidence?.eventIds.map(id => [id, a.stallEvidence!.kind] as const) ?? []));
   const firstLead = leads[0];
   const unusual = firstLead ? 'Unconfirmed: ' + sentence(clip(firstLead.title, 90)) +
     (firstLead.eventIds.some(id => stallEvents.has(id)) ? ' ' + sentence(clip(firstLead.description, 155)) : '') : '';
-  const limitation = testerFailures ? `${testerFailures} ${testerFailures === 1 ? 'session stopped' : 'sessions stopped'} on a model or browser error.`
+  const limitation = testerFailures ? `${testerFailures} ${testerFailures === 1 ? 'session stopped' : 'sessions stopped'} on a model or browser error (${testerFailures} of ${tally.scored + tally['follow-up'] + tally.discovery}).`
     : coverage.hudClicks ? `The tester clicked a timer ${coverage.hudClicks} times.`
     : coverage.limitStops ? `${coverage.limitStops} ${coverage.limitStops === 1 ? 'attempt reached its' : 'attempts reached their'} time or decision limit.`
     : draft.limitations[0] ? sentence(clip(draft.limitations[0], 100)) : '';
+  const trials = summarizeStallTrials(run);
+  const counts = trials.reduce((total, g) => ({ repeats: total.repeats + g.attempted - g.controls,
+    recurred: total.recurred + g.recurred, escaped: total.escaped + g.escaped, controls: total.controls + g.controls,
+    advanced: total.advanced + g.controlAdvanced, inconclusive: total.inconclusive + g.inconclusive }),
+  { repeats: 0, recurred: 0, escaped: 0, controls: 0, advanced: 0, inconclusive: 0 });
+  const trialResult = trials.length ? [
+    counts.repeats && `Obstruction recurred on ${counts.recurred}/${counts.repeats} repeat approaches (${counts.escaped} escaped).`,
+    counts.controls ? `Ordinary routes advanced on ${counts.advanced}/${counts.controls} checks.` : 'Ordinary route untested.',
+    counts.inconclusive && `${counts.inconclusive} of ${counts.repeats + counts.controls} checks were inconclusive.`,
+  ].filter(Boolean).join(' ') : '';
   const nextAction = confirmed.length ? confirmed.slice(0, 3).map(f => `Inspect the cited replay for “${clip(f.title, 90)}” and rerun that interaction on a fresh layout.`)
+    : trials.length && counts.recurred && counts.advanced ? ['Compare the cited obstruction and ordinary-route replays. Review the first input where their visible effects diverge.']
     : leads.length ? leads.slice(0, 3).map(l => l.eventIds.some(id => stallEvents.get(id) === 'movement')
       ? 'Approach the suspected obstruction from another direction, then try the same controls on an open route and compare movement.'
       : `Replay “${clip(l.title, 90)}” in a fresh session to check whether it recurs.`)
@@ -77,7 +92,7 @@ export function briefChoices(run: RunRecord, draft: ReportDraft, coverage: PlayC
         ...coverage.untriedKeys.slice(0, 2).map(k => 'Try the advertised ' + clip(k, 30) + ' binding and check its visible effect.')];
   return {
     tested,
-    issues: issueTexts.map(text => [text, unusual, limitation].filter(Boolean).join(' ')),
+    issues: issueTexts.map(text => [text, unusual, trialResult, limitation].filter(Boolean).join(' ')),
     nextAction: nextAction.length ? nextAction : ['Play a different route in a fresh session and compare the observed outcome.'],
   };
 }

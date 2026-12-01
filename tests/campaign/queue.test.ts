@@ -141,3 +141,27 @@ test('adaptive admissions finish a baseline then plan only the number of availab
   assert.equal(completed, 7);
   assert.ok(groups.every(([n]) => n <= 3));
 });
+
+test('stale or delayed inputs from a running worker stop new admissions before that worker finishes', async () => {
+  for (const problem of ['stale', 'delayed'] as const) {
+    const active = new Set<number>();
+    const widths: number[] = [];
+    let ordinal = 0;
+    await playScoredQueue({ count: 6, async plan(count) {
+      return Array.from({ length: count }, () => ({ ...example.scenarios[2]!, id: `scenario_stale_${++ordinal}` as const }));
+    } }, 'auto', new AbortController().signal, async (scenario, _signal, input) => {
+      const n = Number(scenario.id.split('_').at(-1));
+      active.add(n);
+      widths[n] = active.size;
+      if (n === 2) {
+        await setImmediate();
+        for (let i = 0; i < 3; i++) input!({ result: problem === 'stale' ? 'stale' : 'applied', observationToInputMs: problem === 'delayed' ? 4000 : 20 });
+        for (let i = 0; i < 4; i++) await setImmediate();
+      } else if (n === 3) { await setImmediate(); await setImmediate(); }
+      active.delete(n);
+      return { ...source, events: [{ ...source.events[0]!, observationToInputMs: 20 }] };
+    }, async () => true);
+    assert.equal(widths[3], 2);
+    assert.equal(widths[4], 1, problem);
+  }
+});

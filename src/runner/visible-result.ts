@@ -1,6 +1,6 @@
 import type { Observation, VisibleControl } from '../contracts/index.ts';
 
-/** Executed in the game page. Read rendered result labels alongside a visible replay control. */
+/** Executed in the game page. Read visible ending announcements and replay-backed result panels. */
 export function readVisibleResult(): Observation['result'] {
   function visible(el: Element, rect = el.getBoundingClientRect()) {
     if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || !rect.width || !rect.height) return false;
@@ -11,31 +11,115 @@ export function readVisibleResult(): Observation['result'] {
   }
   const buttons = Array.from(document.querySelectorAll<HTMLElement>('button, [role="button"], a[href], input[type="button"]'));
   const label = (el: HTMLElement) => (el instanceof HTMLInputElement ? el.value : el.innerText).trim();
-  const replay = buttons.find(el => /^(?:run again|try again|play again|replay|retry|restart(?: game)?)$/i.test(label(el)) && visible(el));
-  if (!replay) return;
-  for (let panel = replay.parentElement; panel; panel = panel.parentElement) {
+  const shown = buttons.filter(el => visible(el));
+  const replays = shown.filter(el => /^(?:run again|try again|play again|replay|retry|restart(?: game)?)$/i.test(label(el)));
+  const replay = replays[0];
+  const reset = replay ?? shown.find(el => /^reset(?: game| round)?$/i.test(label(el)));
+  const next = shown.some(el => /^(?:continue to )?next (?:level|stage|chapter|round)$/i.test(label(el)));
+  const continuation = next || shown.some(el => /^(?:next|continue)$/i.test(label(el)));
+
+  function ending(line: string) {
+    // Match an announcement. An instruction such as "you win if..." describes a possible future state.
+    if (/\b(?:if|when|means?|message|example|screen (?:appears|is shown))\b/i.test(line)) return;
+    if (/^(?:game over|you (?:lose|lost|died|snapped)|defeat(?:ed)?|out of lives|time(?: is|['’]s) up)(?=$|[!.,:;…—–-]|\s[—–-])/i.test(line)) return 'loss';
+    if (/^(?:victory|you (?:win|(?:have )?won)|goal reached|(?:level|stage|chapter|round|game) complete(?:d)?|mission accomplished)(?=$|[!.,:;…—–-]|\s[—–-])/i.test(line)) return 'completed';
+  }
+  function textLines(panel: Element) {
     const walker = document.createTreeWalker(panel, NodeFilter.SHOW_TEXT);
     const lines: string[] = [];
     for (let i = 0, node = walker.nextNode(); node && i < 500; node = walker.nextNode(), i++) {
       const text = node.textContent?.trim().replace(/\s+/g, ' ');
-      if (!text || !node.parentElement) continue;
+      const el = node.parentElement;
+      if (!text || !el || el.closest('script,style,noscript,canvas,pre,code') ||
+          getComputedStyle(el).color === 'rgba(0, 0, 0, 0)') continue;
       const range = document.createRange();
       range.selectNodeContents(node);
-      if (visible(node.parentElement, range.getBoundingClientRect())) lines.push(text.slice(0, 160));
+      if (visible(el, range.getBoundingClientRect())) lines.push(text.slice(0, 160));
     }
-    const summary = lines.join(' ').slice(0, 700);
-    const loss = /\b(?:game over|you (?:lost|died|snapped)|defeat(?:ed)?|out of lives|time(?: is|'s) up)\b/i.test(summary);
-    const win = /\b(?:victory|you (?:win|won)|level complete|game complete|mission accomplished)\b/i.test(summary);
-    const intermediate = /\b(?:level|stage|chapter|round) (?:complete|cleared|won)\b/i.test(summary);
-    if (!loss && buttons.some(el => visible(el) && (/^(?:continue to )?next (?:level|stage|chapter|round)$/i.test(label(el)) ||
-        (intermediate && /^(?:next|continue)$/i.test(label(el)))))) return;
-    if (!(loss || win || /\b(?:final score|your score|game results|score breakdown)\b/i.test(summary))) continue;
-    const number = summary.match(/\b(?:final score|your score|total score)\s*[:·]?\s*([−-]?[\d][\d,]*)/i)?.[1]
-      ?? summary.match(/(?:^|\s)([−-]?[\d][\d,]*)\s+points\b/i)?.[1];
-    const score = number === undefined ? undefined : Number(number.replaceAll(',', '').replace('−', '-'));
-    return { kind: loss ? 'loss' : win ? 'completed' : 'game-ended', summary,
-      ...(Number.isSafeInteger(score) ? { score } : {}) };
+    return lines;
   }
+  // Prefer a complete rendered status/heading, including text split across styled spans.
+  // Also recognize plain status blocks used by games without accessible roles.
+  const markers = new Set<HTMLElement>();
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const parent = node.parentElement;
+    if (!parent || !/^\s*(?:game|you|defeat(?:ed)?|out|time|victory|goal|level|stage|chapter|round|mission)\b/i.test(node.textContent ?? '') ||
+        parent.closest('button,a,details,nav,aside,pre,code,script,style,noscript,canvas')) continue;
+    const block = parent.closest<HTMLElement>('h1,h2,h3,h4,h5,h6,[role="status"],[role="alert"],[aria-live],p,div,section,article,main,body');
+    if (!block) continue;
+    markers.add(block);
+    // Result cards can arrange a subtitle and status in sibling spans. Never treat an inline
+    // quotation inside instructions as its own announcement.
+    if (replay && parent !== block && !parent.closest('p,li,label') &&
+        ![parent.previousSibling, parent.nextSibling].some(n => n?.nodeType === Node.TEXT_NODE && n.textContent?.trim())) {
+      markers.add(parent);
+    }
+  }
+  let banner: { el: HTMLElement; text: string; kind: 'loss' | 'completed' } | undefined;
+  for (const el of markers) {
+    const raw = el.textContent?.trim();
+    if (!raw || raw.length > 220 || !ending(raw)) continue;
+    // A container's center can be visible even when the child containing the declaration is obscured.
+    // Read the hit-tested text ranges and require a complete visible line of the rendered announcement.
+    const text = textLines(el).join(' ').trim();
+    const kind = ending(text);
+    if (!kind || !visible(el) || (!reset && !el.matches('h1,h2,h3,h4,h5,h6,[role="alert"],[role="status"],[aria-live]') &&
+        !/^(?:game over|you (?:lose|lost|died|win|won)|victory|defeat(?:ed)?|out of lives|mission accomplished)[!.…]*$/i.test(text))) continue;
+    if (kind === 'completed' && (next || (continuation && /\b(?:goal reached|level|stage|chapter|round)\b/i.test(text)))) return;
+    // Prefer the smallest containing block so unrelated HUD text cannot supply an ending or win marker.
+    if (!banner || banner.el.contains(el)) banner = { el, text, kind };
+  }
+  function scoreOf(summary: string, allowPoints: boolean) {
+    const number = summary.match(/\b(?:final score|your score|total score)\s*[:·]?\s*([−-]?[\d][\d,]*)/i)?.[1]
+      ?? (allowPoints ? summary.match(/(?:^|\s)([−-]?[\d][\d,]*)\s+points\b/i)?.[1] : undefined);
+    const score = number === undefined ? undefined : Number(number.replaceAll(',', '').replace('−', '-'));
+    return Number.isSafeInteger(score) ? { score } : {};
+  }
+  if (banner) {
+    let summary = banner.text;
+    if (replay) {
+      // Preserve the full result panel for awards and scores that animate after the banner.
+      for (let panel: HTMLElement | null = banner.el; panel; panel = panel.parentElement) {
+        if (!replays.some(button => panel!.contains(button))) continue;
+        summary = [banner.text, ...textLines(panel).filter(line => line !== banner.text)].join(' ').slice(0, 700);
+        break;
+      }
+    } else {
+      const panel = banner.el.parentElement;
+      if (panel && /(?:final score|your score|total score)/i.test(panel.textContent ?? '')) {
+        const scoreLabel = textLines(panel).join(' ').match(/\b(?:final score|your score|total score)\s*[:·]?\s*[−-]?[\d][\d,]*/i)?.[0];
+        if (scoreLabel && !summary.includes(scoreLabel)) summary += ' ' + scoreLabel;
+      }
+    }
+    const roundWon = !!reset && !continuation && /^goal reached[!.…]*$/i.test(banner.text);
+    return { kind: banner.kind, summary, ...scoreOf(summary, !!replay), ...(roundWon ? { roundWon: true as const } : {}) };
+  }
+  // Some result panels contain a labelled score and a replay button without declaring a winner.
+  if (!replay || continuation) return;
+  for (let panel = replay.parentElement; panel; panel = panel.parentElement) {
+    const lines = textLines(panel);
+    if (!lines.some(line => /^(?:final score|your score|game results|score breakdown)(?:$|\s*[:·]|\s+\d)/i.test(line))) continue;
+    const summary = lines.join(' ').slice(0, 700);
+    return { kind: 'game-ended', summary, ...scoreOf(summary, true) };
+  }
+}
+
+/** Local OCR has no DOM roles: require a standalone announcement and a second result cue on the same screenshot. */
+export function resultFromCanvas(captions: readonly VisibleControl[]): Observation['result'] {
+  const lines = captions.map(c => c.label.trim());
+  if (lines.some(text => /^(?:how to play|instructions|rules|tutorial)[!:]?$|^(?:(?:continue to )?next (?:level|stage|chapter|round)|continue|next)$/i.test(text))) return;
+  const loss = lines.find(text => /^(?:game over(?:\s*[-–—:]\s*(?:no moves left|out of (?:time|lives|moves)))?|you (?:lose|lost|died|snapped)|defeat(?:ed)?|out of lives|time(?: is|['’]s) up)[!.…]*$/i.test(text));
+  const win = lines.find(text => /^(?:victory|you (?:win|(?:have )?won)|goal reached|game complete(?:d)?|mission accomplished)[!.…]*$/i.test(text));
+  if ((!loss && !win) || (loss && win)) return;
+  const replay = lines.some(text => /^(?:reset(?: game| round)?|restart(?: game)?|run again|try again|play again|retry|replay)[!.]?$/i.test(text));
+  const scored = lines.map(text => text.match(/^(?:final|total|your) score\s*[:=·]?\s*([−-]?\d[\d,]*(?:\.\d+)?)[!.]?$/i)).find(match => !!match);
+  if (!replay && !scored) return;
+  const score = scored && Number(scored[1]!.replaceAll(',', '').replace('−', '-'));
+  const banner = loss ?? win!;
+  return { kind: loss ? 'loss' : 'completed', summary: scored ? banner + ' ' + scored[0] : banner,
+    ...(score !== undefined && Number.isFinite(score) ? { score } : {}),
+    ...(replay && /^goal reached[!.…]*$/i.test(banner) ? { roundWon: true } : {}) };
 }
 
 /** Executed in the game page. Only expose captions rendered at reachable points. */

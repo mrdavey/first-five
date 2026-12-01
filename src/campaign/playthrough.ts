@@ -1,4 +1,5 @@
-import { describeStall } from './stall.ts';
+import { branchMap, landmarkKey } from './exploration.ts';
+import { describeStall, reviewForStall } from './stall.ts';
 import { findStartControl, formatGameAction, visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
 import { INPUT_LIMITS } from '../contracts/index.ts';
 import type { AttemptRecord, CapturedObservation, GameAction, InferenceRequest, PlayIntent, RunRecord, Scenario, ScenarioDraft, ScreenQuote } from '../contracts/index.ts';
@@ -131,7 +132,7 @@ export function gameplayFrame(frame: CapturedObservation, state: string) {
 
 function outcomeSignature(attempt: AttemptRecord) {
   return attempt.observations.find(o => o.visibleFailure)?.visibleFailure ??
-    (attempt.stallEvidence && !['progressing', 'scripted'].includes(attempt.progressReview?.state ?? '') ?
+    (attempt.stallEvidence && !['progressing', 'scripted'].includes(reviewForStall(attempt)?.state ?? '') ?
       'Repeated inputs left the visible playfield nearly unchanged.' : undefined) ??
     (['blocked', 'no-progress'].includes(attempt.outcome?.stopReason ?? '') ? attempt.outcome?.observedOutcome : undefined);
 }
@@ -154,7 +155,7 @@ function campaignCoverage(run: RunRecord, finished: AttemptRecord[]): Context['c
     for (const milestone of [...(attempt.milestones ?? []), ...(attempt.checkpoint ? [attempt.checkpoint] : [])]) {
       if (!observations.has(milestone.observationId)) continue;
       const name = milestone.scene.replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, '').trim();
-      const identity = name.toLowerCase().replace(/\s+/g, ' ');
+      const identity = landmarkKey(name);
       if (!identity || visited.has(identity)) continue;
       visited.add(identity);
       const match = milestones.get(identity);
@@ -217,7 +218,38 @@ export function repeatsObjective(draft: ScenarioDraft, existing: ScenarioDraft[]
     (goal && goal === normalized(s.description) && outcome === normalized(s.observableOutcome)));
 }
 
-type GroundedGoal = Pick<Scenario, 'description' | 'observableOutcome' | 'targetKey' | 'goalEvidence'>;
+type GroundedGoal = Pick<Scenario, 'description' | 'observableOutcome' | 'targetKey' | 'goalEvidence' | 'landmarkEvidence' | 'independentRepeat'> &
+  { questionKey: string };
+
+function currentScreenGoal(intent: PlayIntent): GroundedGoal {
+  return { questionKey: 'screen:' + intent, description: strategies[intent] + ' Choose the target from this screen.',
+    observableOutcome: 'Record a visible milestone, ending, or obstruction and the actions that preceded it.' };
+}
+
+/** Give each slot a first choice before allocating alternatives. All options sent to the model
+ * are disjoint across workers, including the default used when planning times out. */
+function reserveQuestions(pools: GroundedGoal[][], alternativesBySlot: GroundedGoal[][], open: Set<string>,
+  slots: ReturnType<typeof planContext>['slots'], assignedCount: number) {
+  const claimed = new Set(open);
+  const admit = (goal: GroundedGoal) => { claimed.add(goal.questionKey); return goal; };
+  const offers = pools.map((pool, i) => {
+    const available = (goal: GroundedGoal) => !claimed.has(goal.questionKey);
+    const next = pool.find(available) ?? alternativesBySlot[i]?.find(available);
+    if (next) return [admit(next)];
+    const alternatives: PlayIntent[] = [slots[i]!.intent, 'explore', 'vary', 'recover', 'advance'];
+    const fallback = alternatives.map(currentScreenGoal).find(goal => !claimed.has(goal.questionKey));
+    if (fallback) return [admit(fallback)];
+    const repeat = pool[0]!;
+    return [{ ...repeat, independentRepeat: true, description: 'Independent check for round ' + (assignedCount + i + 1) + '. Repeat in this fresh layout. ' + repeat.description }];
+  });
+  for (const [i, pool] of pools.entries()) {
+    for (const choice of pool) {
+      if (offers[i]!.length >= 4) break;
+      if (!claimed.has(choice.questionKey)) offers[i]!.push(admit(choice));
+    }
+  }
+  return offers;
+}
 
 /** A model chooses between routes backed by verbatim screen evidence. Its own descriptions
  * are retained in the recording but cannot introduce new game objects or objectives here. */
@@ -243,7 +275,11 @@ export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof pla
   const used = (text: string) => assigned.filter(s => s.goalEvidence?.text === text).length;
   objectives.sort((a, b) => used(a.text) - used(b.text));
   bindings.sort((a, b) => Number(tried.has(a.key)) - Number(tried.has(b.key)) || used(a.text) - used(b.text));
-  return slots.map((slot, index) => {
+  const finished = new Set(done.map(a => a.scenarioId));
+  const open = new Set(assigned.filter(s => !finished.has(s.id) && s.questionKey).map(s => s.questionKey!));
+  const landmarks = branchMap(done).slice(0, 20);
+  const alternativesBySlot: GroundedGoal[][] = [];
+  const pools = slots.map((slot, index): GroundedGoal[] => {
     const playerStep = {
       advance: 'Play toward the next visible objective.', explore: 'Explore a different option in the current layout.',
       vary: 'Vary the timing or order of an interaction.', recover: 'Recover from a mistake and continue playing.',
@@ -254,18 +290,28 @@ export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof pla
       const frame = prior?.observations.find(o => o.visibleFailure);
       if (!frame && prior?.stallEvidence) {
         const stall = prior.stallEvidence;
-        return [{ description: 'Play from a fresh start. ' + describeStall(stall) + ' Check whether that obstruction recurs on the current layout.',
+        return [{ questionKey: 'reproduce:' + slot.revisitOf, description: 'Play from a fresh start. ' + describeStall(stall) + ' Check whether that obstruction recurs on the current layout.',
           observableOutcome: 'Look for a change in position or screen after the input, then try another route or control.' }];
       }
-      return [{ description: playerStep + (frame ? ' Look for “' + frame.visibleFailure + '”.' : ''),
+      return [{ questionKey: 'reproduce:' + slot.revisitOf, description: playerStep + (frame ? ' Look for “' + frame.visibleFailure + '”.' : ''),
         observableOutcome: 'Observe whether the obstruction recurs or the player recovers.',
         ...(frame?.visibleFailure ? { goalEvidence: { text: frame.visibleFailure, observationId: frame.id } } : {}) }];
     }
+    const fromBranches: GroundedGoal[] = landmarks.map(({ evidence, exits }) => {
+      const knownExit = [...exits][0];
+      return { questionKey: 'branch:' + landmarkKey(evidence.scene), landmarkEvidence: evidence,
+        description: 'Look for the landmark previously described as “' + evidence.scene + '” on this layout. ' +
+          (knownExit ? 'An earlier route reached “' + knownExit + '”. Try another visible choice there.' :
+            'Try a visible route or interaction there and continue beyond it.'),
+        observableOutcome: 'Record the next landmark or ending, or record that the prior landmark was absent.' };
+    });
     const fromObjectives: GroundedGoal[] = objectives.map(goal => ({
+      questionKey: 'objective:' + (landmarkKey(goal.text) || goal.text.toLowerCase()),
       description: playerStep + ' Follow this on-screen objective when available: “' + goal.text + '”',
       observableOutcome: 'Record progress toward “' + goal.text + '” or a visible ending.', goalEvidence: goal,
     }));
     const fromBindings: GroundedGoal[] = bindings.map(({ key, text, observationId }) => ({
+      questionKey: 'binding:' + key,
       description: playerStep + ' During active play try ' + key + ' as shown: “' + text + '” Then continue toward an ending.',
       observableOutcome: 'Record what happens after ' + key + ' during gameplay, then follow the next visible objective.',
       goalEvidence: { text, observationId }, targetKey: key,
@@ -273,6 +319,7 @@ export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof pla
     const untried = fromBindings.filter(option => !tried.has(option.targetKey!));
     const result = results[0];
     const fromEnding: GroundedGoal[] = result ? [{
+      questionKey: 'ending:' + (result.score !== undefined ? 'score' : result.kind),
       description: result.score !== undefined
         ? playerStep + ' Aim to improve on the previous final score of ' + result.score + ' using the game’s scoring rules.'
         : playerStep + ' Reach the observed ending by a different route.',
@@ -280,13 +327,12 @@ export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof pla
       goalEvidence: { text: result.summary, observationId: result.observationId },
     }] : [];
     const progressGoals = [...fromObjectives, ...fromEnding];
-    const choices = (slot.intent === 'advance' || (slot.intent === 'explore' && !untried.length)) && progressGoals.length
-      ? progressGoals :
-      [...untried, ...fromObjectives, ...fromBindings.filter(option => tried.has(option.targetKey!))];
-    if (!choices.length) return [{ description: playerStep + ' Choose the next target from the current screen.',
-      observableOutcome: 'Record a visible milestone, ending, or obstruction and the actions that preceded it.' }];
+    const alternatives = [...untried, ...fromBranches, ...fromObjectives, ...fromBindings.filter(option => tried.has(option.targetKey!))];
+    alternativesBySlot[index] = [...alternatives, ...fromEnding];
+    const choices = slot.intent === 'advance' && progressGoals.length ? progressGoals : alternatives;
+    if (!choices.length) return [currentScreenGoal(slot.intent)];
     const fresh = choices.filter(choice => !repeatsObjective(choice, assigned));
-    const pool = fresh.length ? fresh : choices;
-    return Array.from({ length: Math.min(4, pool.length) }, (_, i) => pool[(index + i) % pool.length]!);
+    return fresh.length ? [...fresh, ...choices.filter(choice => !fresh.includes(choice))] : choices;
   });
+  return reserveQuestions(pools, alternativesBySlot, open, slots, assigned.length);
 }

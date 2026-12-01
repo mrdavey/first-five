@@ -5,7 +5,7 @@ import { gameViewport as viewport, restrictGamePage } from './game-page.ts';
 import { describeControlSurfaces } from './control-appearance.ts';
 import { ScreenTextReader } from './screen-text.ts';
 import { findStartControl, isCanvasMenuCaption, isClockCaption } from '../game-controls.ts';
-import { readGameInterface, readVisibleResult } from './visible-result.ts';
+import { readGameInterface, readVisibleResult, resultFromCanvas } from './visible-result.ts';
 import { classifyVisibleFailure } from '../contracts/visible-failure.ts';
 import { viewportTargetChanged } from './stale-input.ts';
 import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises';
@@ -45,11 +45,13 @@ class Attempt {
   recording = false;
   ready = false;
   openedAt = 0;
+  gameVersion?: string;
   failedAssetCount = 0;
   pageErrorCount = 0;
   webglAvailable?: boolean;
   visibleLabels = '';
   nextTextRead = 0;
+  confirmCanvasResult = false;
   /** WebM timeline zero, anchored after forcing the first encoded frame. */
   firstFrameTime = 0;
   latest?: { id: ObservationId; time: number; png: Buffer };
@@ -125,6 +127,7 @@ async function apply(page: Page, action: GameAction, signal: AbortSignal) {
         const button = action.button ?? 'left';
         try {
           await page.mouse.down({ button });
+          if (action.holdMs) await delay(action.holdMs, undefined, { signal });
         } finally {
           await page.mouse.up({ button });
         }
@@ -255,7 +258,12 @@ export class ChromeRunner implements BrowserRunner {
     attempt.openedAt = attempt.firstFrameTime;
     attempt.recording = true;
     signal.throwIfAborted();
-    await untilStopped(page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 }), signal);
+    const entry = await untilStopped(page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 }), signal);
+    if (entry?.ok()) {
+      const headers = entry.headers();
+      const declared = headers['x-game-version'] ?? headers['x-build-id'];
+      if (declared && /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$/.test(declared)) attempt.gameVersion = declared;
+    }
     assertGamePage(attempt);
     attempt.ready = true;
   }
@@ -297,7 +305,7 @@ export class ChromeRunner implements BrowserRunner {
       ...(attempt.webglAvailable !== undefined ? { webglAvailable: attempt.webglAvailable } : {}),
     };
     const evidence = { id: createId('evidence'), kind: 'frame', attemptId: attempt.id, mimeType: 'image/png' } as const;
-    const [result, ui] = await Promise.all([
+    const [domResult, ui] = await Promise.all([
       attempt.readResultScreen ? page.evaluate(readVisibleResult).catch(() => undefined) : undefined,
       page.evaluate(readGameInterface).catch(() => ({ controls: [], hasCanvas: false, text: [] })),
     ]);
@@ -305,10 +313,16 @@ export class ChromeRunner implements BrowserRunner {
     const visibleText = [...(ui.text ?? [])];
     const scanCanvas = ui.hasCanvas;
     let captionsComplete = !scanCanvas;
-    if (!attempt.stop.signal.aborted && scanCanvas && time >= attempt.nextTextRead) {
+    let result = domResult;
+    if (!attempt.stop.signal.aborted && scanCanvas && (time >= attempt.nextTextRead || attempt.confirmCanvasResult)) {
       attempt.nextTextRead = time + 1_000;
       const captions = await this.screenText.read(buffer, viewport.width, viewport.height);
       captionsComplete = captions !== undefined;
+      // A confirmation capture may arrive inside the usual OCR throttle. Read the new pixels
+      // before confirming a canvas result or score; never carry a score forward to a different frame.
+      const canvasResult = !domResult && attempt.readResultScreen && captions ? resultFromCanvas(captions) : undefined;
+      attempt.confirmCanvasResult = !!canvasResult;
+      result ??= canvasResult;
       visibleText.push(...(captions ?? []).map(c => c.label));
       targets.push(...(captions ?? []).filter(c => isCanvasMenuCaption(c.label) && !ui.controls.some(other => other.label === c.label &&
         Math.abs(other.x - c.x) < 0.03 && Math.abs(other.y - c.y) < 0.03)));
@@ -326,7 +340,8 @@ export class ChromeRunner implements BrowserRunner {
     if (captionsComplete) attempt.visibleLabels = labels;
     // Closing an attempt deliberately captures one last frame after Stop.
     if (URL.parse(page.url())?.origin !== attempt.origin) throw new Error('The game left its original origin.');
-    const observation = { id: createId('observation'), frameId: evidence.id, capturedAt, ...viewport, ...(visibleFailure ? { visibleFailure } : {}), ...(result ? { result } : {}) };
+    const observation = { id: createId('observation'), frameId: evidence.id, capturedAt, ...viewport,
+      ...(!attempt.latest && attempt.gameVersion ? { gameVersion: attempt.gameVersion } : {}), ...(visibleFailure ? { visibleFailure } : {}), ...(result ? { result } : {}) };
     await writeFile(join(attempt.media, evidence.id + '.png'), buffer, { flag: 'wx', mode: 0o600 });
     await attempt.log({ type: 'frame', observation, evidence, afterActionId: attempt.afterAction, diagnostics });
     attempt.latest = { id: observation.id, time, png: buffer };

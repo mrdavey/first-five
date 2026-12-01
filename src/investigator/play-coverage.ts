@@ -1,5 +1,6 @@
+import { nextStallTrial } from './stall-trials.ts';
 import { repeatsFollowUp } from './follow-up.ts';
-import { describeStall } from '../campaign/stall.ts';
+import { describeStall, reviewForStall } from '../campaign/stall.ts';
 import { visibleGameKeys } from '../game-controls.ts';
 import { buildReplayIndex, classifyVisibleFailure, getFollowUpRequests, isRecoveryCaption, MAX_FINDINGS } from '../contracts/index.ts';
 import type { ActionEvent, AttemptId, EventId, PlayCoverage, ReportDraft, ReportFinding, RunRecord } from '../contracts/index.ts';
@@ -151,7 +152,7 @@ export function visibleFailures(run: RunRecord): FailureEvidence[] {
 
 export function replayableStalls(run: RunRecord) {
   const candidates = terminalAttempts(run).filter(a => a.stallEvidence &&
-    !['scripted', 'progressing'].includes(a.progressReview?.state ?? ''));
+    !['scripted', 'progressing'].includes(reviewForStall(a)?.state ?? ''));
   const ids = new Set(candidates.flatMap(a => a.stallEvidence!.eventIds));
   const replays = buildReplayIndex(run, ids);
   return candidates.flatMap(attempt => {
@@ -180,19 +181,7 @@ export function recoveryTarget(run: RunRecord) {
     };
     if (!repeatsFollowUp(target, previous)) return target;
   }
-  for (const { attempt, evidence } of replayableStalls(run)) {
-    if (revisited.has(attempt.id)) continue;
-    const scene = attempt.checkpoint?.scene;
-    const controls = [...evidence.keys].sort().join(', ');
-    const target = {
-      revisitOf: attempt.id,
-      selectedBy: 'local-stall' as const,
-      description: `Check the suspected obstruction${scene ? ' at ' + scene : ''} using ${controls} from a fresh start.`,
-      observableOutcome: 'Observe whether the input changes the visible scene. If movement stops, try another route or control and record whether play resumes.',
-      rationale: describeStall(evidence),
-    };
-    if (!repeatsFollowUp(target, previous)) return target;
-  }
+  return nextStallTrial(run, replayableStalls(run));
 }
 
 /** A replay establishes that an input occurred. The claim must also identify an
@@ -249,7 +238,7 @@ export function auditReport(run: RunRecord, draft?: ReportDraft, reviewedFrames:
     const longest = matches[0];
     if (!longest) continue;
     const ids = matches.slice(0, 5).flatMap(row => row.events);
-    const review = longest.attempt.progressReview;
+    const review = reviewForStall(longest.attempt);
     leads.push({ title: kind === 'movement' ? 'Possible movement obstruction' : 'Repeated control activation',
       description: describeStall(longest.evidence) + (matches.length > 1 ? ' Similar delays were recorded in ' + matches.length + ' sessions.' : '') +
         (review?.state === 'stalled' ? ' Frame review: ' + review.observation.slice(0, 240) : '') +

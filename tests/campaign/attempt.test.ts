@@ -30,6 +30,7 @@ function createHarness(
   play: (request: PlayRequest, signal?: AbortSignal) => InferenceReply | Promise<InferenceReply>,
   hooks: {
     prepareDevice?: InferenceAdapter['prepareDevice'];
+    reviewProgress?: (request: Extract<InferenceRequest, { purpose: 'review-progress' }>) => Promise<InferenceReply>;
     failureScreen?: () => string | undefined;
     sample?: () => string;
     visibleText?: string[] | (() => string[]);
@@ -113,6 +114,7 @@ function createHarness(
         const context = request.input.playthrough;
         return reply(context?.goalOptions?.map(choices => choices[0]) ?? [scenario]);
       }
+      if (request.purpose === 'review-progress' && hooks.reviewProgress) return hooks.reviewProgress(request);
       if (request.purpose === 'review-controls') {
         const review = hooks.reviewControls?.(request, signal);
         if (review) return review;
@@ -143,7 +145,9 @@ function createHarness(
     },
   };
 
-  return { campaign: createCampaign({ runner, inference, store, hasComputeHeadroom: async () => false }), opens, actions, closes, snapshots, store };
+  return { campaign: createCampaign({ runner, inference, store, hasComputeHeadroom: async () => false,
+    ...(hooks.reviewProgress ? { loadFrame: async () => ({ mimeType: 'image/png' as const, base64: 'AAAA' }) } : {}),
+  }), opens, actions, closes, snapshots, store };
 }
 
 function scoredAttempt(run: RunRecord) {
@@ -835,6 +839,7 @@ test('progression recovers on a fresh frame, carries a route to another attempt 
     scored++;
     if (scored === 1) return reply({ invalid: true });
     if (scored === 2) {
+      assert.equal(input.afterInvalidDecision, true);
       assert.ok(input.correction);
       assert.equal(input.history.length, 0);
       return reply({ state: 'playing', seen: 'Road', advance: false, then: 'observe', move: 'ArrowRight' });
@@ -846,6 +851,7 @@ test('progression recovers on a fresh frame, carries a route to another attempt 
     { signal: new AbortController().signal });
   const [first, second] = run.attempts.slice(-2);
   assert.equal(first?.recoveredReplies, 1);
+  assert.deepEqual(first?.lastInvalidDecision, { number: 1, reason: 'Invalid or missing field: state.' });
   assert.equal(first?.observations.length, 5); // initial, correction, two action results, terminal confirmation
   assert.deepEqual(first?.checkpoint?.route, ['ArrowRight']);
   assert.equal(first?.outcome?.stopReason, 'loss');
@@ -1389,4 +1395,90 @@ test('a sustained movement stall reaches the next player decision and the saved 
   const a = scoredAttempt(run);
   assert.equal(a.stallEvidence?.kind, 'movement');
   assert.ok(a.stallEvidence?.eventIds.every(id => resolveReplayEvidence(run, id)));
+});
+
+test('hint-free scored attempts rotate player styles and apply different timing to the on-screen binding', async () => {
+  let sawRecovery = false;
+  const { campaign } = createHarness(({ input }) => {
+    if (input.progression?.style === 'explorer' && /released the previous key early/.test(input.correction ?? '')) sawRecovery = true;
+    return reply(input.history.length
+      ? { state: 'lost', seen: 'Game over', advance: false, then: 'observe', move: 'wait' }
+      : { state: 'playing', seen: 'The path is open', advance: false, then: 'observe', move: 'j', holdMs: 300 });
+  }, { visibleText: ['Press J to move along the path.'] });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 3, concurrency: 1 } },
+    { signal: new AbortController().signal });
+  const scored = run.attempts.filter(a => a.playerStyle);
+  assert.deepEqual(scored.map(a => a.playerStyle), ['novice', 'practiced', 'explorer']);
+  assert.deepEqual(scored.map(a => a.events[0]?.action), [240, 300, 165].map(holdMs => ({ type: 'key', key: 'j', holdMs })));
+  assert.equal(run.attempts.filter(a => !a.playerStyle).length, 2);
+  assert.equal(sawRecovery, true);
+});
+
+test('animated landmarks trigger a four-frame review while input continues and a later player receives the experiment', async () => {
+  let round = 0, step = 0, active = false;
+  const reviews: number[] = [];
+  let release: (() => void) | undefined;
+  const hints: string[] = [];
+  const { campaign } = createHarness(({ input }) => {
+    hints.push((input.progression?.memory ?? '') + (input.correction ?? ''));
+    return reply({ state: 'playing', move: step % 2 ? 'j' : 'k', then: 'observe', seen: 'Along a brick wall', advance: false });
+  }, {
+    visibleText: ['Steer with J/K.'], onOpen() { round++; active = true; step = 0; },
+    sample() {
+      const buf = Buffer.alloc(768);
+      for (let i = 0; i < buf.length; i++) buf[i] = i % 32 < 9 || i % 32 >= 21 ? (i % 2 ? 110 : 160) : step % 2 ? 0 : 240;
+      return buf.toString('base64');
+    },
+    onExecute(_input, execution) {
+      step++; release?.(); release = undefined;
+      return { ...execution, videoOffsetMs: step * 6_000 };
+    },
+    onClose(_id, video) { active = false; return video; },
+    async reviewProgress(request) {
+      assert.equal(active, true);
+      assert.equal(request.input.frames.length, 4);
+      reviews.push(round);
+      // The next input releases the reviewer; waiting for inference would stop this round.
+      await new Promise<void>(resolve => { release = resolve; });
+      return { output: { state: 'stalled', observation: 'Travel leaves the avatar by the same brick.',
+        nextExperiment: 'Approach the wall from the opposite side.' }, trace: { route: 'cloud-only', source: 'cloud', durationMs: 200 } };
+    },
+  });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 4, concurrency: 1, maxDecisionsPerAttempt: 12 } },
+    { signal: new AbortController().signal });
+  assert.deepEqual(reviews, [3, 4, 5], 'three scored reviews per run, excluding discovery');
+  assert.equal(scoredAttempt(run).stallEvidence?.landmarkCandidate, true);
+  assert.ok(hints.some(hint => hint.includes('opposite side')));
+});
+
+test('the default campaign offers familiar moves while the scene is moving and returns to a full decision at a new scene', async () => {
+  let inputs = 0;
+  let brightness = 20;
+  const offered: number[] = [];
+  const { campaign } = createHarness(({ input }) => {
+    if (input.progression?.discovery || inputs >= 5) return reply({ state: 'lost', move: 'wait', then: 'observe', seen: 'Game over', advance: false });
+    if (input.progression?.familiarMoves) offered.push(inputs);
+    return reply({ state: 'playing', move: 'j', then: 'observe', seen: 'The path is open.', advance: false });
+  }, { visibleText: ['Press J to move on the path.'],
+    sample() { return Buffer.alloc(768, brightness).toString('base64'); },
+    onOpen() { inputs = 0; brightness = 20; },
+    onExecute(_input, execution) { inputs++; brightness += inputs === 4 ? 90 : 5; return execution; },
+  });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1, concurrency: 1 } },
+    { signal: new AbortController().signal });
+  assert.equal(run.phase, 'investigating');
+  assert.deepEqual(offered, [2, 3]);
+});
+
+test('a pointer-only game automatically tries a displayed hold during gameplay and clicks menus normally', async () => {
+  const { campaign } = createHarness(({ input }) => {
+    const n = input.history.length;
+    return reply(n >= 2 ? { state: 'won', move: 'wait', then: 'observe', seen: 'Victory', advance: false } :
+      { state: n ? 'playing' : 'menu', move: 'click', x: 0.2, y: 0.6, then: 'observe', seen: 'Lit pad', advance: false });
+  }, { visibleText: ['Click and hold for 400 ms to activate the lit pad.'] });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1 } }, { signal: new AbortController().signal });
+  const attempted = run.attempts.find(a => a.playerStyle)!;
+  assert.deepEqual(attempted.events.map(e => e.action), [
+    { type: 'click', x: 0.2, y: 0.6 }, { type: 'click', x: 0.2, y: 0.6, holdMs: 400 },
+  ]);
 });

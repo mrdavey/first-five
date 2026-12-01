@@ -10,8 +10,9 @@ import type {
   EligibleReportEvent, FrameEvidence, FrameLoader, SynthesisInvestigationInput,
 } from './types.ts';
 import { describeStall } from '../campaign/stall.ts';
+import { summarizeStallTrials } from './stall-trials.ts';
 import { replayableStalls } from './play-coverage.ts';
-import { scoredRoundResults, scoreDistribution } from './round-results.ts';
+import { scoredRoundResults, scoreDistribution, scoredOutcomes, outcomesByStyle } from './round-results.ts';
 
 export const DEFAULT_MAX_SELECTED_EVENT_PAIRS = 8;
 export const DEFAULT_MAX_SUMMARY_TEXT_LENGTH = 500;
@@ -416,11 +417,17 @@ export async function buildSynthesisInput(options: {
     if (eventIds.length < 2) return [];
     return [{ attemptId: attempt.id, kind: evidence.kind, observation: compactSummaryText(describeStall(evidence), 240), eventIds }];
   });
+  const outcomes = scoredOutcomes(results);
   const reportFacts = {
+    ...(run.previousResults ? { previousResults: run.previousResults } : {}),
+    gameVersion: outcomes.gameVersion, testerStops: outcomes.testerStops, playerStyles: outcomesByStyle(results.rows),
     scoredRounds: { total: results.rows.length, wins: results.wins, losses: results.losses, unknown: results.unknown,
       verifiedScores: results.scores.length, highestScore: results.high, medianScore: results.median,
       distribution: scoreDistribution(results.scores) },
     suspectedStalls, totalStallSessions: stalls.length,
+    stallTrials: summarizeStallTrials(run).map(group => ({ ...group, trials: group.trials.map(trial => ({ ...trial,
+      eventIds: trial.eventIds.filter(id => allEligibleEvents.has(id)).slice(0, 2),
+    })) })),
   };
   const selectedAttempts = selectCloudEvidenceAttempts({
     knowledge: run.knowledge,

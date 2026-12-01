@@ -1,3 +1,4 @@
+import { INPUT_LIMITS } from '../contracts/index.ts';
 import { chromium } from 'playwright';
 import type { Page } from 'playwright';
 import type { DemoCapture, DemoInput, DemoRunner, GameAction, ModelImage } from '../contracts/index.ts';
@@ -33,7 +34,7 @@ class Recording {
   frame = '';
   sequence = 0;
   held = new Map<string, { at: number; action: Extract<GameAction, { type: 'key' }> }>();
-  buttons = new Set<'left' | 'middle' | 'right'>();
+  buttons = new Map<'left' | 'middle' | 'right', { at: number; moved: boolean; action: Extract<GameAction, { type: 'click' }> }>();
   actions = new Map<string, GameAction>();
   examples: DemoCapture['examples'] = [];
   pending?: { action: GameAction; before: string; at: number; after?: string };
@@ -81,12 +82,20 @@ class Recording {
     if (ms >= 100) held.action.holdMs = ms;
   }
 
+  async releaseButton(button: 'left' | 'middle' | 'right') {
+    const held = this.buttons.get(button);
+    if (!held) return;
+    await this.page.mouse.up({ button });
+    this.buttons.delete(button);
+    const ms = Math.round(performance.now() - held.at);
+    if (!held.moved && ms >= 220) held.action.holdMs = Math.min(INPUT_LIMITS.holdMs, ms);
+  }
+
   async input(input: DemoInput) {
     const { keyboard, mouse } = this.page;
     if (input.type === 'release') {
       for (const key of this.held.keys()) await this.releaseKey(key);
-      for (const button of this.buttons) await mouse.up({ button });
-      this.buttons.clear();
+      for (const button of this.buttons.keys()) await this.releaseButton(button);
     } else if (input.type === 'key') {
       if (input.down && !this.held.has(input.key)) {
         const action = { type: 'key', key: input.key } as const;
@@ -95,15 +104,19 @@ class Recording {
         await keyboard.down(input.key);
       } else if (!input.down) await this.releaseKey(input.key);
     } else {
+      for (const held of this.buttons.values()) {
+        if (Math.hypot(input.x - held.action.x, input.y - held.action.y) > 0.02) held.moved = true;
+      }
       await mouse.move(input.x * (viewport.width - 1), input.y * (viewport.height - 1));
       if (input.type === 'scroll') {
         this.remember(input, this.frame);
         await mouse.wheel(input.deltaX, input.deltaY);
-      } else if (input.phase === 'down') {
-        this.remember({ type: 'click', x: input.x, y: input.y, button: input.button }, this.frame);
-        this.buttons.add(input.button);
+      } else if (input.phase === 'down' && !this.buttons.has(input.button)) {
+        const action = { type: 'click', x: input.x, y: input.y, button: input.button } as const;
+        this.remember(action, this.frame);
+        this.buttons.set(input.button, { at: performance.now(), moved: false, action });
         await mouse.down({ button: input.button });
-      } else if (input.phase === 'up' && this.buttons.delete(input.button)) await mouse.up({ button: input.button });
+      } else if (input.phase === 'up') await this.releaseButton(input.button);
     }
   }
 }

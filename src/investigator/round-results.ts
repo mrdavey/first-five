@@ -1,6 +1,6 @@
-import type { EvidenceId, RunRecord } from '../contracts/index.ts';
+import type { EvidenceId, PlayerStyle, PreviousResults, RunRecord, ScoredOutcomes } from '../contracts/index.ts';
 
-type ResultRow = { round: number; outcome: 'Win' | 'Loss' | 'Unknown'; score?: number; frameId?: EvidenceId };
+type ResultRow = { round: number; testerStop: boolean; style?: PlayerStyle; version?: string; outcome: 'Win' | 'Loss' | 'Unknown'; score?: number; frameId?: EvidenceId };
 
 /** A newly awarded personal record can independently confirm the terminal display, even when capture ended before a repeated frame. */
 function awardedScore(summary: string) {
@@ -13,7 +13,12 @@ function awardedScore(summary: string) {
 export function scoredRoundResults(run: RunRecord) {
   const numbers = new Map(run.scenarios.filter(s => s.kind === 'scored').map((s, i) => [s.id, i + 1]));
   const rows: ResultRow[] = [];
-  const finished = new Map(run.attempts.filter(attempt => attempt.outcome).map(attempt => [attempt.id, attempt]));
+  const finished = new Map<string, RunRecord['attempts'][number]>();
+  for (const attempt of run.attempts) {
+    if (!attempt.outcome || !numbers.has(attempt.scenarioId)) continue;
+    const prior = finished.get(attempt.scenarioId);
+    if (!prior || prior.outcome!.endedAt <= attempt.outcome.endedAt) finished.set(attempt.scenarioId, attempt);
+  }
   for (const attempt of finished.values()) {
     const round = numbers.get(attempt.scenarioId);
     if (!round) continue;
@@ -24,7 +29,7 @@ export function scoredRoundResults(run: RunRecord) {
     const checkpoint = saved && attempt.observations.find(o => o.id === saved.observationId && o.result && owned.has(o.frameId));
     const frame = checkpoint || (last?.result && owned.has(last.frameId) ? last : undefined);
     const result = frame?.result;
-    const won = result?.kind === 'completed' && /\b(?:victory|you (?:win|(?:have )?won)|(?:game|match|round) won|winner|you (?:are |were )(?:the |a )?champion|mission accomplished)\b/i.test(result.summary);
+    const won = result?.kind === 'completed' && (result.roundWon || /\b(?:victory|you (?:win|(?:have )?won)|(?:game|match|round) won|winner|you (?:are |were )(?:the |a )?champion|mission accomplished)\b/i.test(result.summary));
     const outcome = result?.kind === 'loss' ? 'Loss' : won ? 'Win' : 'Unknown';
     // Modern checkpoints explicitly omit the score when a counter never settles.
     // Older runs can establish a final number from two matching, owned result frames.
@@ -32,7 +37,8 @@ export function scoredRoundResults(run: RunRecord) {
       previous.result.kind === result?.kind && previous.result.score === result.score;
     const confirmedScore = checkpoint ? saved?.score !== undefined && saved.score === result?.score : matchingFrames;
     const score = result && (confirmedScore || awardedScore(result.summary) === result.score) ? result.score : undefined;
-    rows.push({ round, outcome, ...(frame ? { frameId: frame.frameId } : {}), ...(Number.isFinite(score) ? { score } : {}) });
+    const testerStop = ['model-error', 'browser-error'].includes(attempt.outcome!.stopReason);
+    rows.push({ round, testerStop, style: attempt.playerStyle, version: attempt.observations[0]?.gameVersion, outcome, ...(frame ? { frameId: frame.frameId } : {}), ...(Number.isFinite(score) ? { score } : {}) });
   }
   rows.sort((a, b) => a.round - b.round);
   const scores = rows.flatMap(row => row.score === undefined ? [] : [row.score]).sort((a, b) => a - b);
@@ -61,4 +67,47 @@ export function scoreDistribution(scores: readonly number[]) {
   return bands.filter(b => b.count).map(b => ({
     label: b.low === b.high ? b.low.toLocaleString() : b.low.toLocaleString() + ' to ' + b.high.toLocaleString(), count: b.count,
   }));
+}
+
+export function scoredOutcomes(results: ReturnType<typeof scoredRoundResults>): ScoredOutcomes {
+  const { rows, wins, losses, unknown, high, median, scores } = results;
+  const versions = new Set(rows.map(row => row.version));
+  const gameVersion = versions.size === 1 ? rows[0]?.version : undefined;
+  return { rounds: rows.length, wins, losses, unknown, high, median, verifiedScores: scores.length,
+    distribution: scoreDistribution(scores), testerStops: rows.filter(row => row.testerStop).length, gameVersion };
+}
+
+export function outcomesByStyle(rows: ResultRow[]) {
+  const styles = new Map<PlayerStyle, { style: PlayerStyle; rounds: number; wins: number; losses: number; unknown: number; testerStops: number }>();
+  for (const row of rows) {
+    if (!row.style) continue;
+    const group = styles.get(row.style) ?? { style: row.style, rounds: 0, wins: 0, losses: 0, unknown: 0, testerStops: 0 };
+    group.rounds++;
+    if (row.outcome === 'Win') group.wins++;
+    else if (row.outcome === 'Loss') group.losses++;
+    else group.unknown++;
+    if (row.testerStop) group.testerStops++;
+    styles.set(row.style, group);
+  }
+  return [...styles.values()];
+}
+
+function demonstratedSetup(demo: RunRecord['demonstration']) {
+  if (!demo) return '';
+  const { controls, keys, objectives, triedPaths, limitations, clarifications } = demo.knowledge;
+  const actions = demo.actions.map(action => Object.entries(action).sort(([a], [b]) => a.localeCompare(b)));
+  return JSON.stringify([demo.rounds, actions, controls, keys ?? [], objectives, triedPaths, limitations, clarifications ?? []]);
+}
+
+/** Compare only completed, earlier plays of the same URL with comparable instructions and attempt budgets. */
+export function priorRunResults(run: RunRecord, candidate: RunRecord): PreviousResults | null {
+  if (candidate.id === run.id || candidate.phase !== 'completed' || !candidate.report || candidate.endedEarly ||
+      !(candidate.report.completedAt < run.createdAt) || candidate.input.gameUrl !== run.input.gameUrl ||
+      (candidate.input.mode ?? 'scenarios') !== (run.input.mode ?? 'scenarios') ||
+      (candidate.input.instructions ?? '').trim() !== (run.input.instructions ?? '').trim() ||
+      demonstratedSetup(candidate.demonstration) !== demonstratedSetup(run.demonstration) ||
+      candidate.limits.maxAttemptMs !== run.limits.maxAttemptMs || candidate.limits.maxDecisionsPerAttempt !== run.limits.maxDecisionsPerAttempt ||
+      candidate.limits.concurrency !== run.limits.concurrency || candidate.input.allowCloudFrames !== run.input.allowCloudFrames) return null;
+  const results = scoredOutcomes(scoredRoundResults(candidate));
+  return results.rounds ? { ...results, runId: candidate.id, completedAt: candidate.report.completedAt } : null;
 }

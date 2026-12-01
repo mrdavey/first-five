@@ -201,6 +201,10 @@ export const RUN_EXAMPLES: Record<RunPhase, RunRecord> = {
 /** A progression checkpoint cites the frame and inputs from that attempt. */
 export const PROGRESSION_EXAMPLE: AttemptRecord = {
   ...helpAttempt(false),
+  playerStyle: 'explorer',
+  actionLessons: [{ eventId: 'event_help_close', beforeObservationId: 'observation_help_before',
+    afterObservationId: 'observation_help_after', landmark: 'Help overlay', input: 'click Close',
+    consequence: 'Help remains open.', kind: 'observed' }],
   checkpoint: { scene: 'Help overlay', eventId: 'event_help_close', observationId: 'observation_help_after', route: ['click 0.85 0.20'] },
   milestones: [{ scene: 'Help overlay', eventId: 'event_help_close', observationId: 'observation_help_after', route: ['click 0.85 0.20'] }],
   observedBindings: [{ key: 'Escape', text: 'Press Escape to close Help.', observationId: 'observation_help_after' }],
@@ -218,6 +222,11 @@ export const PLANNING_DIAGNOSTIC_EXAMPLE: PlanningDiagnostic = {
 export const STALL_EXAMPLE: NonNullable<AttemptRecord['stallEvidence']> = {
   kind: 'movement', keys: ['j', 'k'], inputCount: 12, spanMs: 58_000,
   eventIds: ['event_move_start', 'event_move_middle', 'event_move_end'],
+};
+
+/** A comparison of an ordinary route with the original obstruction. */
+export const STALL_CONTROL_TRIAL: NonNullable<Scenario['stallTrial']> = {
+  basisAttemptId: 'attempt_travel', role: 'open-route',
 };
 
 /** A reviewed human demonstration. Only the learned controls and model provenance are saved. */

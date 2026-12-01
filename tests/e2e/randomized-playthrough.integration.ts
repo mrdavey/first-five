@@ -58,13 +58,20 @@ test('fresh randomized layouts reach the late mechanic and distinguish a broken 
   const browser = await chromium.launch({ channel: 'chrome' });
   const runner = new ChromeRunner(browser, root);
   t.after(async () => { await runner.shutdown(); await browser.close(); });
+  let receivedConditionalLesson = false;
   const inference: InferenceAdapter = {
     async prepareDevice() { return { state: 'ready' }; },
-    async generate(request) { return { output: choose(request), trace: { route: request.route,
-      source: request.route === 'cloud-only' ? 'cloud' : 'device', durationMs: 1 } }; },
+    async generate(request) {
+      if (request.purpose === 'play' && !request.input.discovery && request.input.progression?.memory.includes('If you find')) {
+        receivedConditionalLesson = true;
+      }
+      return { output: choose(request), trace: { route: request.route,
+        source: request.route === 'cloud-only' ? 'cloud' : 'device', durationMs: 1 } };
+    },
   };
   const results: RunRecord[] = [];
   for (const variant of ['a', 'b']) {
+    receivedConditionalLesson = false;
     const store = createMemoryRunStore();
     const campaign = createCampaign({ inference, runner, store });
     const options = { signal: new AbortController().signal };
@@ -75,12 +82,16 @@ test('fresh randomized layouts reach the late mechanic and distinguish a broken 
       player: async ({ run, attemptId }) => (await campaign.playFollowUp(run, options)).attempts.find(a => a.id === attemptId)!,
     }).investigate(played, options);
     assert.equal(result.phase, 'completed', result.failure?.message);
+    assert.ok(receivedConditionalLesson, 'later players receive earlier input consequences when the layout changes');
     results.push(result);
   }
   for (const [i, result] of results.entries()) {
     const scored = result.attempts.filter(a => result.scenarios.find(s => s.id === a.scenarioId)?.kind === 'scored');
     const deep = scored.filter(a => a.events.filter(e => e.result === 'applied' && e.action.type === 'click').length >= 3);
     assert.equal(deep.length, 3);
+    assert.ok(scored.every(a => a.actionLessons?.some(l => a.events.some(e =>
+      e.id === l.eventId && e.afterObservationId === l.afterObservationId && e.beforeObservationId === l.beforeObservationId))));
+    assert.ok(result.scenarios.filter(s => s.kind === 'scored').every(s => s.questionKey));
     assert.equal(new Set(scored.map(a => JSON.stringify(a.events[0]?.action))).size, 3);
     const wins = scored.filter(a => a.outcome?.stopReason === 'completed').length;
     const failures = scored.filter(a => a.observations.some(o => o.visibleFailure)).length;

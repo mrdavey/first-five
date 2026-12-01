@@ -704,6 +704,29 @@ test('a HUD clock, loading message and pause button cannot preempt an ordinary g
     expectedChange: 'Activate the visible “00:07” option and inspect the next screen.' });
 });
 
+test('discovery leaves the current board running and an assigned reset can still target its visible control', async () => {
+  const selector = fakeModel({ reply: 'Click 1 Reset', source: 'on_device' });
+  const playing = { state: 'playing', move: 'j', then: 'observe', seen: 'Lit pad', advance: false };
+  const full = fakeModel({ reply: playing, source: 'on_device' });
+  const binding = fakeBinding({ prefer: full }, newLog());
+  const create = binding.createModel;
+  binding.createModel = (ai, params) => {
+    const schema = params.onDeviceParams?.promptOptions?.responseConstraint as { type?: string } | undefined;
+    return schema?.type === 'string' ? selector : create(ai, params);
+  };
+  const adapter = new FirebaseInferenceAdapter({ config, binding });
+  await adapter.prepareDevice(() => {});
+  const req = playRequest(true);
+  req.input.discovery = true;
+  req.input.progression = { discovery: true, controls: ['j'], memory: '', best: '', objective: 'Reach the lit pad.' };
+  req.input.visibleControls = [{ label: 'Reset', x: 0.3, y: 0.9 }];
+  assert.deepEqual((await adapter.generate(req)).output, playing);
+  assert.equal(selector.calls.length, 0);
+  req.input.scenario.description = 'Reset the board and check the new layout.';
+  assert.equal(((await adapter.generate(req)).output as { move: string }).move, 'click');
+  assert.equal(selector.calls.length, 1);
+});
+
 test('the adaptive planner requests the wave size from the device-preferred model and sends finished play evidence', async () => {
   const output = [{ description: 'Revisit the gate using the newly shown switch.', observableOutcome: 'The exit opens.' }];
   const local = fakeModel({ reply: output, source: 'on_device' });
@@ -853,4 +876,42 @@ test('latency recovery sends the fresh frame to the compact local player without
   assert.equal(recovery.calls.length, 1);
   assert.equal(recovery.calls[0]!.parts.at(-1)?.inlineData?.data, request.input.image.base64);
   assert.equal((result.output as { move: string }).move, 'j');
+});
+
+test('a malformed progression reply retries on the device with a bounded fresh-frame choice', async () => {
+  const selector = fakeModel({ source: 'on_device', reply: { state: 'playing', choice: 'key j' } });
+  const prefer = fakeModel();
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ selector, prefer }, newLog()) });
+  await adapter.prepareDevice(() => {});
+  const request = playRequest(true);
+  request.input.afterInvalidDecision = true;
+  request.input.progression = { controls: ['j'], discovery: true, memory: '', best: '', objective: 'Reach the gate.' };
+  const reply = await adapter.generate(request);
+  assert.equal(prefer.calls.length, 0);
+  assert.equal(reply.trace.contextRecovery, undefined);
+  assert.equal(selector.calls[0]!.parts.at(-1)?.inlineData?.data, request.input.image.base64);
+  assert.equal((reply.output as { move: string }).move, 'j');
+});
+
+test('familiar progression uses a short device-only movement decision and review returns to the full visual player', async () => {
+  for (const answer of ['j', 'review']) {
+    const full = { state: 'menu', seen: 'A new gate choice.', move: 'wait', advance: false, then: 'observe' };
+    const prefer = fakeModel({ reply: full, source: 'on_device' });
+    const selector = fakeModel({ reply: answer, source: 'on_device' });
+    const adapter = new FirebaseInferenceAdapter({ config, appCheck, binding: fakeBinding({ prefer, selector }, newLog()) });
+    await adapter.prepareDevice(() => {});
+    const request = playRequest(true);
+    request.input.progression = { style: 'practiced', objective: 'Reach the gate.', controls: ['j'], memory: '', best: '',
+      familiarMoves: [{ label: 'j', action: { type: 'key', key: 'j' }, expectedChange: 'Walk toward the gate.' }] };
+    const result = await adapter.generate(request);
+    assert.equal(selector.calls.length, 1);
+    assert.ok(selector.calls[0]!.parts.some(part => 'inlineData' in part));
+    assert.equal(prefer.calls.length, answer === 'review' ? 1 : 0);
+    assert.equal(result.trace.playMode, answer === 'review' ? 'review' : 'quick-move');
+    assert.equal(result.trace.source, 'device');
+    if (answer === 'review') {
+      assert.deepEqual(result.output, full);
+      assert.match(JSON.stringify(prefer.calls[0]!.parts), /Player style: practiced/);
+    } else assert.equal((result.output as { move: string }).move, 'j');
+  }
 });

@@ -1,8 +1,8 @@
 import type {
   ActionEvent, ActionExecution, ActionId, AttemptId, AttemptKind, AttemptRecord, AttemptStopReason,
   DiscoveryKnowledge, EvidenceFile, EvidenceId, EventId, GameAction, ImageMimeType,
-  InferenceTrace, LearnedMove, Observation, ObservationId, PlayerDecision, ReportBriefSections, ReportCoverage, ReportDraft,
-  RunId, RunInput, RunRecord, ScenarioDraft, ScenarioId,
+  InferenceTrace, LearnedMove, Observation, ObservationId, PlayerDecision, PlayerStyle, ReportBriefSections, ReportCoverage, ReportDraft,
+  PreviousResults, RunId, RunInput, RunRecord, ScenarioDraft, ScenarioId, StallTrialOutcome, StallTrialRole,
 } from './records.ts';
 
 import type { DemoCapture, DemoRunner, Demonstration } from './demonstration.ts';
@@ -109,10 +109,17 @@ export interface InvestigationInput {
   attempts: AttemptSummary[];
   /** Bounded aggregates of recorded result screens and replay-verified stall episodes for synthesis. */
   reportFacts?: {
+    previousResults?: PreviousResults;
+    testerStops?: number;
+    gameVersion?: string;
+    playerStyles?: { style: PlayerStyle; rounds: number; wins: number; losses: number; unknown: number; testerStops: number }[];
     scoredRounds: { total: number; wins: number; losses: number; unknown: number; verifiedScores: number;
       highestScore?: number; medianScore?: number; distribution: { label: string; count: number }[] };
     suspectedStalls: { attemptId: AttemptId; kind: 'movement' | 'control'; observation: string; eventIds: EventId[] }[];
     totalStallSessions: number;
+    stallTrials?: { attempted: number; recurred: number; escaped: number; advanced: number;
+      inconclusive: number; controls: number; controlAdvanced: number; basisAttemptId: AttemptId;
+      trials: { attemptId: AttemptId; role: StallTrialRole; outcome: StallTrialOutcome; eventIds: EventId[] }[] }[];
   };
   /** Replay-verified saved actions eligible for citations in this request. */
   eligibleEventIds?: EventId[];
@@ -142,7 +149,8 @@ export interface MoveDefinition {
 /** Each call is single-turn. Images are inline and full recordings stay local. */
 export type InferenceRequest =
   | { purpose: 'review-progress'; route: 'cloud-only'; allowCloudFrames: boolean;
-      input: { frames: Array<{ elapsedMs: number; inputs: string; image: ModelImage }> } }
+      input: { frames: Array<{ elapsedMs: number; inputs: string; image: ModelImage }>;
+        reference?: { role: StallTrialRole; image: ModelImage; inputs: string } } }
   | { purpose: 'demonstration'; route: 'device-preferred'; allowCloudFrames: boolean;
       input: { action: GameAction; instructions?: string; measuredMotion?: string; frames?: { before: ModelImage; after: ModelImage } } }
   | { purpose: 'review-controls'; route: 'device-preferred'; allowCloudFrames: boolean;
@@ -163,13 +171,15 @@ export type InferenceRequest =
         priorPlays?: Array<{ attemptId: AttemptId; scenario: string; observed: string; action?: GameAction; change?: string }>;
         /** The previous decision timed out. This is a freshly captured frame. */
         afterDecisionTimeout?: boolean;
+        /** A rejected full decision is being retried on a fresh frame. */
+        afterInvalidDecision?: boolean;
         image: ModelImage; discovery?: boolean; visibleText?: string[]; visibleControls?: VisibleControl[]; controlsChanged?: boolean; beforeFixedMove?: ModelImage; history: AttemptSummary['events']; correction?: string;
-        progression?: { objective: string; discovery?: boolean; followUpTarget?: string; memory: string; best: string; controls: string[] } } }
+        progression?: { style?: PlayerStyle; familiarMoves?: LearnedMove[]; objective: string; discovery?: boolean; followUpTarget?: string; memory: string; best: string; controls: string[] } } }
   | { purpose: 'follow-up' | 'report'; route: 'cloud-only'; allowCloudFrames: boolean;
       input: InvestigationInput };
 
 export interface InferenceOutputs {
-  'review-progress': Pick<NonNullable<AttemptRecord['progressReview']>, 'state' | 'observation' | 'nextExperiment'>;
+  'review-progress': Pick<NonNullable<AttemptRecord['progressReview']>, 'state' | 'observation' | 'nextExperiment'> & { comparison?: StallTrialOutcome };
   'review-controls': { bindings: Array<{ observation: number; supported: boolean; effect: string }>; objectives: string[]; questions: string[] };
   demonstration: { observed: boolean; effect: string };
   discovery: DiscoveryKnowledge;
@@ -195,6 +205,7 @@ export interface InferenceAdapter {
 
 /** Save whole snapshots atomically. New runs start at revision zero with previousRevision null. */
 export interface RunStore {
+  previousResults?(runId: RunId): Promise<PreviousResults | null>;
   loadGameLessons?(gameUrl: string): Promise<DiscoveryKnowledge | null>;
   listRuns(): Promise<RunRecord[]>;
   loadRun(runId: RunId): Promise<RunRecord | null>;
@@ -215,6 +226,7 @@ export const CONTROLLER_BRIDGE_VERSION = 1;
 export const CONTROLLER_BRIDGE_BINDING = '__firstFiveBridge';
 
 export interface ControllerBridge extends BrowserRunner, RunHistoryStore, EvidenceReader, DemoRunner {
+  previousResults(runId: RunId): Promise<PreviousResults | null>;
   setGameMuted(runId: RunId, muted: boolean): Promise<void>;
   loadGameLessons(gameUrl: string): Promise<DiscoveryKnowledge | null>;
   readHostCounters(): Promise<import('./metrics.ts').HostCounters>;
@@ -254,6 +266,8 @@ export interface PlaytestService {
 }
 
 export interface RunOptions {
+  /** Observed while a scored worker is active, so Auto can reduce new admissions. */
+  onInputTiming?: (execution: Pick<ActionExecution, 'result' | 'observationToInputMs'>) => void;
   finishEarly?: AbortSignal;
   demonstration?: Demonstration;
   signal: AbortSignal;

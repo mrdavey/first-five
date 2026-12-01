@@ -13,6 +13,7 @@ async function fixture(t: TestContext, holdNavigation = false) {
   const input = { runId: createId('run'), attemptId: createId('attempt'), gameUrl: 'http://localhost/game' };
   const navigation = Promise.withResolvers<void>();
   const navigating = Promise.withResolvers<void>();
+  const mousePressed = Promise.withResolvers<void>();
   const keyPressed = Promise.withResolvers<void>();
   const calls: string[] = [];
   let videoPath = '';
@@ -39,6 +40,11 @@ async function fixture(t: TestContext, holdNavigation = false) {
       if (holdNavigation) await navigation.promise;
     },
     evaluate: (fn: { name: string }) => Promise.resolve(fn.name === 'readGameInterface' ? { controls: [], hasCanvas: false } : webglAvailable),
+    mouse: {
+      move() { calls.push('point'); },
+      down({ button }: { button: string }) { calls.push('down ' + button); mousePressed.resolve(); },
+      up({ button }: { button: string }) { calls.push('up ' + button); },
+    },
     keyboard: {
       down(key: string) { calls.push('down ' + key); keyPressed.resolve(); },
       up(key: string) { calls.push('up ' + key); },
@@ -62,7 +68,7 @@ async function fixture(t: TestContext, holdNavigation = false) {
   const journal = async () => (await readFile(join(root, input.runId, input.attemptId + '.jsonl'), 'utf8'))
     .trim().split('\n').map(line => JSON.parse(line));
   return {
-    root, input, runner, journal, calls, keyPressed, navigating,
+    root, input, runner, journal, calls, keyPressed, mousePressed, navigating,
     page, setWebgl: (value: boolean | undefined) => { webglAvailable = value; },
     recordingStart: () => recordingStartWallTime,
   };
@@ -164,4 +170,19 @@ test('capture reports startup diagnostics for pending assets, load failures, pag
     .trim().split('\n');
   assert.equal(rawLines.filter(line => /\bopen\b/.test(line)).length, 1,
     'exactly one open journal line must exist per attempt');
+});
+
+test('a pointer hold releases on completion and cancellation, before final evidence is captured', async t => {
+  for (const stop of [false, true]) {
+    const { runner, input, calls, mousePressed } = await fixture(t);
+    await runner.openAttempt(input);
+    const before = await runner.capture(input.attemptId);
+    const execute = runner.execute({ attemptId: input.attemptId, actionId: createId('action'),
+      beforeObservationId: before.observation.id, action: { type: 'click', x: 0.3, y: 0.6, button: 'left', holdMs: stop ? 750 : 20 } });
+    await mousePressed.promise;
+    if (stop) await runner.closeAttempt(input.attemptId);
+    assert.equal((await execute).result, stop ? 'cancelled' : 'applied');
+    await runner.closeAttempt(input.attemptId);
+    assert.deepEqual(calls, ['paint', 'frame', 'point', 'down left', 'up left', 'frame', 'flush', 'close']);
+  }
 });

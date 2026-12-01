@@ -72,11 +72,21 @@ export interface ScreenQuote {
   observationId: ObservationId;
 }
 
+export type PlayerStyle = 'novice' | 'practiced' | 'explorer';
 export type PlayIntent = 'advance' | 'explore' | 'vary' | 'recover' | 'reproduce';
+export type StallTrialRole = 'reapproach' | 'open-route' | 'alternate-approach';
+export type StallTrialOutcome = 'stalled' | 'escaped' | 'advanced' | 'inconclusive';
 export interface Scenario extends ScenarioDraft {
+  stallTrial?: { basisAttemptId: AttemptId; role: StallTrialRole };
   /** Assigned as workers become available, using only completed attempts for evidence. */
   intent?: PlayIntent;
   goalEvidence?: ScreenQuote;
+  /** Semantic investigation reserved while this scored scenario is running. */
+  questionKey?: string;
+  /** All currently grounded alternatives were already assigned. */
+  independentRepeat?: boolean;
+  /** Visual landmark interpreted by a player, paired with the original applied input. */
+  landmarkEvidence?: { scene: string; attemptId: AttemptId; observationId: ObservationId; eventId: EventId };
   targetKey?: string;
   /** Independent replay of a previously observed failure. */
   revisitOf?: AttemptId;
@@ -96,7 +106,7 @@ export interface DiscoveryKnowledge {
 
 export type GameAction =
   | { type: 'key'; key: string; withKey?: string; holdMs?: number }
-  | { type: 'click'; x: number; y: number; button?: 'left' | 'middle' | 'right' }
+  | { type: 'click'; x: number; y: number; button?: 'left' | 'middle' | 'right'; holdMs?: number }
   | { type: 'scroll'; x: number; y: number; deltaX: number; deltaY: number }
   | { type: 'wait'; durationMs: number };
 
@@ -120,7 +130,7 @@ export interface InferenceTrace {
   durationMs: number;
   model?: string;
   /** A review includes time spent on the initial on-device choice. */
-  playMode?: 'fixed-move' | 'review';
+  playMode?: 'fixed-move' | 'quick-move' | 'review';
   /** Successful compact on-device retry after a context-limit error. */
   contextRecovery?: 'visual' | 'text';
 }
@@ -131,9 +141,11 @@ export type EvidenceFile =
   | { id: EvidenceId; attemptId: AttemptId; kind: 'video'; mimeType: 'video/webm' | 'video/mp4' };
 
 export interface Observation {
+  /** Optional version declared by the game server on its entry document. */
+  gameVersion?: string;
   /** Exact visible system error from rendered text or local OCR. */
   visibleFailure?: string;
-  result?: { kind: 'completed' | 'loss' | 'game-ended'; summary: string; score?: number };
+  result?: { kind: 'completed' | 'loss' | 'game-ended'; summary: string; score?: number; roundWon?: true };
   id: ObservationId;
   frameId: EvidenceId;
   capturedAt: string;
@@ -155,6 +167,9 @@ export interface ActionEvent extends ActionExecution {
   id: EventId;
   action: GameAction;
   beforeObservationId: ObservationId;
+  /** What the player saw on this exact frame, and the visible caption of an applied pointer target. */
+  beforeScene?: string;
+  targetCaption?: string;
   /** Capture can fail or be interrupted after an input has started. */
   afterObservationId?: ObservationId;
   expectedChange: string;
@@ -190,6 +205,8 @@ export interface PlayCheckpoint {
 
 export interface StallEvidence {
   kind: 'movement' | 'control';
+  /** Textured landmarks remained in place while other areas animated. */
+  landmarkCandidate?: boolean;
   spanMs: number;
   inputCount: number;
   keys: string[];
@@ -197,13 +214,31 @@ export interface StallEvidence {
   eventIds: EventId[];
 }
 
+export interface ActionLesson {
+  eventId: EventId;
+  beforeObservationId: ObservationId;
+  afterObservationId: ObservationId;
+  landmark: string;
+  input: string;
+  consequence: string;
+  kind: 'observed' | 'setback' | 'unchanged';
+}
+
 export interface AttemptRecord {
+  /** Automatically assigned to adaptive scored plays. */
+  playerStyle?: PlayerStyle;
+  actionLessons?: ActionLesson[];
+  trialReview?: {
+    basisFrameId: EvidenceId; frameIds: EvidenceId[]; eventIds: EventId[];
+    outcome: StallTrialOutcome; observation: string; inference: InferenceTrace;
+  };
   stallEvidence?: StallEvidence;
   /** Optional interpretation of a chronological sample, with links to its original frames. */
   progressReview?: {
     state: 'stalled' | 'progressing' | 'scripted' | 'uncertain';
     observation: string;
     nextExperiment: string;
+    eventIds?: EventId[];
     frameIds: EvidenceId[];
     inference: InferenceTrace;
   };
@@ -218,6 +253,8 @@ export interface AttemptRecord {
   learnedFrom?: AttemptId[];
   menuRoutes?: Array<{ screen: string; action: GameAction; eventId: EventId }>;
   invalidReplies?: number;
+  /** Validation category of the latest rejected player reply. Never stores the raw reply. */
+  lastInvalidDecision?: { number: number; reason: string };
   recoveredReplies?: number;
   id: AttemptId;
   scenarioId: ScenarioId;
@@ -288,6 +325,24 @@ export type ReportBrief = ReportBriefSections<string> & (
   | { source: 'evidence'; inference?: undefined }
 );
 
+export interface ScoredOutcomes {
+  rounds: number;
+  wins: number;
+  losses: number;
+  unknown: number;
+  testerStops: number;
+  verifiedScores: number;
+  high?: number;
+  median?: number;
+  distribution: { label: string; count: number }[];
+  gameVersion?: string;
+}
+
+export interface PreviousResults extends ScoredOutcomes {
+  runId: RunId;
+  completedAt: string;
+}
+
 export interface RunReport extends ReportDraft {
   brief?: ReportBrief;
   /** Evidence from scored and follow-up sessions, including discovery on early reports. */
@@ -320,6 +375,8 @@ export interface PlanningDiagnostic {
 }
 
 export interface RunRecord {
+  /** Frozen at report preparation. Null indicates that no eligible prior run existed. */
+  previousResults?: PreviousResults | null;
   metrics?: import('./metrics.ts').RunMetrics;
   planningDiagnostics?: PlanningDiagnostic[];
   schemaVersion: typeof RUN_SCHEMA_VERSION;

@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { AttemptKind, EvidenceId, EvidenceReader, EventId, RunRecord } from '../contracts/index.ts';
+import type { AttemptKind, EvidenceId, EvidenceReader, EventId, RunRecord, ScoredOutcomes } from '../contracts/index.ts';
 import { deriveAttemptRows, deriveSelectableFindings, formatStopReason, formatVideoOffset } from './view-model.ts';
 import type { AttemptRowView } from './view-model.ts';
 import { briefChoices, recordedBrief } from '../investigator/report-brief.ts';
 import { describePlayCoverage } from '../investigator/play-coverage.ts';
-import { scoredRoundResults, scoreDistribution } from '../investigator/round-results.ts';
+import { scoredRoundResults, scoredOutcomes, outcomesByStyle } from '../investigator/round-results.ts';
+import { StallTrials } from './StallTrials.tsx';
+import { branchMap } from '../campaign/exploration.ts';
 import { EvidenceReplay } from './EvidenceReplay.tsx';
 
 interface EvidenceProps {
@@ -12,9 +14,31 @@ interface EvidenceProps {
   reader: EvidenceReader | null;
 }
 
+function OutcomeComparison({ current, previous }: { current: ScoredOutcomes; previous: NonNullable<RunRecord['previousResults']> }) {
+  const metrics: [string, (value: ScoredOutcomes) => string][] = [
+    ['Wins', v => `${v.wins}/${v.rounds}`], ['Losses', v => `${v.losses}/${v.rounds}`],
+    ['Unknown outcomes', v => `${v.unknown}/${v.rounds}`], ['Tester errors', v => `${v.testerStops}/${v.rounds}`],
+    ['Verified scores', v => `${v.verifiedScores}/${v.rounds}`], ['Highest score', v => v.high?.toLocaleString() ?? '—'],
+    ['Median score', v => v.median?.toLocaleString() ?? '—'],
+  ];
+  return <details><summary>Compare with previous run</summary><div className="ff-stack ff-details ff-metric-table">
+    <table><caption>Scored rounds compared with {new Date(previous.completedAt).toLocaleDateString()}</caption>
+      <thead><tr><th scope="col">Measure</th><th scope="col">Previous{previous.gameVersion && ` · ${previous.gameVersion}`}</th>
+        <th scope="col">Current{current.gameVersion && ` · ${current.gameVersion}`}</th></tr></thead>
+      <tbody>{metrics.map(([label, format]) => <tr key={label}><th scope="row">{label}</th><td>{format(previous)}</td><td>{format(current)}</td></tr>)}</tbody>
+    </table>
+    {!!previous.distribution.length && <details><summary>Previous score distribution</summary><table>
+      <caption>Verified scores in {previous.verifiedScores} of {previous.rounds} previous rounds</caption>
+      <thead><tr><th scope="col">Score</th><th scope="col">Rounds</th></tr></thead><tbody>{previous.distribution.map(b =>
+        <tr key={b.label}><th scope="row">{b.label}</th><td>{b.count}</td></tr>)}</tbody></table></details>}
+  </div></details>;
+}
+
 export function RoundResults({ run, reader }: EvidenceProps) {
   const totals = useMemo(() => scoredRoundResults(run), [run.scenarios, run.attempts]);
-  const distribution = useMemo(() => scoreDistribution(totals.scores), [totals]);
+  const outcomes = useMemo(() => scoredOutcomes(totals), [totals]);
+  const styles = useMemo(() => outcomesByStyle(totals.rows), [totals]);
+  const { distribution } = outcomes;
   const missing = totals.rows.length - totals.scores.length;
   return <section aria-label="Scored round results" className="ff-stack">
     <h2>Scored rounds</h2>
@@ -27,6 +51,13 @@ export function RoundResults({ run, reader }: EvidenceProps) {
           <div><dt>Median final score</dt><dd>{totals.median!.toLocaleString()}</dd></div>
         </>}
       </dl>
+      <p className="ff-muted">{outcomes.rounds} scored rounds · Tester errors in {outcomes.testerStops} of {outcomes.rounds}</p>
+      {run.previousResults === null && <p className="ff-muted">No earlier comparable run on record.</p>}
+      {run.previousResults && <OutcomeComparison current={outcomes} previous={run.previousResults} />}
+      {styles.length > 0 && <details><summary>Results by player style</summary><div className="ff-details ff-metric-table"><table>
+        <caption>Finished scored rounds by style</caption><thead><tr>{['Style', 'Rounds', 'Wins', 'Losses', 'Unknown', 'Tester errors'].map(h => <th scope="col" key={h}>{h}</th>)}</tr></thead>
+        <tbody>{styles.map(g => <tr key={g.style}><th scope="row">{g.style}</th><td>{g.rounds}</td><td>{g.wins}</td><td>{g.losses}</td><td>{g.unknown}</td><td>{g.testerStops}</td></tr>)}</tbody>
+      </table></div></details>}
       {distribution.length ? <div className="ff-metric-table"><table className="ff-score-distribution">
         <caption>Final score distribution · {totals.scores.length} of {totals.rows.length} rounds</caption>
         <thead><tr><th scope="col">Score</th><th scope="col">Rounds</th></tr></thead>
@@ -65,6 +96,7 @@ export function Findings({ run, reader, regenerateBrief }: EvidenceProps & { reg
   const entries = useMemo(() => deriveSelectableFindings(run), [run]);
   const coverage = useMemo(() => run.report?.playCoverage ?? describePlayCoverage(run), [run]);
   const brief = useMemo(() => run.report?.brief ?? (run.report && recordedBrief(briefChoices(run, run.report, coverage))), [run, coverage]);
+  const branches = useMemo(() => branchMap(run.attempts), [run.attempts]);
   const limited = !coverage.observedOutcomes && !coverage.visibleEndings && !coverage.checkpoints.length;
   const [selection, setSelection] = useState<{ key: string; eventId?: EventId; seek: number } | null>(null);
   if (!run.report || !brief) return null;
@@ -103,6 +135,9 @@ export function Findings({ run, reader, regenerateBrief }: EvidenceProps & { reg
             <summary>All reached milestones <span>{coverage.checkpoints.length}</span></summary>
             <ul>{coverage.checkpoints.map(scene => <li key={scene}>{scene}</li>)}</ul>
           </details>}
+          {!!branches.length && <details><summary>Routes from recorded landmarks <span>{branches.length}</span></summary><ul>
+            {branches.map(({ evidence, exits, sessions }) => <li key={evidence.observationId}><strong>{evidence.scene}</strong> · {sessions} {sessions === 1 ? 'session' : 'sessions'} · {exits.size ? [...exits].join(', ') : 'No later landmark recorded'}</li>)}
+          </ul></details>}
           {!!coverage.inputs.length && <p><strong>Inputs used</strong> · {coverage.inputs.join(', ')}</p>}
           {!!coverage.untriedKeys.length && <p><strong>Untested visible bindings</strong> · {coverage.untriedKeys.join(', ')}</p>}
           {!!coverage.unverifiedObjectives.length && <details>
@@ -143,6 +178,7 @@ export function Findings({ run, reader, regenerateBrief }: EvidenceProps & { reg
           </article>
         );
       })}
+      <StallTrials run={run} reader={reader} />
       <RoundResults run={run} reader={reader} />
     </section>
   );
@@ -175,7 +211,8 @@ function AttemptEvidence({ row, run, reader }: EvidenceProps & { row: AttemptRow
   const [url, setUrl] = useState('');
   const video = row.videoEvidence;
   const observation = row.attempt.observations.find(o => o.id === row.attempt.checkpoint?.observationId);
-  const goal = row.scenario?.goalEvidence;
+  const landmark = row.scenario?.landmarkEvidence;
+  const goal = row.scenario?.goalEvidence ?? (landmark && { text: landmark.scene, observationId: landmark.observationId });
   const goalFrame = useMemo(() => {
     if (!goal) return;
     for (const source of run.attempts) {
@@ -197,7 +234,7 @@ function AttemptEvidence({ row, run, reader }: EvidenceProps & { row: AttemptRow
       {row.rationale && <p><strong>Why this follow-up ran</strong> · {row.rationale}</p>}
       <p><strong>Expected</strong> · {row.observableOutcome}</p>
       {goal && goalFrame && reader && <FrameDisclosure key={goalFrame} runId={run.id} frameId={goalFrame} reader={reader}
-        label="Goal source" alt="Game screen that supplied the goal" quote={goal.text} />}
+        label={row.scenario?.goalEvidence ? "Goal source" : "Landmark frame"} alt="Game screen that supplied the goal" quote={row.scenario?.goalEvidence?.text} />}
       <p><strong>Observed</strong> · {row.observedOutcome}</p>
       {row.attempt.progressReview && <details>
         <summary>Cloud frame review · {row.attempt.progressReview.state}</summary>
@@ -212,6 +249,14 @@ function AttemptEvidence({ row, run, reader }: EvidenceProps & { row: AttemptRow
         {observation && reader && <FrameDisclosure key={observation.frameId} runId={run.id} frameId={observation.frameId}
           reader={reader} label="Checkpoint frame" alt="Game screen at the recorded checkpoint" />}
       </>}
+      {row.attempt.playerStyle && <p><strong>Player style</strong> · {row.attempt.playerStyle}</p>}
+      {!!row.attempt.actionLessons?.length && <details><summary>Learned from this play <span>{row.attempt.actionLessons.length}</span></summary>
+        <ul>{row.attempt.actionLessons.map(lesson => {
+          const i = row.replayEvents.findIndex(pair => pair.event.id === lesson.eventId);
+          return <li key={lesson.eventId}>{lesson.landmark} · {lesson.input} · {lesson.consequence}
+            {i >= 0 && <button type="button" className="ff-link" onClick={() => setSelected({ index: i, seek: (selected?.seek ?? 0) + 1 })}>Replay input</button>}</li>;
+        })}</ul>
+      </details>}
       {!!row.attempt.learnedFrom?.length && <p>Used notes from {row.attempt.learnedFrom.length} earlier {row.attempt.learnedFrom.length === 1 ? 'attempt' : 'attempts'}.</p>}
       {!!row.attempt.invalidReplies && <p>Recovered from {row.attempt.recoveredReplies ?? 0} of {row.attempt.invalidReplies} invalid replies.</p>}
       <p className="ff-muted">{row.decisions} decisions{row.inferenceSource && ` · Model source: ${row.inferenceSource}`}</p>

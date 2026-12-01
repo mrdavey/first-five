@@ -1,3 +1,4 @@
+import { priorRunResults } from '../investigator/round-results.ts';
 import { mkdirSync, rmSync } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -134,6 +135,20 @@ export class LocalRunStore implements RunHistoryStore, EvidenceReader {
     if (!isRecordId('run', runId)) throw new Error('Invalid run ID.');
     const row = this.database.prepare('SELECT snapshot FROM runs WHERE id=?').get(runId);
     return row ? readCheckpoint(row.snapshot) : null;
+  }
+
+  async previousResults(runId: RunId) {
+    const run = await this.loadRun(runId);
+    if (!run) return null;
+    // Iterate newest first inside the runner. Only the aggregate of one eligible run crosses the bridge.
+    const query = this.database.prepare(`SELECT snapshot FROM runs WHERE json_extract(snapshot,'$.input.gameUrl')=?
+      AND json_extract(snapshot,'$.phase')='completed' AND json_extract(snapshot,'$.report.completedAt') < ?
+      ORDER BY json_extract(snapshot,'$.report.completedAt') DESC, id`);
+    for (const row of query.iterate(run.input.gameUrl, run.createdAt)) {
+      const previous = priorRunResults(run, readCheckpoint(row.snapshot));
+      if (previous) return previous;
+    }
+    return null;
   }
 
   async listRuns(): Promise<RunRecord[]> {
