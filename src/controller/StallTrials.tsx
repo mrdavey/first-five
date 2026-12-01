@@ -24,7 +24,7 @@ export function StallTrials({ run, reader }: { run: RunRecord; reader: EvidenceR
     const original = source?.stallEvidence?.eventIds.find(id => replays.get(id)?.attemptId === group.basisAttemptId);
     return <article className="ff-stack ff-finding" key={group.basisAttemptId}>
       <h3>{round ? `Follow-ups to round ${round}` : 'Follow-up checks'}</h3>
-      <p>{group.attempted > group.controls && `Obstruction recurred in ${group.recurred} of ${group.attempted - group.controls} repeat approaches. Escaped in ${group.escaped}. `}
+      <p>{group.attempted > group.controls && `Frame review flagged a possible obstruction in ${group.recurred} of ${group.attempted - group.controls} repeat approaches. Escaped in ${group.escaped}. `}
         {group.controls ? `Ordinary route advanced in ${group.controlAdvanced} of ${group.controls} checks. ` : 'Ordinary route untested. '}
         {group.inconclusive > 0 && `Inconclusive checks: ${group.inconclusive} of ${group.attempted}.`}</p>
       <div className="ff-actions">{original && <button type="button" className="ff-link" onClick={() => setSelected(original)}>Original replay</button>}

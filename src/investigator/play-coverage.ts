@@ -1,3 +1,4 @@
+import { scoredRoundResults } from './round-results.ts';
 import { nextStallTrial } from './stall-trials.ts';
 import { repeatsFollowUp } from './follow-up.ts';
 import { describeStall, reviewForStall } from '../campaign/stall.ts';
@@ -67,14 +68,18 @@ export function describePlayCoverage(run: RunRecord): PlayCoverage {
       } else if (action.type !== 'wait') inputs.add(action.type);
       if (/^\d+:\d{2}$/.test(targetCaption(event))) hudClicks++;
     }
-    // Completion means the player recorded a result; require an observed effect or
-    // ending and the owned frame on which it was observed before counting coverage.
-    const evaluated = stopReason === 'completed' && (ending ||
-      applied.some(e => e.afterObservationId && observations.has(e.afterObservationId) && !isGenericChange(e.observedChange)));
-    if (evaluated) observedOutcomes++;
+    const pairedEffect = applied.some(e => e.afterObservationId && observations.has(e.beforeObservationId) &&
+      observations.has(e.afterObservationId) && !isGenericChange(e.observedChange));
+    if (ending || (stopReason === 'completed' && pairedEffect)) observedOutcomes++;
     if (stopReason === 'time-limit' || stopReason === 'decision-limit') limitStops++;
     const scenario = scenarios.get(attempt.scenarioId);
-    if (scenario) (evaluated ? evaluatedGoals : gaps).add(scenario.observableOutcome);
+    if (scenario) {
+      // An ordinary defeat is a real outcome. It only answers a goal that actually asked for an ending.
+      const requestedEnding = /\bor a visible ending[.!?]?$/i.test(scenario.observableOutcome) ||
+        /\brecord\b[^.!?]{0,180}\b(?:visible |new )?ending\b/i.test(scenario.observableOutcome);
+      const evaluated = (ending && requestedEnding) || (stopReason === 'completed' && pairedEffect);
+      (evaluated ? evaluatedGoals : gaps).add(scenario.observableOutcome);
+    }
   }
   return { attempts: attempts.length, observedOutcomes, visibleEndings, limitStops,
     checkpoints: [...checkpoints], longestRoute, untriedKeys: [...advertised].filter(k => !triedKeys.has(k)), inputs: [...inputs], unverifiedObjectives: [...gaps].filter(goal => !evaluatedGoals.has(goal)), hudClicks };
@@ -222,7 +227,18 @@ export function auditReport(run: RunRecord, draft?: ReportDraft, reviewedFrames:
   const coverage = describePlayCoverage(run);
   const errors = visibleFailures(run);
   const findings: ReportFinding[] = [], leads: ReportFinding[] = [];
-  const limitations = [...(draft?.limitations ?? [])];
+  const attempts = terminalAttempts(run);
+  const testerErrors = attempts.some(a => a.outcome?.stopReason === 'model-error' || a.outcome?.stopReason === 'browser-error' ||
+    a.events.some(e => e.result === 'failed'));
+  const failedRequests = Object.values(run.metrics?.requests ?? {}).some(c => c.failed > 0);
+  function unsupportedTesterFailure(text: string) {
+    const failure = /\b(?:tester|testing tool|test harness|runner|model|browser)[ -]+(?:failures?|errors?|crashes?|timeouts?)\b/i.exec(text);
+    if (!failure || /\b(?:no|without|zero|potential|possible)\b[^.!?]{0,35}$/i.test(text.slice(0, failure.index))) return false;
+    // Losing a game is a game result. Even a failed planning call elsewhere in the run cannot establish this causal claim.
+    if (/\b(?:due to|caused by|because of)\b[^.!?]{0,65}\b(?:loss(?:es)?|defeats?|losing)\b/i.test(text.slice(failure.index))) return true;
+    return !testerErrors && (!/\b(?:model|browser)\b/i.test(failure[0]) || !failedRequests);
+  }
+  const limitations = (draft?.limitations ?? []).filter(text => !unsupportedTesterFailure(text));
   for (const issue of errors) {
     const count = issue.attempts.size;
     const text = `“${issue.label}” appeared in ${count} ${count === 1 ? 'session' : 'sessions'}.`;
@@ -261,10 +277,19 @@ export function auditReport(run: RunRecord, draft?: ReportDraft, reviewedFrames:
   for (const item of draft?.leads ?? []) if (additional(item) && !repeatsStall(item)) leads.push(item);
   if (coverage.hudClicks) limitations.push(`The tester targeted an on-screen timer ${coverage.hudClicks} times. Those clicks provide no evidence of gameplay progress.`);
   const limited = coverage.attempts === 0 || coverage.observedOutcomes === 0 && coverage.visibleEndings === 0 && !coverage.checkpoints.length;
-  const coverageText = `${coverage.observedOutcomes} of ${coverage.attempts} ${run.endedEarly ? 'recorded' : 'scored and follow-up'} attempts recorded a completed test with frame evidence. ${coverage.limitStops} reached a time or decision limit.`;
+  const rounds = scoredRoundResults(run);
+  const testerStops = attempts.filter(a => a.outcome?.stopReason === 'model-error' || a.outcome?.stopReason === 'browser-error').length;
+  const scores = rounds.high !== undefined && rounds.median !== undefined ?
+    ` The highest verified score was ${rounds.high.toLocaleString()} and the median was ${rounds.median.toLocaleString()} (${rounds.scores.length} of ${rounds.rows.length} scored rounds).` : '';
+  const coverageText = `Across ${rounds.rows.length} scored ${rounds.rows.length === 1 ? 'round' : 'rounds'}, ` +
+    `the tester recorded ${rounds.wins} ${rounds.wins === 1 ? 'win' : 'wins'}, ${rounds.losses} ${rounds.losses === 1 ? 'loss' : 'losses'} ` +
+    `and ${rounds.unknown} unknown ${rounds.unknown === 1 ? 'outcome' : 'outcomes'}.${scores} ` +
+    `${coverage.visibleEndings} of ${coverage.attempts} ${run.endedEarly ? 'recorded' : 'scored and follow-up'} attempts had a visible ending. ` +
+    `${testerStops} of ${coverage.attempts} stopped on a model or browser error.` +
+    (coverage.limitStops ? ` ${coverage.limitStops} reached a time or decision limit.` : '');
   const unsupported = draft && (draft.findings.some(item => !concrete(item)) ||
     draft.leads.some(item => !concrete(item) && !repeatsStall(item)));
-  let summary = !unsupported && draft ? draft.summary : coverageText;
+  let summary = !unsupported && draft && !unsupportedTesterFailure(draft.summary) ? draft.summary : coverageText;
   if (limited) summary = 'Limited gameplay coverage. ' + coverageText;
   if (errors.length) summary = (limited ? summary : coverageText) + ' ' +
     errors.slice(0, 2).map(issue => `A saved frame showed “${issue.label.replace(/[.!?]+$/, '')}”.`).join(' ');

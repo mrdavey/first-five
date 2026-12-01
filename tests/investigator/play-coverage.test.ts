@@ -157,3 +157,41 @@ test('prioritizes the replay pair showing an explicit error when the frame shari
   });
   assert.deepEqual(frames.map(f => f.eventId), [scored.events[0]!.id, scored.events[0]!.id]);
 });
+
+test('ordinary losses count as visible outcomes and answer only assignments that requested an ending', () => {
+  const run = structuredClone(RUN_EXAMPLES.reporting);
+  const scored = run.attempts.at(-2)!, follow = run.attempts.at(-1)!;
+  const scoreGoal = run.scenarios.find(s => s.id === scored.scenarioId)!;
+  scoreGoal.observableOutcome = 'Record the new ending and compare it with the original.';
+  for (const a of [scored, follow]) {
+    a.observations.at(-1)!.result = { kind: 'loss', summary: 'Game over' };
+    a.outcome!.stopReason = 'loss';
+  }
+  const coverage = describePlayCoverage(run);
+  assert.equal(coverage.observedOutcomes, 2);
+  assert.equal(coverage.visibleEndings, 2);
+  assert.ok(!coverage.unverifiedObjectives.includes(scoreGoal.observableOutcome));
+  scoreGoal.observableOutcome = 'Record progress toward “Reach the purple tile before your moves run out.” or a visible ending.';
+  assert.ok(!describePlayCoverage(run).unverifiedObjectives.includes(scoreGoal.observableOutcome));
+  assert.ok(coverage.unverifiedObjectives.includes(run.scenarios.find(s => s.id === follow.scenarioId)!.observableOutcome));
+  const claim = 'Tester failures and incomplete exploration due to repeated loss states.';
+  const report = auditReport(run, { ...blankDraft, summary: claim, limitations: [claim, 'Only the first area was reached.'] });
+  assert.match(report.summary, /0 wins, 1 loss and 1 unknown outcome/);
+  assert.match(report.summary, /2 of 3 scored and follow-up attempts had a visible ending/);
+  assert.deepEqual(report.limitations, ['Only the first area was reached.']);
+  assert.doesNotMatch(report.summary, /0 reached a time or decision limit/);
+  const event = scored.events[0]!;
+  event.observedChange = 'The access panel closed and the gate opened.';
+  scoreGoal.observableOutcome = 'Open the gate using the access panel.';
+  scored.outcome!.stopReason = 'completed';
+  const after = scored.observations.find(o => o.id === event.afterObservationId)!;
+  after.result = { kind: 'completed', summary: 'You won!', score: 120 };
+  scored.checkpoint = { scene: 'Open gate', observationId: after.id, route: ['click'], score: 120 };
+  assert.ok(!describePlayCoverage(run).unverifiedObjectives.includes(scoreGoal.observableOutcome));
+  assert.match(auditReport(run).summary, /highest verified score was 120 and the median was 120/);
+  assert.match(auditReport(run).summary, /0 of 3 stopped on a model or browser error/);
+  scored.outcome!.stopReason = 'browser-error';
+  assert.equal(describePlayCoverage(run).observedOutcomes, 2);
+  const realError = 'Browser errors interrupted play.';
+  assert.ok(auditReport(run, { ...blankDraft, limitations: [realError] }).limitations.includes(realError));
+});

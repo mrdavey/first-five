@@ -94,7 +94,8 @@ export function Findings({ run, reader, regenerateBrief }: EvidenceProps & { reg
     } finally { pending.current = null; setRegenerating(false); }
   }
   const entries = useMemo(() => deriveSelectableFindings(run), [run]);
-  const coverage = useMemo(() => run.report?.playCoverage ?? describePlayCoverage(run), [run]);
+  // Rebuild from the recorded plays so older reports also count visible losses.
+  const coverage = useMemo(() => describePlayCoverage(run), [run]);
   const brief = useMemo(() => run.report?.brief ?? (run.report && recordedBrief(briefChoices(run, run.report, coverage))), [run, coverage]);
   const branches = useMemo(() => branchMap(run.attempts), [run.attempts]);
   const limited = !coverage.observedOutcomes && !coverage.visibleEndings && !coverage.checkpoints.length;
@@ -129,7 +130,7 @@ export function Findings({ run, reader, regenerateBrief }: EvidenceProps & { reg
       <details>
         <summary>Gameplay coverage <span>{coverage.checkpoints.length} milestones</span></summary>
         <div className="ff-stack ff-details">
-          <p>{coverage.observedOutcomes} of {coverage.attempts} tests completed with frame evidence · {coverage.visibleEndings} sessions with a visible ending · {coverage.limitStops} budget stops</p>
+          <p>{coverage.observedOutcomes} of {coverage.attempts} sessions with a recorded outcome · {coverage.visibleEndings} with a visible ending · {coverage.limitStops} budget stops</p>
           {!!coverage.longestRoute.length && <p><strong>Longest recorded route</strong> · {coverage.longestRoute.join(' → ')}</p>}
           {coverage.checkpoints.some(scene => !coverage.longestRoute.includes(scene)) && <details>
             <summary>All reached milestones <span>{coverage.checkpoints.length}</span></summary>

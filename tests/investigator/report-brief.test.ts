@@ -5,6 +5,18 @@ import { briefChoices, createReportBrief, recordedBrief } from '../../src/invest
 import type { InferenceReply } from '../../src/contracts/index.ts';
 import { describePlayCoverage } from '../../src/investigator/play-coverage.ts';
 
+test('a scored loss without tester errors gives the device an evidence-backed difficulty limitation', () => {
+  const run = structuredClone(RUN_EXAMPLES.completed);
+  const scored = run.attempts.find(a => a.scenarioId === 'scenario_help')!;
+  scored.observations.at(-1)!.result = { kind: 'loss', summary: 'Out of lives' };
+  scored.outcome!.stopReason = 'loss';
+  const report = run.report!;
+  report.limitations = ['Tester failures and incomplete exploration due to repeated loss states.'];
+  const choices = briefChoices(run, report, describePlayCoverage(run));
+  assert.ok(choices.issues.every(issue => issue.includes('No win was observed in 2 scored rounds.')));
+  assert.doesNotMatch(choices.issues.join(' '), /tester failures/i);
+});
+
 test('briefs combine verified findings, leads and coverage limits without adopting unverified game descriptions', async () => {
   const run = structuredClone(RUN_EXAMPLES.completed);
   const report = run.report!;

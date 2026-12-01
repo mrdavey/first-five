@@ -70,19 +70,26 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
   const campaign = createCampaign({ runner: bridge, inference, store: bridge, hasComputeHeadroom: bridge.hasComputeHeadroom,
     loadFrame: createEvidenceFrameLoader(bridge) });
   function createInvestigator(prepareForRetry?: () => Promise<DeviceStatus>) {
+    async function requireDevice(signal?: AbortSignal) {
+      if (!prepareForRetry) return;
+      const status = await prepareForRetry();
+      signal?.throwIfAborted();
+      if (status.state !== 'ready') throw new Error(status.state === 'failed' ? status.message :
+        `On-device model is ${status.state}. Retry Report to prepare it for the saved run.`);
+    }
     return createCloudInvestigator({
-      inference,
+      inference: prepareForRetry ? {
+        prepareDevice: inference.prepareDevice.bind(inference),
+        async generate(request, signal) {
+          // Only the local summary waits, within its existing deadline.
+          if (request.purpose === 'report-brief') await requireDevice(signal);
+          return inference.generate(request, signal);
+        },
+      } : inference,
       store: bridge,
       evidence: bridge,
       player: async ({ run, attemptId, options }) => {
-        if (prepareForRetry && !run.input.allowCloudFrames) {
-          const status = await prepareForRetry();
-          options.signal.throwIfAborted();
-          if (status.state !== 'ready') {
-            throw new Error(status.state === 'failed' ? status.message :
-              `On-device model is ${status.state}. Retry Report to prepare it for the saved follow-up.`);
-          }
-        }
+        if (prepareForRetry && !run.input.allowCloudFrames) await requireDevice(options.signal);
         const updated = await campaign.playFollowUp(run, options);
         const attempt = updated.attempts.find((item) => item.id === attemptId);
         if (!attempt) throw new Error('The campaign did not save the follow-up attempt.');
@@ -148,7 +155,7 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
         questions: [...new Set(reviewed.questions)].filter(q => !knowledge.clarifications?.some(answer => answer.startsWith(q + ' '))), actions, inference: reviewed.trace };
     },
   };
-  async function finishReport(played: RunRecord, options: RunOptions) {
+  async function finishReport(played: RunRecord, options: RunOptions, investigator = createInvestigator()) {
     if (!options.finishEarly?.aborted || options.signal.aborted || played.report || !played.knowledge) return played;
     const reserved = played.followUp.status === 'requested' ? played.followUp.request : undefined;
     const recorded = reserved && played.attempts.some(attempt => attempt.id === reserved.attemptId && attempt.outcome);
@@ -158,7 +165,7 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
         ? played.followUp : { status: 'skipped', reason: 'Player requested an early report.' } };
     await bridge.saveRun(early, played.revision);
     options.onCheckpoint?.(early);
-    return createInvestigator().investigate(early, options);
+    return investigator.investigate(early, options);
   }
 
   function playOptions(options: RunOptions) {
@@ -195,18 +202,22 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
       return finishReport(await createInvestigator().investigate(played, active), options);
     },
     async retryReport(runId, options, checkpoint) {
+      const done = new AbortController();
       let preparation: Promise<DeviceStatus> | undefined;
-      const prepare = () => preparation ??= campaign.prepareDevice(options);
-      if (checkpoint?.id === runId) {
-        const step = getReportNextStep(checkpoint);
-        if (step === 'run-follow-up' || step === 'request-follow-up') {
-          if (!checkpoint.input.allowCloudFrames) prepare();
-          // A retry is a new live session. Apply its saved starting volume before opening a game.
+      const prepare = () => preparation ??= campaign.prepareDevice({ ...options, signal: AbortSignal.any([options.signal, done.signal]) });
+      const step = checkpoint?.id === runId ? getReportNextStep(checkpoint) : undefined;
+      try {
+        // Chrome may need the retry click to prepare the model. Start before the first store or runner call.
+        if (step !== 'done' && step !== null) void prepare();
+        if (checkpoint && (step === 'run-follow-up' || step === 'request-follow-up')) {
           await bridge.setGameMuted(runId, checkpoint.input.sound === false);
         }
+        const investigator = createInvestigator(prepare);
+        const result = await investigator.retryReport(runId, playOptions(options));
+        return await finishReport(result, options, investigator);
+      } finally {
+        done.abort();
       }
-      // The investigator reloads the run and waits for Nano only if it needs the player.
-      return createInvestigator(prepare).retryReport(runId, playOptions(options)).then(result => finishReport(result, options));
     },
   };
 }

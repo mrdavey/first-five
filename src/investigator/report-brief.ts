@@ -71,6 +71,7 @@ export function briefChoices(run: RunRecord, draft: ReportDraft, coverage: PlayC
   const limitation = testerFailures ? `${testerFailures} ${testerFailures === 1 ? 'session stopped' : 'sessions stopped'} on a model or browser error (${testerFailures} of ${tally.scored + tally['follow-up'] + tally.discovery}).`
     : coverage.hudClicks ? `The tester clicked a timer ${coverage.hudClicks} times.`
     : coverage.limitStops ? `${coverage.limitStops} ${coverage.limitStops === 1 ? 'attempt reached its' : 'attempts reached their'} time or decision limit.`
+    : !rounds.wins && rounds.losses ? `No win was observed in ${rounds.rows.length} scored ${rounds.rows.length === 1 ? 'round' : 'rounds'}.`
     : draft.limitations[0] ? sentence(clip(draft.limitations[0], 100)) : '';
   const trials = summarizeStallTrials(run);
   const counts = trials.reduce((total, g) => ({ repeats: total.repeats + g.attempted - g.controls,
@@ -78,7 +79,7 @@ export function briefChoices(run: RunRecord, draft: ReportDraft, coverage: PlayC
     advanced: total.advanced + g.controlAdvanced, inconclusive: total.inconclusive + g.inconclusive }),
   { repeats: 0, recurred: 0, escaped: 0, controls: 0, advanced: 0, inconclusive: 0 });
   const trialResult = trials.length ? [
-    counts.repeats && `Obstruction recurred on ${counts.recurred}/${counts.repeats} repeat approaches (${counts.escaped} escaped).`,
+    counts.repeats && `Frame review flagged a possible obstruction on ${counts.recurred}/${counts.repeats} repeat approaches (${counts.escaped} escaped).`,
     counts.controls ? `Ordinary routes advanced on ${counts.advanced}/${counts.controls} checks.` : 'Ordinary route untested.',
     counts.inconclusive && `${counts.inconclusive} of ${counts.repeats + counts.controls} checks were inconclusive.`,
   ].filter(Boolean).join(' ') : '';

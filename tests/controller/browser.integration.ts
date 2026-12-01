@@ -916,7 +916,7 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
       const playCoverage = page.locator('summary').filter({ hasText: 'Gameplay coverage' });
       await playCoverage.focus();
       await page.keyboard.press('Enter');
-      await page.getByText(/2 of 3 tests completed with frame evidence/).waitFor();
+      await page.getByText(/2 of 3 sessions with a recorded outcome/).waitFor();
       await page.locator('summary').filter({ hasText: 'Unverified goals' }).click();
       await page.getByText('The player tile appears one column to the right.', { exact: true }).waitFor();
 

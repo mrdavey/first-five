@@ -989,7 +989,7 @@ test('a result appearing during model inference is saved when the play budget ex
   const coverage = describePlayCoverage(run);
   assert.equal(coverage.visibleEndings, 1);
   assert.equal(coverage.limitStops, 1);
-  assert.equal(coverage.observedOutcomes, 0);
+  assert.equal(coverage.observedOutcomes, 1);
 });
 
 test('recognizes explicit terminal banners with Reset or without a replay, and ignores instructions and intermediate progress', async () => {

@@ -344,10 +344,61 @@ test('synthesis retries use the saved follow-up even when its completion flag st
     const service = createPlaytestService(bridge, inference);
     const complete = await service.retryReport(saved.id, { signal: new AbortController().signal }, saved);
     assert.equal(complete.phase, 'completed', complete.failure?.message);
-    assert.deepEqual(calls, ['report', 'report-brief']);
+    assert.deepEqual(calls, ['prepare', 'report']);
+    assert.equal(complete.report?.brief?.source, 'evidence');
     assert.equal(complete.followUp.status, 'completed');
     assert.deepEqual(complete.attempts, saved.attempts);
     assert.deepEqual(await bridge.loadRun(saved.id), complete);
+  }
+});
+
+test('a fresh report retry runs cloud synthesis during device preparation and bounds the wait for its local summary', async t => {
+  const saved = structuredClone(RUN_EXAMPLES.failed);
+  const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+  let briefDeadline = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => ms === 20_000 ? briefDeadline.signal : originalTimeout(ms));
+  for (const ready of [true, false]) {
+    briefDeadline = new AbortController();
+    const preparing = Promise.withResolvers<DeviceStatus>();
+    const reported = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    let preparationSignal: AbortSignal | undefined;
+    const service = createPlaytestService(reportOnlyBridge(saved), {
+      async prepareDevice(_publish, signal) {
+        preparationSignal = signal;
+        calls.push('prepare');
+        return preparing.promise;
+      },
+      async generate(request) {
+        calls.push(request.purpose);
+        if (request.purpose === 'report') {
+          assert.equal(request.route, 'cloud-only');
+          reported.resolve();
+          return { trace: { route: request.route, source: 'cloud', durationMs: 1 },
+            output: { summary: 'Checks completed.', findings: [], leads: [], limitations: [] } };
+        }
+        assert.equal(request.purpose, 'report-brief');
+        assert.equal(request.allowCloudFrames, false);
+        return { trace: { route: request.route, source: 'device', durationMs: 1 },
+          output: { tested: 0, issues: 0, nextAction: 0 } };
+      },
+    });
+    const retry = service.retryReport(saved.id, { signal: new AbortController().signal }, saved);
+    assert.deepEqual(calls, ['prepare'], 'starts within the retry gesture');
+    await reported.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, ['prepare', 'report']);
+    if (ready) preparing.resolve({ state: 'ready' });
+    else briefDeadline.abort();
+    const result = await retry;
+    assert.equal(result.phase, 'completed', result.failure?.message);
+    assert.deepEqual(result.attempts, saved.attempts);
+    assert.equal(result.report?.inference.source, 'cloud');
+    assert.equal(result.report?.brief?.source, ready ? 'device' : 'evidence');
+    assert.equal(preparationSignal?.aborted, true, 'release any outstanding optional preparation');
+    preparing.resolve({ state: 'ready' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, ready ? ['prepare', 'report', 'report-brief'] : ['prepare', 'report']);
   }
 });
 
@@ -430,7 +481,7 @@ test('private report retry plays one reserved follow-up and reuses its result af
     assert.equal(completed.phase, 'completed', completed.failure?.message);
     assert.deepEqual(completed.attempts.map(({ id }) => id), [...saved.attempts.map(({ id }) => id), reserved]);
     const investigationCalls = original.followUp.status === 'pending' ? ['follow-up'] : [];
-    assert.deepEqual(calls, ['prepare', ...investigationCalls, `open:${reserved}`, 'play', 'play', `close:${reserved}`, 'review-controls', 'report', 'report', 'report-brief']);
+    assert.deepEqual(calls, ['prepare', ...investigationCalls, `open:${reserved}`, 'play', 'play', `close:${reserved}`, 'review-controls', 'report', 'prepare', 'report', 'report-brief']);
   }
 });
 
