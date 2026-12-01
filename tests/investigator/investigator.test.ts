@@ -1164,7 +1164,7 @@ test('aborts cleanly on Stop during follow-up play, closes game context, preserv
   assert.equal(cancelledAttempt?.outcome?.stopReason, 'cancelled');
   assert.ok((cancelledAttempt?.evidence.length ?? 0) >= 2, 'Captured initial frame and flushed video are preserved');
 
-  // Stopped runs, missing runs, and incomplete attempts cannot be retried
+  // Stopped runs, missing runs, and attempts outside the saved reservation cannot be retried.
   await assert.rejects(
     () => investigator.retryReport(stopped.id, { signal: new AbortController().signal }),
     /cannot start or retry/,
@@ -1180,7 +1180,7 @@ test('aborts cleanly on Stop during follow-up play, closes game context, preserv
     followUp: RUN_EXAMPLES['follow-up'].followUp,
     attempts: [
       ...RUN_EXAMPLES.reporting.attempts.slice(0, -1),
-      { ...RUN_EXAMPLES.reporting.attempts.at(-1)!, outcome: undefined },
+      { ...RUN_EXAMPLES.reporting.attempts.at(-1)!, id: 'attempt_unreserved', outcome: undefined },
     ],
   };
   store.seed({ ...incompleteFollowUp, id: 'run_interrupted' });

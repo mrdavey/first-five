@@ -199,6 +199,11 @@ test('report retries resume from saved investigation checkpoints without replayi
   assert.equal(getReportNextStep({ ...RUN_EXAMPLES.reporting, followUp: { status: 'pending' } }), null);
   assert.equal(getReportNextStep({ ...RUN_EXAMPLES.investigating, attempts: attempts.slice(1, -1) }), null);
   const partial = { ...attempts.at(-1)!, outcome: undefined };
+  const interrupted = { ...RUN_EXAMPLES['follow-up'], attempts: [...attempts.slice(0, -1), partial] };
+  assert.equal(getReportNextStep(interrupted), 'recover-follow-up');
+  assert.equal(getReportNextStep({ ...interrupted, attempts: [...interrupted.attempts, partial] }), null);
+  assert.equal(getReportNextStep({ ...interrupted, attempts: [...interrupted.attempts, attempts.at(-1)!] }), null);
+  assert.equal(getReportNextStep({ ...interrupted, phase: 'stopped' }), null);
   assert.equal(getReportNextStep({
     ...RUN_EXAMPLES.reporting, followUp, attempts: [...attempts.slice(0, -1), partial],
   }), null);

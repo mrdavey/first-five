@@ -184,6 +184,9 @@ function finalizeReportDraft(run: RunRecord, draft: ReportDraft): ReportDraft {
   if (run.endedEarly) limitations.add('The player ended the playtest early. Coverage includes only the recorded attempts.');
   for (const { attemptId, scenario } of getFollowUpRequests(run)) {
     const attempt = run.attempts.find(item => item.id === attemptId && item.scenarioId === scenario.id);
+    if (attempt?.outcome?.stopReason === 'cancelled') {
+      limitations.add(`The follow-up “${compactSummaryText(scenario.description)}” was interrupted. Its outcome is unverified.`);
+    }
     if (!attempt?.outcome || hasInteractiveAction(attempt.events)) continue;
     // Older checkpoints recorded a finish on a loading screen as a loss.
     const { stopReason, observedOutcome } = attempt.outcome;
@@ -350,6 +353,18 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
       }
       if (options.signal.aborted) {
         return saveStopped(current, options);
+      }
+
+      if (step === 'recover-follow-up' && current.followUp.status === 'requested') {
+        // The game may already have applied inputs under its exclusive runner journal ID.
+        // Preserve the saved evidence and the spent reservation instead of replaying it.
+        const { request } = current.followUp;
+        const attempts = current.attempts.map(a => a.id === request.attemptId ? { ...a, outcome: {
+          stopReason: 'cancelled' as const, endedAt: current.updatedAt,
+          observedOutcome: 'The follow-up was interrupted before its outcome was saved.',
+        } } : a);
+        current = await saveCheckpoint(current, { attempts, followUp: { status: 'completed', request }, phase: 'investigating' }, options);
+        continue;
       }
 
       // Campaign playback can finish and save its video before the investigator resumes.

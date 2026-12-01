@@ -340,7 +340,7 @@ export function describeCloudFramePolicy(allowCloudFrames: boolean): CloudFrameP
     playFramesRule:
       'If the on-device model is unavailable, cloud play may use live screenshots.',
     cloudInvestigationRule:
-      'Each cloud investigation or report call may include up to 4 selected before/after action frames.',
+      'Investigation and reporting can use up to 4 selected frames per request. A follow-up movement check can also include one frame from the original attempt.',
     videoRule: 'Full attempt videos still stay local on disk (never uploaded).',
   };
 }
@@ -692,12 +692,12 @@ export function deriveRetryState(run: RunRecord | null, isRunning: boolean): Ret
     };
   }
 
-  const stepLabel =
-    nextStep === 'request-follow-up'
-      ? 'Resume cloud investigation from saved playtests'
-      : nextStep === 'run-follow-up'
-        ? 'Resume the saved follow-up investigation'
-        : 'Synthesize cloud report from completed playtests';
+  const stepLabel = {
+    'request-follow-up': 'Resume cloud investigation from saved playtests',
+    'run-follow-up': 'Resume the saved follow-up investigation',
+    'recover-follow-up': 'Continue with the evidence saved before the follow-up was interrupted',
+    synthesize: 'Synthesize cloud report from completed playtests',
+  }[nextStep];
 
   return {
     canRetry: true,

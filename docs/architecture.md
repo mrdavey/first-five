@@ -67,6 +67,8 @@ During progression, the runner samples luminance across the playfield and keeps 
 
 New runs have a separate budget of 0–20 follow-ups, defaulting to 3. Older checkpoints retain their original budget of one. The investigator reserves one scenario and attempt ID before each play, then reviews the result before selecting another. A repeated proposal, no remaining question, a spent budget or **Finish and report** ends investigation. Completed rounds remain available to the cloud report and the on-device brief. Retrying a failed final report reuses the reserved and recorded evidence.
 
+If the controller closes during a follow-up, **Retry report** preserves the attempt and any checkpointed evidence. A started attempt whose result was never saved counts as interrupted and spends its original slot. An unopened reservation can still play. The investigation continues with the remaining budget.
+
 Planning discards objective quotes copied from loading messages. During ordinary play the player reads a clock as status, including clocks rendered as buttons. A scenario about pausing or selecting a time can still target the clock.
 
 Visible system errors are saved with the observation that showed them. The player can try a visible recovery control and capture its result. A repeat in a fresh session or after an applied recovery can establish a finding with replayable evidence. A one-off error can remain a lead. The controller presents observed outcomes, milestones, endings, inputs tried, untested bindings and budget stops alongside the report. A visible loss counts as a recorded outcome even when the assigned goal remains unverified. Scored win and loss rates exclude follow-ups. Model and browser errors are counted from recorded tester stops.

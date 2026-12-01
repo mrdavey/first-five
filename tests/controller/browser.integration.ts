@@ -1020,6 +1020,37 @@ test('Retry Report prepares the reopened player from the click and plays the res
   }
 });
 
+test('Retry report preserves an interrupted follow-up and synthesizes without opening the game again', async () => {
+  const run = structuredClone(RUN_EXAMPLES['follow-up']);
+  run.revision = 0;
+  run.input.allowCloudFrames = false;
+  const partial = structuredClone(RUN_EXAMPLES.reporting.attempts.at(-1)!);
+  delete partial.outcome;
+  run.attempts.push(partial);
+  const root = path.join(tempDir, 'interrupted-follow-up');
+  const store = new LocalRunStore(path.join(root, 'runs'));
+  try {
+    await store.saveRun(run, null);
+    const url = new URL('tests/e2e/boot.html', controllerBaseUrl);
+    url.searchParams.set('runId', run.id);
+    const session = await launchController({ controllerUrl: url.href, root, headless: true });
+    try {
+      const { page } = session;
+      await page.getByTestId('retry-report-button').press('Enter');
+      await page.getByTestId('consolidated-report-section').waitFor();
+      const saved = await store.loadRun(run.id);
+      assert.equal(saved?.phase, 'completed');
+      assert.deepEqual(saved.attempts.slice(0, -1), run.attempts.slice(0, -1));
+      const { outcome, ...retained } = saved.attempts.at(-1)!;
+      assert.deepEqual(retained, partial);
+      assert.equal(outcome?.stopReason, 'cancelled');
+      assert.equal(saved.report?.coverage.followUpAttempts, 1);
+      assert.ok(saved.report?.limitations.some(line => /interrupted.*unverified/.test(line)));
+      assert.ok(!readdirSync(path.join(root, 'runs')).includes(run.id), 'report recovery opened no game');
+    } finally { await session.close(); }
+  } finally { store.close(); }
+});
+
 test('desktop controls keep labels and disclosure icons clear of their edges', async () => {
   const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
   try {

@@ -253,7 +253,7 @@ export function getReportCoverage(run: RunRecord): ReportCoverage {
   return coverage;
 }
 
-export type ReportNextStep = 'request-follow-up' | 'run-follow-up' | 'synthesize' | 'done';
+export type ReportNextStep = 'request-follow-up' | 'run-follow-up' | 'recover-follow-up' | 'synthesize' | 'done';
 
 function nextFollowUpStep(run: RunRecord): ReportNextStep | null {
   const budget = getFollowUpBudget(run);
@@ -268,16 +268,22 @@ function nextFollowUpStep(run: RunRecord): ReportNextStep | null {
   if (plannedIds.size !== planned.length || requests.some(request => !plannedIds.has(request.scenario.id))) return null;
   // A player can finish early between saving a reservation and opening its browser.
   if (!run.endedEarly && planned.length !== requests.length) return null;
+  const current = run.followUp;
   const completed = new Set<AttemptRecord['id']>();
+  let interrupted: AttemptRecord['id'] | undefined;
   for (const attempt of run.attempts) {
     if (!reserved.has(attempt.id) && !plannedIds.has(attempt.scenarioId)) continue;
-    if (reserved.get(attempt.id) !== attempt.scenarioId || !attempt.outcome || completed.has(attempt.id)) return null;
-    completed.add(attempt.id);
+    if (reserved.get(attempt.id) !== attempt.scenarioId || completed.has(attempt.id) || attempt.id === interrupted) return null;
+    if (attempt.outcome) completed.add(attempt.id);
+    else {
+      if (current.status !== 'requested' || current.request.attemptId !== attempt.id) return null;
+      interrupted = attempt.id;
+    }
   }
   if (run.followUpHistory?.some(request => !completed.has(request.attemptId))) return null;
 
-  const current = run.followUp;
   const reporting = run.endedEarly || run.phase === 'reporting' || (run.phase === 'failed' && run.failure?.stage === 'report');
+  if (interrupted) return run.phase === 'follow-up' || (run.phase === 'failed' && !reporting) ? 'recover-follow-up' : null;
   if (current.status === 'skipped') return 'synthesize';
   if (current.status === 'completed' && !completed.has(current.request.attemptId)) return null;
   if (current.status === 'requested' && !completed.has(current.request.attemptId)) return reporting ? null : 'run-follow-up';

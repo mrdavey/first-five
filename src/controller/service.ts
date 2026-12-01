@@ -209,7 +209,7 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
       try {
         // Chrome may need the retry click to prepare the model. Start before the first store or runner call.
         if (step !== 'done' && step !== null) void prepare();
-        if (checkpoint && (step === 'run-follow-up' || step === 'request-follow-up')) {
+        if (checkpoint && (step === 'run-follow-up' || step === 'request-follow-up' || step === 'recover-follow-up')) {
           await bridge.setGameMuted(runId, checkpoint.input.sound === false);
         }
         const investigator = createInvestigator(prepare);

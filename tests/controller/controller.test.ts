@@ -74,7 +74,7 @@ test('explains both settings for cloud gameplay and selected investigation frame
   const onPolicy = describeCloudFramePolicy(true);
   assert.equal(onPolicy.allowCloudFrames, true);
   assert.match(onPolicy.playFramesRule, /cloud play may use live screenshots/);
-  assert.match(onPolicy.cloudInvestigationRule, /up to 4 selected before\/after action frames/i);
+  assert.match(onPolicy.cloudInvestigationRule, /up to 4 selected frames.*one frame from the original attempt/i);
   assert.match(onPolicy.videoRule, /stay local/i);
 });
 
