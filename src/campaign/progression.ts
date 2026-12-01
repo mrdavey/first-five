@@ -52,7 +52,8 @@ export function parseProgression(value: unknown, controls: readonly string[]) {
     if (name === 'scroll') return gameActionSchema.parse({ type: 'scroll', x: reply.x, y: reply.y, deltaX: reply.deltaX ?? 0, deltaY: reply.deltaY });
     if (name === 'wait') return { type: 'wait', durationMs: 400 };
     if (!controls.includes(name)) throw new Error('Choose a listed key.');
-    return gameActionSchema.parse({ type: 'key', key: name, ...(withKey ? { withKey } : {}), holdMs: reply.holdMs ?? (name === 'Enter' ? 70 : 220) });
+    // Holding a key alongside itself produces a single physical key press.
+    return gameActionSchema.parse({ type: 'key', key: name, ...(withKey && withKey !== name ? { withKey } : {}), holdMs: reply.holdMs ?? (name === 'Enter' ? 70 : 220) });
   });
   const batch = reply.state === 'playing' ? actions : actions.slice(0, 1);
   return { ...reply, actions: batch };

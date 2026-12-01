@@ -80,6 +80,8 @@ test('uses visible instructions and supports two taught keys held at once', asyn
   const { actions } = parseProgression(decision, keys);
   assert.deepEqual(actions, [{ type: 'key', key: 'j', withKey: 'Shift', holdMs: 400 }]);
   assert.equal(formatGameAction(actions[0]!), 'Key j + Shift (hold 400 ms)');
+  assert.deepEqual(parseProgression({ ...decision, withKey: 'j' }, keys).actions,
+    [{ type: 'key', key: 'j', holdMs: 400 }]);
   for (const changes of [{ move: 'click' }, { holdMs: 1 }, { withKey: 'k' }, { then: 'l' }, { state: 'menu' }]) {
     assert.throws(() => parseProgression({ ...decision, ...changes }, keys));
   }
