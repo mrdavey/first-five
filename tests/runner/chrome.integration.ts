@@ -413,10 +413,13 @@ test('live mute follows all existing and future game tabs in one run without int
     };
   </script>`));
   const root = await mkdtemp(join(tmpdir(), 'first-five-live-mute-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  let session: Awaited<ReturnType<typeof launchController>>;
+  t.after(async () => {
+    try { await session?.close(); }
+    finally { await rm(root, { recursive: true, force: true }); }
+  });
   const launches = t.mock.method(chromium, 'launch');
-  const session = await launchController({ controllerUrl, root, headless: true });
-  t.after(() => session.close());
+  session = await launchController({ controllerUrl, root, headless: true });
   const browser = await launches.mock.calls[0]!.result!;
   const runId = createId('run');
   const open = async (label: string, sound: boolean, run = runId) => {
