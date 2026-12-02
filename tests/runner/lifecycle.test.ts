@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Browser } from 'playwright';
 import { createId } from '../../src/contracts/index.ts';
 import { ChromeRunner } from '../../src/runner/browser.ts';
@@ -17,10 +18,16 @@ async function fixture(t: TestContext, holdNavigation = false) {
   const keyPressed = Promise.withResolvers<void>();
   const calls: string[] = [];
   let videoPath = '';
-  let recordingStartWallTime = 0;
+  let firstFrameWallTime = 0;
+  let onFrame: ((frame: { timestamp: number }) => void) | undefined;
   let navigated = false;
   const listeners = new Map<string, Array<(...args: any[]) => void>>();
   let webglAvailable: boolean | undefined;
+  function emitFrame() {
+    const timestamp = Date.now();
+    if (!firstFrameWallTime) firstFrameWallTime = timestamp;
+    onFrame?.({ timestamp });
+  }
   const page = {
     context: (): { on(): void } => context,
     route() {},
@@ -49,11 +56,15 @@ async function fixture(t: TestContext, holdNavigation = false) {
       down(key: string) { calls.push('down ' + key); keyPressed.resolve(); },
       up(key: string) { calls.push('up ' + key); },
     },
-    screenshot() { calls.push(navigated ? 'frame' : 'paint'); return Buffer.from('test frame'); },
+    screenshot() {
+      calls.push(navigated ? 'frame' : 'paint');
+      if (!navigated) emitFrame();
+      return Buffer.from('test frame');
+    },
     screencast: {
-      start(options: { path: string }) {
+      start(options: { path: string; onFrame?: (frame: { timestamp: number }) => void }) {
         videoPath = options.path;
-        recordingStartWallTime = Date.now();
+        onFrame = options.onFrame;
       },
       async stop() { calls.push('flush'); await writeFile(videoPath, 'test recording'); },
     },
@@ -70,7 +81,7 @@ async function fixture(t: TestContext, holdNavigation = false) {
   return {
     root, input, runner, journal, calls, keyPressed, mousePressed, navigating,
     page, setWebgl: (value: boolean | undefined) => { webglAvailable = value; },
-    recordingStart: () => recordingStartWallTime,
+    emitFrame, firstFrameTime: () => firstFrameWallTime,
   };
 }
 
@@ -99,8 +110,33 @@ test('a failed opening screenshot still flushes the recording that already start
   assert.deepEqual((await journal()).at(-1).video, video);
 });
 
+test('a blank opening page can navigate before Chrome supplies the first recording frame', async t => {
+  const { runner, input, page, emitFrame, firstFrameTime } = await fixture(t);
+  t.mock.method(page, 'screenshot', () => Buffer.from('blank'), { times: 1 });
+  await runner.openAttempt(input);
+  const wait = async () => {
+    const before = await runner.capture(input.attemptId);
+    return runner.execute({ attemptId: input.attemptId, actionId: createId('action'),
+      beforeObservationId: before.observation.id, action: { type: 'wait', durationMs: 1 } });
+  };
+  assert.equal((await wait()).videoOffsetMs, 0);
+  emitFrame();
+  await delay(50);
+  emitFrame();
+  const action = await wait();
+  assert.ok(Math.abs(action.videoOffsetMs - (Date.parse(action.startedAt) - firstFrameTime())) <= 5);
+  await runner.closeAttempt(input.attemptId);
+});
+
 test('Stop releases a held key and flushes its frame pair, execution and recording in order', async t => {
-  const { runner, input, calls, root, journal, keyPressed, recordingStart } = await fixture(t);
+  const { runner, input, calls, root, journal, keyPressed, firstFrameTime, page } = await fixture(t);
+  const screenshot = page.screenshot.bind(page);
+  t.mock.method(page, 'screenshot', async () => {
+    await delay(60); // Chrome has accepted the recording request but has yet to paint.
+    const pixels = screenshot();
+    await delay(80); // The first frame was recorded before the screenshot acknowledgement.
+    return pixels;
+  }, { times: 1 });
   await runner.openAttempt(input);
   await assert.rejects(runner.openAttempt(input), /already used/i);
   const stale = await runner.capture(input.attemptId);
@@ -118,7 +154,7 @@ test('Stop releases a held key and flushes its frame pair, execution and recordi
   assert.ok(executionSettled, 'Stop drained the in-flight execution');
   const execution = await pending;
   assert.equal(execution.result, 'cancelled');
-  assert.ok(Math.abs(execution.videoOffsetMs - (Date.parse(execution.startedAt) - recordingStart())) <= 5);
+  assert.ok(Math.abs(execution.videoOffsetMs - (Date.parse(execution.startedAt) - firstFrameTime())) <= 5);
   assert.deepEqual(calls, ['paint', 'frame', 'frame', 'down ArrowRight', 'up ArrowRight', 'frame', 'flush', 'close']);
   const entries = await journal();
   assert.deepEqual(entries.map(entry => entry.type), ['open', 'frame', 'frame', 'action', 'frame', 'close']);

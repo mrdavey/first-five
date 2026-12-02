@@ -52,8 +52,8 @@ class Attempt {
   visibleLabels = '';
   nextTextRead = 0;
   confirmCanvasResult = false;
-  /** WebM timeline zero, anchored after forcing the first encoded frame. */
-  firstFrameTime = 0;
+  /** Chrome’s first recorded frame on the same monotonic clock as input timing. */
+  firstFrameTime?: number;
   latest?: { id: ObservationId; time: number; png: Buffer };
   afterAction?: ActionId;
 
@@ -66,6 +66,10 @@ class Attempt {
     this.media = join(root, input.runId, 'media');
     this.journal = join(root, input.runId, this.id + '.jsonl');
     this.video = { id: createId('evidence'), attemptId: this.id, kind: 'video', mimeType: 'video/webm' };
+  }
+
+  videoOffset(time: number) {
+    return this.firstFrameTime === undefined ? 0 : Math.max(0, Math.round(time - this.firstFrameTime));
   }
 
   log(entry: object) {
@@ -246,17 +250,19 @@ export class ChromeRunner implements BrowserRunner {
       if (URL.parse(response.url())?.pathname === '/favicon.ico') return;
       attempt.failedAssetCount++;
     });
+    const recordingRequestedAt = performance.now();
     await page.screencast.start({
+      onFrame: ({ timestamp }) => {
+        attempt.firstFrameTime ??= Math.max(recordingRequestedAt, performance.now() + (timestamp - Date.now()));
+      },
       size: viewport,
       path: join(attempt.media, attempt.video.id + '.webm'),
     });
     attempt.recording = true;
-    // Chrome starts the WebM timeline at its first encoded frame, which can otherwise
-    // arrive hundreds of milliseconds after screencast.start() returns. Force a paint
-    // on the blank page first, then anchor action offsets to that frame.
+    // Encourage an opening frame. Chrome can first emit one after navigation, or emit
+    // one well before this screenshot returns. Its frame timestamp anchors the recording.
     await page.screenshot({ type: 'png', timeout: 3_000 });
-    attempt.firstFrameTime = performance.now();
-    attempt.openedAt = attempt.firstFrameTime;
+    attempt.openedAt = performance.now();
     signal.throwIfAborted();
     const entry = await untilStopped(page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 }), signal);
     if (entry?.ok()) {
@@ -372,7 +378,7 @@ export class ChromeRunner implements BrowserRunner {
       const execution: ActionExecution = {
         actionId: input.actionId,
         startedAt: new Date().toISOString(),
-        videoOffsetMs: Math.max(0, Math.round(started - attempt.firstFrameTime)),
+        videoOffsetMs: attempt.videoOffset(started),
         observationToInputMs: Math.max(0, Math.round(started - attempt.latest.time)),
         result: 'applied',
       };
@@ -387,7 +393,7 @@ export class ChromeRunner implements BrowserRunner {
           execution.detail = 'The target or scene changed while deciding. Observe it again before acting.';
         } else {
           execution.observationToInputMs = Math.max(0, Math.round(performance.now() - attempt.latest.time));
-          execution.videoOffsetMs = Math.max(0, Math.round(performance.now() - attempt.firstFrameTime));
+          execution.videoOffsetMs = attempt.videoOffset(performance.now());
           execution.startedAt = new Date().toISOString();
           await apply(page, action, attempt.stop.signal);
         }

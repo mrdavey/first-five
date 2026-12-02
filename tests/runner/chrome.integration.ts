@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
-import type { BrowserContext, Page } from 'playwright';
+import type { Browser, BrowserContext, Page } from 'playwright';
 import { createServer as createViteServer } from 'vite';
 import { RUN_EXAMPLES } from '../../src/contracts/examples.ts';
 import { LocalRunStore } from '../../src/runner/storage.ts';
@@ -52,6 +52,12 @@ function call<M extends Method>(
   }, { method, args });
 }
 
+function waitForGameEvent(event: Promise<void>, name: string) {
+  return Promise.race([event, delay(4_000, undefined, { ref: false }).then(() => {
+    throw Error('Game did not observe ' + name + '.');
+  })]);
+}
+
 async function pixel(page: Page, imageUrl: string): Promise<number[]> {
   return page.evaluate(async url => {
     const img = new Image();
@@ -88,7 +94,7 @@ addEventListener('click', event => {
   if (Math.abs(event.clientX / innerWidth - .8) < .02 &&
       Math.abs(event.clientY / innerHeight - .75) < .02) paint('16,16,224');
 });
-addEventListener('wheel', event => { if (event.deltaY > 0) paint('224,224,16'); });
+addEventListener('wheel', event => { if (event.deltaY > 0) { paint('224,224,16'); navigator.sendBeacon('/wheel'); } });
 </script></body></html>`;
 
 function looksLike(actual: number[], expected: number[]) {
@@ -149,9 +155,10 @@ test('installed Chrome isolates attempts, applies inputs and seeks stopped evide
   timeout: 60_000,
 }, async t => {
   const held = Promise.withResolvers<void>();
+  const scrolled = Promise.withResolvers<void>();
   const gameUrl = await serve(t, (request, response) => {
-    if (request.url === '/held') {
-      held.resolve();
+    if (request.url === '/held' || request.url === '/wheel') {
+      (request.url === '/held' ? held : scrolled).resolve();
       response.writeHead(204).end();
       return;
     }
@@ -204,19 +211,20 @@ test('installed Chrome isolates attempts, applies inputs and seeks stopped evide
       const wait = await execute(green, { type: 'wait', durationMs: 450 });
       assert.equal(wait.result, 'applied');
       const afterWait = await capture(first, colors.key);
-      const click = await execute(afterWait, { type: 'click', x: .8, y: .75 });
+      const click = await execute(afterWait, { type: 'click', x: .8, y: .75, holdMs: 450 });
       assert.equal(click.result, 'applied');
       assert.ok(click.videoOffsetMs > key.videoOffsetMs);
       const blue = await capture(first, colors.click);
-      await delay(450);
-      const wheel = await execute(blue, { type: 'scroll', x: .8, y: .75, deltaX: 0, deltaY: 120 });
+      // A wait action gives us a saved replay offset after the click's effect was observed.
+      const blueWait = await execute(blue, { type: 'wait', durationMs: 450 });
+      assert.equal(blueWait.result, 'applied');
+      const beforeWheel = await capture(first, colors.click);
+      const wheel = await execute(beforeWheel, { type: 'scroll', x: .8, y: .75, deltaX: 0, deltaY: 120 });
       assert.equal(wheel.result, 'applied');
-      await delay(100); // Chrome may deliver wheel input on the next animation frame.
+      await waitForGameEvent(scrolled.promise, 'wheel input');
       const yellow = await capture(first, colors.wheel);
       const pending = execute(yellow, { type: 'key', key: 'ArrowLeft', holdMs: 750 });
-      await Promise.race([held.promise, delay(4_000, null, { ref: false }).then(() => {
-        throw Error('Game did not observe ArrowLeft keydown.');
-      })]);
+      await waitForGameEvent(held.promise, 'ArrowLeft keydown');
       const [cancelled, video] = await Promise.all([pending, call(page, 'closeAttempt', first)]);
       assert.equal(cancelled.result, 'cancelled');
       assert.ok(video);
@@ -238,8 +246,13 @@ test('installed Chrome isolates attempts, applies inputs and seeks stopped evide
         return [response.status, ...new Uint8Array(await response.arrayBuffer())];
       }, url);
       assert.deepEqual(range, [206, 0x1a, 0x45, 0xdf, 0xa3]); // WebM header
-      looksLike(await seekPixel(page, url, (click.videoOffsetMs - 180) / 1000), colors.key);
-      looksLike(await seekPixel(page, url, (click.videoOffsetMs + 180) / 1000), colors.click);
+      // Sample inside verified green and blue intervals. Dispatch, release and paint
+      // need not occur within a fixed number of milliseconds of the start of a click.
+      assert.ok(wait.videoOffsetMs < click.videoOffsetMs && click.videoOffsetMs < blueWait.videoOffsetMs);
+      looksLike(await seekPixel(page, url, click.videoOffsetMs / 1000), colors.key);
+      assert.ok(blueWait.videoOffsetMs < wheel.videoOffsetMs);
+      const blueMidpointMs = (blueWait.videoOffsetMs + wheel.videoOffsetMs) / 2;
+      looksLike(await seekPixel(page, url, blueMidpointMs / 1000), colors.click);
       const second = createId('attempt');
       await call(page, 'openAttempt', { runId, attemptId: second, gameUrl });
       await capture(second, colors.fresh);
@@ -722,27 +735,34 @@ test('progression reads the score only from a visible results panel with a repla
   } finally { await browser.close(); }
 });
 
+async function chromeCommandLine(browser: Browser) {
+  const version = await browser.newPage();
+  try {
+    await version.goto('chrome://version', { waitUntil: 'domcontentloaded' });
+    return await version.locator('#command_line').innerText();
+  } finally { await version.close(); }
+}
+
 test('a human demonstration plays local game audio after a forwarded gesture', { timeout: 30_000 }, async t => {
-  const toneEnded = Promise.withResolvers<void>();
-  const gameUrl = await serve(t, (req, res) => {
-    if (req.url === '/tone-ended') {
-      toneEnded.resolve();
-      res.writeHead(204).end();
-      return;
-    }
+  const gameUrl = await serve(t, (_req, res) => {
     res.setHeader('Content-Type', 'text/html');
-    res.end(`<button onclick="playTone()">Play</button><script>
-      async function playTone() {
-        const audio = new AudioContext();
-        await audio.resume();
-        const tone = audio.createOscillator();
-        const gain = audio.createGain();
-        gain.gain.value = 0.01;
-        tone.connect(gain).connect(audio.destination);
-        tone.onended = () => fetch('/tone-ended');
-        tone.start();
-        tone.stop(audio.currentTime + 0.1);
-      }
+    res.end(`<button>Play</button><output>Ready</output><script>
+      const status = document.querySelector('output');
+      document.querySelector('button').onclick = async () => {
+        status.textContent = 'Gesture received';
+        try {
+          const audio = new AudioContext();
+          await audio.resume();
+          const tone = audio.createOscillator();
+          const gain = audio.createGain();
+          gain.gain.value = 0.01;
+          tone.connect(gain).connect(audio.destination);
+          tone.onended = () => { status.textContent = 'Tone ended'; audio.close(); };
+          tone.start();
+          tone.stop(audio.currentTime + 0.1);
+          status.textContent = 'Playing';
+        } catch (error) { status.textContent = 'Audio error: ' + error.message; }
+      };
     </script>`);
   });
   const demo = createDemoRunner();
@@ -750,26 +770,37 @@ test('a human demonstration plays local game audio after a forwarded gesture', {
   const launches = t.mock.method(chromium, 'launch');
   await demo.openDemo('sound', gameUrl);
   const browser = await launches.mock.calls[0]!.result!;
-  const version = await browser.newPage();
-  await version.goto('chrome://version');
-  const flags = await version.locator('#command_line').innerText();
+  const gamePage = browser.contexts()[0]!.pages()[0]!;
+  const button = gamePage.getByRole('button', { name: 'Play' });
+  const point = await button.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return { x: (rect.left + rect.width / 2) / (innerWidth - 1), y: (rect.top + rect.height / 2) / (innerHeight - 1) };
+  });
+  await demo.demoInput('sound', { type: 'pointer', phase: 'down', ...point, button: 'left' });
+  await delay(260); // Exercise the minimum recorded hold duration.
+  await demo.demoInput('sound', { type: 'pointer', phase: 'up', ...point, button: 'left' });
+  const status = gamePage.locator('output');
+  await status.filter({ hasText: /Gesture received|Playing|Tone ended|Audio error/ }).waitFor({ timeout: 5_000 });
+  await status.filter({ hasText: /Tone ended|Audio error/ }).waitFor({ timeout: 10_000 });
+  assert.equal(await status.textContent(), 'Tone ended');
+  const flags = await chromeCommandLine(browser);
   assert.match(flags, /--headless/);
   assert.doesNotMatch(flags, /--mute-audio/);
-  await version.close();
-  for (const phase of ['down', 'up'] as const) {
-    await demo.demoInput('sound', { type: 'pointer', phase, x: 0.02, y: 0.025, button: 'left' });
-    if (phase === 'down') await delay(260);
-  }
-  await toneEnded.promise;
   const capture = await demo.finishDemo('sound');
   assert.ok(capture.actions.some(a => a.type === 'click' && (a.holdMs ?? 0) >= 220 && a.holdMs! <= 750));
   assert.equal(browser.isConnected(), false);
+});
+
+test('a quiet demonstration launches Chrome with audio muted', { timeout: 30_000 }, async t => {
+  const gameUrl = await serve(t, (_req, res) => res.end('<title>Quiet game</title>'));
+  const demo = createDemoRunner();
+  t.after(() => demo.shutdown());
+  const launches = t.mock.method(chromium, 'launch');
   await demo.openDemo('quiet', gameUrl, false);
-  const muted = await launches.mock.calls[1]!.result!;
-  const flagsPage = await muted.newPage();
-  await flagsPage.goto('chrome://version');
-  assert.match(await flagsPage.locator('#command_line').innerText(), /--mute-audio/);
+  const browser = await launches.mock.calls[0]!.result!;
+  assert.match(await chromeCommandLine(browser), /--mute-audio/);
   await demo.closeDemo('quiet');
+  assert.equal(browser.isConnected(), false);
 });
 
 test('game controls use visible labels and reachable points in the current viewport', async () => {
