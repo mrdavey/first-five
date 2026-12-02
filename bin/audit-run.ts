@@ -1,3 +1,4 @@
+import { dataHome } from '../src/runner/data-home.ts';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -14,7 +15,7 @@ const stallsOnly = args.at(-1) === '--stalls';
 if (stallsOnly) args.pop();
 const [id, directory] = args;
 if (!isRecordId('run', id) || args.length > 2) throw new Error('Usage: node bin/audit-run.ts <run-id> [runs-directory] [--stalls]');
-const root = resolve(directory ?? '.first-five/runs');
+const root = resolve(directory ?? join(dataHome(), 'runs'));
 const db = new DatabaseSync(join(root, 'checkpoints.sqlite'), { readOnly: true });
 let run: RunRecord;
 try {

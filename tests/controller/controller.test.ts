@@ -541,6 +541,11 @@ test('an optional demonstration must contain an input from the same game', async
 test('rebuilds a legacy brief from the saved report without replaying or sending evidence to the cloud', async () => {
   const original = structuredClone(RUN_EXAMPLES.completed);
   delete original.report!.brief;
+  const attempt = original.attempts.at(-1)!;
+  attempt.taughtControls = ['Press E to inspect an item.'];
+  attempt.events[0]!.action = { type: 'key', key: 'e' };
+  delete attempt.events[0]!.afterObservationId;
+  original.report!.playCoverage!.untriedKeys = [];
   const bridge = reportOnlyBridge(original);
   const calls: string[] = [];
   const service = createPlaytestService(bridge, {
@@ -559,5 +564,6 @@ test('rebuilds a legacy brief from the saved report without replaying or sending
   assert.deepEqual(result.attempts, original.attempts);
   assert.equal(result.report?.completedAt, original.report!.completedAt);
   assert.deepEqual(result.report?.findings, original.report!.findings);
+  assert.deepEqual(result.report?.playCoverage?.untriedKeys, ['e']);
   assert.deepEqual(await bridge.loadRun(original.id), result);
 });

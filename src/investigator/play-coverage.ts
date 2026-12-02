@@ -1,10 +1,10 @@
-import { scoredRoundResults } from './round-results.ts';
+import { formatScore, scoredRoundResults } from './round-results.ts';
 import { nextStallTrial } from './stall-trials.ts';
 import { repeatsFollowUp } from './follow-up.ts';
 import { describeStall, reviewForStall } from '../campaign/stall.ts';
 import { visibleGameKeys } from '../game-controls.ts';
 import { buildReplayIndex, classifyVisibleFailure, getFollowUpRequests, isRecoveryCaption, MAX_FINDINGS } from '../contracts/index.ts';
-import type { ActionEvent, AttemptId, EventId, PlayCoverage, ReportDraft, ReportFinding, RunRecord } from '../contracts/index.ts';
+import type { ActionEvent, AttemptId, AttemptRecord, EventId, Observation, PlayCoverage, ReportDraft, ReportFinding, RunRecord } from '../contracts/index.ts';
 
 export function terminalAttempts(run: RunRecord) {
   const kinds = new Map(run.scenarios.map(s => [s.id, s.kind]));
@@ -27,6 +27,19 @@ function isGenericChange(text?: string) {
   return !text || /^(?:The captured image (?:matched|differed from) the previous frame\.?|No change\.?|The screen has changed\.?|\.{1,3})$/i.test(text.trim());
 }
 
+export function ownedObservations(attempt: AttemptRecord) {
+  const owned = new Set(attempt.evidence.filter(e => e.kind === 'frame' && e.attemptId === attempt.id).map(e => e.id));
+  return new Map(attempt.observations.filter(o => owned.has(o.frameId)).map(o => [o.id, o]));
+}
+
+export function testedKeys(event: ActionEvent, observations: ReadonlyMap<Observation['id'], Observation>): string[] {
+  if (event.result !== 'applied' || event.action.type !== 'key' || event.playState === 'other') return [];
+  const before = observations.get(event.beforeObservationId);
+  const after = event.afterObservationId && observations.get(event.afterObservationId);
+  if (!before || !after || before.frameId === after.frameId) return [];
+  return event.action.withKey ? [event.action.key, event.action.withKey] : [event.action.key];
+}
+
 export function describePlayCoverage(run: RunRecord): PlayCoverage {
   const attempts = terminalAttempts(run);
   const checkpoints = new Set<string>();
@@ -40,8 +53,7 @@ export function describePlayCoverage(run: RunRecord): PlayCoverage {
   const scenarios = new Map(run.scenarios.map(s => [s.id, s]));
   for (const attempt of attempts) {
     const { stopReason } = attempt.outcome!;
-    const ownedFrames = new Set(attempt.evidence.filter(e => e.kind === 'frame' && e.attemptId === attempt.id).map(e => e.id));
-    const observations = new Map(attempt.observations.filter(o => ownedFrames.has(o.frameId)).map(o => [o.id, o]));
+    const observations = ownedObservations(attempt);
     const ending = [...observations.values()].some(o => o.result);
     if (ending) visibleEndings++;
     const recorded = [...(attempt.milestones ?? []), ...(attempt.checkpoint ? [attempt.checkpoint] : [])];
@@ -60,10 +72,7 @@ export function describePlayCoverage(run: RunRecord): PlayCoverage {
     for (const event of applied) {
       const action = event.action;
       if (action.type === 'key') {
-        if (event.playState !== 'other' && (!event.playState || (event.afterObservationId && observations.has(event.afterObservationId)))) {
-          triedKeys.add(action.key);
-          if (action.withKey) triedKeys.add(action.withKey);
-        }
+        for (const key of testedKeys(event, observations)) triedKeys.add(key);
         inputs.add(action.withKey ? [action.key, action.withKey].join(' + ') : action.key);
       } else if (action.type !== 'wait') inputs.add(action.type);
       if (/^\d+:\d{2}$/.test(targetCaption(event))) hudClicks++;
@@ -280,7 +289,7 @@ export function auditReport(run: RunRecord, draft?: ReportDraft, reviewedFrames:
   const rounds = scoredRoundResults(run);
   const testerStops = attempts.filter(a => a.outcome?.stopReason === 'model-error' || a.outcome?.stopReason === 'browser-error').length;
   const scores = rounds.high !== undefined && rounds.median !== undefined ?
-    ` The highest verified score was ${rounds.high.toLocaleString()} and the median was ${rounds.median.toLocaleString()} (${rounds.scores.length} of ${rounds.rows.length} scored rounds).` : '';
+    ` The highest verified score was ${formatScore(rounds.high)} and the median was ${formatScore(rounds.median)} (${rounds.scores.length} of ${rounds.rows.length} scored rounds).` : '';
   const coverageText = `Across ${rounds.rows.length} scored ${rounds.rows.length === 1 ? 'round' : 'rounds'}, ` +
     `the tester recorded ${rounds.wins} ${rounds.wins === 1 ? 'win' : 'wins'}, ${rounds.losses} ${rounds.losses === 1 ? 'loss' : 'losses'} ` +
     `and ${rounds.unknown} unknown ${rounds.unknown === 1 ? 'outcome' : 'outcomes'}.${scores} ` +

@@ -181,9 +181,9 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
       if (!run?.report || run.phase !== 'completed') throw new Error('Open a completed playtest to summarize it.');
       if (run.report.brief?.source === 'device') return run;
       if (device.state !== 'ready') throw new Error('The on-device model is unavailable. The recorded summary is still available.');
-      const coverage = run.report.playCoverage ?? describePlayCoverage(run);
+      const coverage = describePlayCoverage(run);
       const brief = await createReportBrief(briefChoices(run, run.report, coverage), inference, options);
-      const next: RunRecord = { ...run, report: { ...run.report, brief }, updatedAt: new Date().toISOString(), revision: run.revision + 1 };
+      const next: RunRecord = { ...run, report: { ...run.report, playCoverage: coverage, brief }, updatedAt: new Date().toISOString(), revision: run.revision + 1 };
       await bridge.saveRun(next, run.revision);
       options.onCheckpoint?.(next);
       return next;

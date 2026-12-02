@@ -49,11 +49,12 @@ export async function launchController({ controllerUrl, root, headless = false }
   let games: Browser | undefined;
   let runner: ChromeRunner | undefined;
   const demo = createDemoRunner();
+  let cleanup = Promise.resolve();
   let closing: Promise<void> | undefined;
   function close() {
     closing ??= (async () => {
       try {
-        await Promise.all([runner?.shutdown(), demo.shutdown()]);
+        await Promise.all([cleanup, runner?.shutdown(), demo.shutdown()]);
       } finally {
         try {
           await Promise.all([games?.close(), controller?.close()]);
@@ -78,9 +79,21 @@ export async function launchController({ controllerUrl, root, headless = false }
     runner = new ChromeRunner(games, runs, await loadGameAudio(games));
     const page = controller.pages()[0] ?? await controller.newPage();
     await installEvidenceRoute(page, store, url.href);
-    page.on('framenavigated', frame => { if (frame === page.mainFrame()) void demo.shutdown().catch(() => {}); });
-    page.on('close', () => void demo.shutdown().catch(() => {}));
-    await installControllerBinding(page, url, runner, store, demo);
+    const documentSession = await controller.newCDPSession(page);
+    await documentSession.send('Page.enable');
+    const gameRunner = runner;
+    function releaseDocument() {
+      cleanup = Promise.allSettled([cleanup, gameRunner.closeActiveAttempts(), demo.shutdown()]).then(results => {
+        for (const result of results) if (result.status === 'rejected') {
+          console.error('Could not finish controller cleanup:', result.reason);
+        }
+      });
+    }
+    // Chrome emits a separate event for same-document history changes, which keep their active games.
+    documentSession.on('Page.frameNavigated', ({ frame }) => { if (!frame.parentId) releaseDocument(); });
+    page.on('crash', releaseDocument);
+    page.on('close', releaseDocument);
+    await installControllerBinding(page, url, runner, store, demo, () => cleanup);
     const response = await page.goto(url.href, { waitUntil: 'domcontentloaded' });
     const loaded = new URL(page.url());
     if (!response?.ok() || loaded.origin !== url.origin || loaded.pathname !== url.pathname) {

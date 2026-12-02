@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { dataHome } from '../src/runner/data-home.ts';
 import { access } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
@@ -23,7 +24,7 @@ try {
     controllerUrl = 'http://127.0.0.1:4173/';
   }
   controller = await launchController({
-    controllerUrl, root: resolve(process.env.FIRST_FIVE_HOME ?? resolve(project, '.first-five')),
+    controllerUrl, root: dataHome(),
   });
   console.log(`First Five opened ${controllerUrl} in Chrome. Close the controller or press Ctrl+C to stop.`);
   if (!controller.page.isClosed()) await Promise.race([

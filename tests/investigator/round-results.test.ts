@@ -64,6 +64,7 @@ test('score distribution conserves rounds and separates real zeros and negative 
   assert.deepEqual(scoreDistribution([-2, 0, 0, 1.5]), [
     { label: '-2', count: 1 }, { label: '0', count: 2 }, { label: '1.5', count: 1 },
   ]);
+  assert.deepEqual(scoreDistribution([0, 0.0001, 0.0002]).map(bin => bin.label), ['0', '0.0001', '0.0002']);
   const many = scoreDistribution([-10, -7, -3, 0, 0, 2, 6, 12, 15, 20]);
   assert.ok(many.length <= 6);
   assert.equal(many.reduce((n, b) => n + b.count, 0), 10);

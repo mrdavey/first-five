@@ -89,6 +89,16 @@ test('Stop during navigation closes the context and preserves the partial record
   assert.deepEqual((await journal()).map(entry => entry.type), ['open', 'close']);
 });
 
+test('a failed opening screenshot still flushes the recording that already started', async t => {
+  const { runner, input, calls, journal, page } = await fixture(t);
+  page.screenshot = () => { throw new Error('Opening screenshot timed out.'); };
+  await assert.rejects(runner.openAttempt(input), /Opening screenshot timed out/);
+  const video = await runner.closeAttempt(input.attemptId);
+  assert.ok(video);
+  assert.deepEqual(calls, ['flush', 'close']);
+  assert.deepEqual((await journal()).at(-1).video, video);
+});
+
 test('Stop releases a held key and flushes its frame pair, execution and recording in order', async t => {
   const { runner, input, calls, root, journal, keyPressed, recordingStart } = await fixture(t);
   await runner.openAttempt(input);

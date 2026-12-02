@@ -68,4 +68,4 @@ Run `node tests/fixtures/server.mjs` in a separate terminal with the environment
 
 Retrying a report reuses finished plays. Cloud Gemini writes the report while Chrome prepares its local model for the section summaries. If the local model misses the summary deadline, the report uses the recorded evidence.
 
-Run recordings and checkpoints are stored in `.first-five/runs/`. The local build includes the values used by the web SDK, including a configured debug token. Keep `.env`, `dist/`, recordings, and Chrome profiles private.
+Run recordings and checkpoints are stored in `.first-five/runs/` in the project. Set `FIRST_FIVE_HOME` to choose another data directory. Both the launcher and `node bin/audit-run.ts <run-id>` use its `runs/` folder. To audit a different folder, pass it after the run ID. The local build includes the values used by the web SDK, including a configured debug token. Keep `.env`, `dist/`, recordings, and Chrome profiles private.

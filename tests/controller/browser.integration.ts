@@ -288,8 +288,8 @@ function buildMultiFindingCompletedRun(): RunRecord {
     const scenario = cloned.scenarios.find(s => s.id === firstAttempt.scenarioId)!;
     const earlier = cloned.attempts.find(a => a.id !== firstAttempt.id && a.observations.length)!;
     scenario.goalEvidence = { text: 'Open Help', observationId: earlier.observations[0]!.id };
-    firstAttempt.observations[1]!.result = { kind: 'game-ended', summary: 'Final score: 0', score: 0 };
-    firstAttempt.checkpoint = { scene: 'Final score: 0', observationId: firstAttempt.observations[1]!.id, route: ['click'], score: 0 };
+    firstAttempt.observations[1]!.result = { kind: 'game-ended', summary: 'Final score: 0.0001', score: 0.0001 };
+    firstAttempt.checkpoint = { scene: 'Final score: 0.0001', observationId: firstAttempt.observations[1]!.id, route: ['click'], score: 0.0001 };
   }
   const repeatAttempt = cloned.attempts.find((a) => a.id === 'attempt_help_repeat');
   if (repeatAttempt?.events[0]) {
@@ -565,7 +565,7 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       await page.setViewportSize({ width: 375, height: 812 });
       const rounds = page.getByRole('region', { name: 'Scored round results' });
       assert.equal(await page.getByText('Report synthesis · Cloud Gemini', { exact: true }).isVisible(), true);
-      assert.match(await rounds.innerText(), /Highest final score\s+0/);
+      assert.match(await rounds.innerText(), /Highest final score\s+0\.0001\b/);
       assert.match(await rounds.innerText(), /Final score distribution · 1 of 2 rounds/);
       await rounds.locator('summary').press('Enter');
       await rounds.getByRole('button', { name: 'Result frame 2' }).press('Enter');

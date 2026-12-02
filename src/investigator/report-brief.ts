@@ -3,9 +3,9 @@ import type {
   InferenceAdapter, PlayCoverage, ReportBrief, ReportBriefSections, ReportDraft, RunOptions, RunRecord,
 } from '../contracts/index.ts';
 import { formatGameAction, visibleGameKeys } from '../game-controls.ts';
-import { scoredRoundResults } from './round-results.ts';
+import { formatScore, scoredRoundResults } from './round-results.ts';
 import { summarizeStallTrials } from './stall-trials.ts';
-import { terminalAttempts } from './play-coverage.ts';
+import { ownedObservations, terminalAttempts, testedKeys } from './play-coverage.ts';
 import { untilAborted } from '../campaign/model.ts';
 
 type Choices = ReportBriefSections<string[]>;
@@ -28,11 +28,10 @@ export function briefChoices(run: RunRecord, draft: ReportDraft, coverage: PlayC
     const kind = kinds.get(attempt.scenarioId)!;
     tally[kind]++;
     if (['model-error', 'browser-error'].includes(attempt.outcome!.stopReason)) testerFailures++;
-    const owned = new Set(attempt.evidence.filter(e => e.kind === 'frame' && e.attemptId === attempt.id).map(e => e.id));
-    const result = attempt.observations.findLast(o => o.result && owned.has(o.frameId))?.result;
+    const observations = ownedObservations(attempt);
+    const result = attempt.observations.findLast(o => o.result && observations.has(o.id))?.result;
     if (result && results.size < 4) results.add('Result screen: ' + sentence(clip(result.summary, 105)));
-    const used = new Set(attempt.events.flatMap(e => e.result === 'applied' && e.playState !== 'other' && e.action.type === 'key'
-      ? [e.action.key, ...(e.action.withKey ? [e.action.withKey] : [])] : []));
+    const used = new Set(attempt.events.flatMap(event => testedKeys(event, observations)));
     for (const line of attempt.taughtControls ?? []) {
       for (const instruction of line.split(/[.;!?]\s+/)) {
         const keys = visibleGameKeys([instruction]).filter(k => used.has(k));
@@ -56,7 +55,7 @@ export function briefChoices(run: RunRecord, draft: ReportDraft, coverage: PlayC
   if (!details.length && coverage.inputs.length) details.push('Recorded inputs: ' + sentence(clip(coverage.inputs.slice(0, 8).join(', '))));
   const rounds = scoredRoundResults(run);
   const outcomes = rounds.rows.length ? `Scored outcomes: ${rounds.wins} wins, ${rounds.losses} losses, ${rounds.unknown} unknown.` : '';
-  const score = rounds.high === undefined ? '' : `Final scores from ${rounds.scores.length} of ${rounds.rows.length} rounds: highest ${rounds.high.toLocaleString()}, median ${rounds.median!.toLocaleString()}.`;
+  const score = rounds.high === undefined ? '' : `Final scores from ${rounds.scores.length} of ${rounds.rows.length} rounds: highest ${formatScore(rounds.high)}, median ${formatScore(rounds.median!)}.`;
   const previous = run.previousResults;
   const comparison = previous && rounds.rows.length
     ? `Wins in the previous comparable run: ${previous.wins}/${previous.rounds}. Wins here: ${rounds.wins}/${rounds.rows.length}.` : '';

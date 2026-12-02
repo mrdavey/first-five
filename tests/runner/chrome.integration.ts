@@ -243,7 +243,16 @@ test('installed Chrome isolates attempts, applies inputs and seeks stopped evide
       const second = createId('attempt');
       await call(page, 'openAttempt', { runId, attemptId: second, gameUrl });
       await capture(second, colors.fresh);
-      await call(page, 'closeAttempt', second);
+      await page.evaluate(() => { location.hash = 'live'; });
+      await capture(second, colors.fresh);
+      await page.reload();
+      await assert.rejects(call(page, 'capture', second), /No active attempt/);
+      const interrupted = await call(page, 'closeAttempt', second);
+      assert.ok(interrupted, 'reload flushes the interrupted recording');
+      const next = createId('attempt');
+      await call(page, 'openAttempt', { runId, attemptId: next, gameUrl });
+      await capture(next, colors.fresh);
+      await call(page, 'closeAttempt', next);
       await page.evaluate(() => localStorage.setItem('profile-marker', 'first-launch'));
     } finally {
       await session.close();
@@ -916,8 +925,9 @@ test('play reads visible instructions, holds two keys together and re-observes a
 });
 
 test('the read-only audit reads legacy JPEG and PNG evidence and flags missing media', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'first-five-local-audit-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = await mkdtemp(join(tmpdir(), 'first-five-local-audit-'));
+  const root = join(home, 'runs');
+  t.after(() => rm(home, { recursive: true, force: true }));
   const run = structuredClone(RUN_EXAMPLES.reporting);
   const attempt = run.attempts.at(-2)!;
   attempt.events[0]!.recovery = 'visible-retry-control';
@@ -937,7 +947,14 @@ test('the read-only audit reads legacy JPEG and PNG evidence and flags missing m
   } finally { await browser.close(); }
   const db = join(root, 'checkpoints.sqlite');
   const original = await readFile(db);
-  const { stdout } = await promisify(execFile)(process.execPath, ['bin/audit-run.ts', run.id, root]);
+  const script = fileURLToPath(new URL('../../bin/audit-run.ts', import.meta.url));
+  const { stdout } = await promisify(execFile)(process.execPath, [script, run.id], {
+    cwd: tmpdir(), env: { ...process.env, FIRST_FIVE_HOME: home },
+  });
+  const explicit = await promisify(execFile)(process.execPath, [script, run.id, root, '--stalls'], {
+    cwd: tmpdir(), env: { ...process.env, FIRST_FIVE_HOME: join(home, 'unused') },
+  });
+  assert.equal(JSON.parse(explicit.stdout).runId, run.id);
   const audit = JSON.parse(stdout);
   assert.equal(audit.scannedFrames, 2);
   assert.match(audit.findings[0]?.description ?? '', /after 1 recovery attempt/);

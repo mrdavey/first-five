@@ -4,7 +4,7 @@ import { deriveAttemptRows, deriveSelectableFindings, formatStopReason, formatVi
 import type { AttemptRowView } from './view-model.ts';
 import { briefChoices, recordedBrief } from '../investigator/report-brief.ts';
 import { describePlayCoverage } from '../investigator/play-coverage.ts';
-import { scoredRoundResults, scoredOutcomes, outcomesByStyle } from '../investigator/round-results.ts';
+import { formatScore, scoredRoundResults, scoredOutcomes, outcomesByStyle } from '../investigator/round-results.ts';
 import { StallTrials } from './StallTrials.tsx';
 import { branchMap } from '../campaign/exploration.ts';
 import { EvidenceReplay } from './EvidenceReplay.tsx';
@@ -18,8 +18,8 @@ function OutcomeComparison({ current, previous }: { current: ScoredOutcomes; pre
   const metrics: [string, (value: ScoredOutcomes) => string][] = [
     ['Wins', v => `${v.wins}/${v.rounds}`], ['Losses', v => `${v.losses}/${v.rounds}`],
     ['Unknown outcomes', v => `${v.unknown}/${v.rounds}`], ['Tester errors', v => `${v.testerStops}/${v.rounds}`],
-    ['Verified scores', v => `${v.verifiedScores}/${v.rounds}`], ['Highest score', v => v.high?.toLocaleString() ?? '—'],
-    ['Median score', v => v.median?.toLocaleString() ?? '—'],
+    ['Verified scores', v => `${v.verifiedScores}/${v.rounds}`], ['Highest score', v => v.high === undefined ? '—' : formatScore(v.high)],
+    ['Median score', v => v.median === undefined ? '—' : formatScore(v.median)],
   ];
   return <details><summary>Compare with previous run</summary><div className="ff-stack ff-details ff-metric-table">
     <table><caption>Scored rounds compared with {new Date(previous.completedAt).toLocaleDateString()}</caption>
@@ -47,8 +47,8 @@ export function RoundResults({ run, reader }: EvidenceProps) {
         <div><dt>Wins</dt><dd>{totals.wins}</dd></div><div><dt>Losses</dt><dd>{totals.losses}</dd></div>
         <div><dt>Unknown outcome</dt><dd>{totals.unknown}</dd></div>
         {totals.high !== undefined && <>
-          <div><dt>Highest final score</dt><dd>{totals.high.toLocaleString()}</dd></div>
-          <div><dt>Median final score</dt><dd>{totals.median!.toLocaleString()}</dd></div>
+          <div><dt>Highest final score</dt><dd>{formatScore(totals.high)}</dd></div>
+          <div><dt>Median final score</dt><dd>{formatScore(totals.median!)}</dd></div>
         </>}
       </dl>
       <p className="ff-muted">{outcomes.rounds} scored rounds · Tester errors in {outcomes.testerStops} of {outcomes.rounds}</p>
@@ -68,7 +68,7 @@ export function RoundResults({ run, reader }: EvidenceProps) {
       {missing > 0 && distribution.length > 0 && <p className="ff-muted">{missing} {missing === 1 ? 'round has' : 'rounds have'} no recorded final score.</p>}
       <details><summary>Round evidence <span>{totals.rows.length}</span></summary>
         <div className="ff-stack ff-details">{totals.rows.map(row => <div key={row.round} className="ff-actions">
-          <span>Round {row.round} · {row.outcome}{row.frameId && row.outcome === 'Unknown' && ' (game ended)'} · {row.score === undefined ? 'No score' : 'Score ' + row.score.toLocaleString()}</span>
+          <span>Round {row.round} · {row.outcome}{row.frameId && row.outcome === 'Unknown' && ' (game ended)'} · {row.score === undefined ? 'No score' : 'Score ' + formatScore(row.score)}</span>
           {reader && row.frameId && <FrameDisclosure runId={run.id} frameId={row.frameId} reader={reader} label={'Result frame ' + row.round} alt={'Final game screen for scored round ' + row.round} />}
         </div>)}</div>
       </details>
@@ -246,7 +246,7 @@ function AttemptEvidence({ row, run, reader }: EvidenceProps & { row: AttemptRow
       </details>}
       {row.attempt.checkpoint && <>
         <p>{observation?.result ? <strong>Game result</strong> : <strong>Player checkpoint</strong>} · {row.attempt.checkpoint.score !== undefined
-          ? `${row.attempt.checkpoint.score.toLocaleString()} points` : row.attempt.checkpoint.scene}</p>
+          ? `${formatScore(row.attempt.checkpoint.score)} points` : row.attempt.checkpoint.scene}</p>
         {observation && reader && <FrameDisclosure key={observation.frameId} runId={run.id} frameId={observation.frameId}
           reader={reader} label="Checkpoint frame" alt="Game screen at the recorded checkpoint" />}
       </>}

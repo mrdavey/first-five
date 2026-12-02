@@ -92,12 +92,19 @@ export function dispatchCommand(raw: unknown, runner: LiveRunner, store: RunHist
   }
 }
 
-export async function installControllerBinding(page: Page, url: URL, runner: LiveRunner, store: RunHistoryStore & EvidenceReader, demo?: DemoRunner) {
+export async function installControllerBinding(page: Page, url: URL, runner: LiveRunner, store: RunHistoryStore & EvidenceReader, demo?: DemoRunner,
+  waitForDocumentCleanup?: () => Promise<void>) {
   const hasComputeHeadroom = createCapacityProbe();
   await page.exposeBinding(CONTROLLER_BRIDGE_BINDING, (source, raw: unknown) => {
     const caller = URL.parse(source.frame.url());
     if (source.page !== page || source.frame !== page.mainFrame() || caller?.origin !== url.origin ||
         caller.pathname !== url.pathname) throw new Error('Only the top-level controller can use the bridge.');
-    return dispatchCommand(raw, runner, store, hasComputeHeadroom, demo);
+    const dispatch = () => dispatchCommand(raw, runner, store, hasComputeHeadroom, demo);
+    if (!waitForDocumentCleanup) return dispatch();
+    const cleanup = waitForDocumentCleanup();
+    return cleanup.then<unknown>(() => {
+      if (cleanup !== waitForDocumentCleanup()) throw new Error('The controller document changed.');
+      return dispatch();
+    });
   });
 }

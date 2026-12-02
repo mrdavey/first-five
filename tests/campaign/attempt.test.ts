@@ -1238,7 +1238,7 @@ test('retains a terminal HUD binding as advertised without counting an input aga
 test('schedules advertised keys in active gameplay even if discovery pressed them on a menu', async () => {
   const directions = 'Use J to move. Hold Shift to boost. Press K to interact.';
   let step = 0;
-  const { campaign } = createHarness(({ input }) => {
+  const { campaign } = createHarness(() => {
     if (step === 0) return reply({ state: 'menu', move: 'k', then: 'observe', seen: 'Start screen', advance: false });
     if (step > 7) return reply({ state: 'lost', move: 'wait', then: 'observe', seen: 'Game over', advance: false });
     return reply({ state: 'playing', move: 'j', then: 'observe', seen: 'Driving a spaceship', advance: true });

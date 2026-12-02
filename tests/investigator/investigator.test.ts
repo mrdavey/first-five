@@ -8,7 +8,7 @@ import {
 import type {
   ActionExecution, AttemptId, AttemptRecord, BrowserRunner, CapturedObservation, EvidenceFile,
   EvidenceId, EvidenceReader, EventId, ExecuteAction, InferenceAdapter, InferenceReply,
-  InferenceRequest, ModelImage, OpenAttempt, ReportCorrectionFeedback, RunId, RunRecord, RunStore,
+  InferenceRequest, OpenAttempt, ReportCorrectionFeedback, RunId, RunRecord, RunStore,
   Scenario,
 } from '../../src/contracts/index.ts';
 import { RUN_EXAMPLES } from '../../src/contracts/examples.ts';

@@ -250,13 +250,13 @@ export class ChromeRunner implements BrowserRunner {
       size: viewport,
       path: join(attempt.media, attempt.video.id + '.webm'),
     });
+    attempt.recording = true;
     // Chrome starts the WebM timeline at its first encoded frame, which can otherwise
     // arrive hundreds of milliseconds after screencast.start() returns. Force a paint
     // on the blank page first, then anchor action offsets to that frame.
     await page.screenshot({ type: 'png', timeout: 3_000 });
     attempt.firstFrameTime = performance.now();
     attempt.openedAt = attempt.firstFrameTime;
-    attempt.recording = true;
     signal.throwIfAborted();
     const entry = await untilStopped(page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 }), signal);
     if (entry?.ok()) {
@@ -434,12 +434,17 @@ export class ChromeRunner implements BrowserRunner {
     return video;
   }
 
-  /** Flush all active attempts before the launcher closes the game browser. */
-  async shutdown(): Promise<void> {
-    this.shuttingDown = true;
+  /** Stop the attempts owned by the departing controller document. */
+  async closeActiveAttempts(): Promise<void> {
     const results = await Promise.allSettled([...this.active.keys()].map(id => this.closeAttempt(id)));
-    await this.screenText.close();
     const failed = results.find(result => result.status === 'rejected');
     if (failed) throw failed.reason;
+  }
+
+  async shutdown(): Promise<void> {
+    this.shuttingDown = true;
+    try {
+      await this.closeActiveAttempts();
+    } finally { await this.screenText.close(); }
   }
 }

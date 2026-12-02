@@ -56,7 +56,13 @@ test('the bridge checks the current controller document and the calling frame fo
       binding = fn;
     },
   } as unknown as Page;
-  await installControllerBinding(page, url, runner, store);
+  const flushing = Promise.withResolvers<void>();
+  let cleanup = flushing.promise;
+  await installControllerBinding(page, url, runner, store, undefined, () => cleanup);
+  const oldCommand = binding({ page, frame: main }, list);
+  cleanup = Promise.resolve();
+  flushing.resolve();
+  await assert.rejects(Promise.resolve(oldCommand), /document changed/);
   assert.deepEqual(await binding({ page, frame: main }, list), [RUN_EXAMPLES.setup]);
   const child = { url: () => url.href } as Frame;
   assert.throws(() => binding({ page, frame: child }, list));

@@ -48,3 +48,23 @@ test('briefs combine verified findings, leads and coverage limits without adopti
   }
   assert.deepEqual(await generate({ output: { tested: 0, issues: 0, nextAction: 0 }, trace: { ...trace, source: 'cloud' } }), recordedBrief(choices));
 });
+
+test('interrupted key presses stay unverified in coverage and brief choices', () => {
+  const run = structuredClone(RUN_EXAMPLES.completed);
+  const attempt = run.attempts.at(-1)!;
+  const event = attempt.events[0]!;
+  event.action = { type: 'key', key: 'e' };
+  attempt.taughtControls = ['Press E to inspect an item.'];
+  const after = event.afterObservationId;
+  for (const playState of [undefined, 'gameplay'] as const) {
+    event.playState = playState;
+    for (const afterId of [undefined, 'observation_missing', event.beforeObservationId, after] as const) {
+      event.afterObservationId = afterId;
+      const verified = afterId === after;
+      const coverage = describePlayCoverage(run);
+      assert.equal(coverage.untriedKeys.includes('e'), !verified);
+      const choices = briefChoices(run, run.report!, coverage);
+      assert.equal(choices.tested.some(text => text.includes('On-screen instruction')), verified);
+    }
+  }
+});

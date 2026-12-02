@@ -1,5 +1,8 @@
 import type { EvidenceId, PlayerStyle, PreviousResults, RunRecord, ScoredOutcomes } from '../contracts/index.ts';
 
+const scoreNumbers = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 21 });
+export const formatScore = scoreNumbers.format;
+
 type ResultRow = { round: number; testerStop: boolean; style?: PlayerStyle; version?: string; outcome: 'Win' | 'Loss' | 'Unknown'; score?: number; frameId?: EvidenceId };
 
 /** A newly awarded personal record can independently confirm the terminal display, even when capture ended before a repeated frame. */
@@ -56,7 +59,7 @@ export function scoreDistribution(scores: readonly number[]) {
   const counts = new Map<number, number>();
   for (const value of scores) counts.set(value, (counts.get(value) ?? 0) + 1);
   const values = [...counts.keys()].sort((a, b) => a - b);
-  if (values.length <= 6) return values.map(value => ({ label: value.toLocaleString(), count: counts.get(value)! }));
+  if (values.length <= 6) return values.map(value => ({ label: formatScore(value), count: counts.get(value)! }));
   const low = values[0]!, high = values.at(-1)!;
   // Group actual score values, so labels stay precise for fractional scores and huge ranges too.
   const bands = Array.from({ length: 6 }, () => ({ low: Infinity, high: -Infinity, count: 0 }));
@@ -67,7 +70,7 @@ export function scoreDistribution(scores: readonly number[]) {
     band.count += counts.get(value)!;
   }
   return bands.filter(b => b.count).map(b => ({
-    label: b.low === b.high ? b.low.toLocaleString() : b.low.toLocaleString() + ' to ' + b.high.toLocaleString(), count: b.count,
+    label: b.low === b.high ? formatScore(b.low) : formatScore(b.low) + ' to ' + formatScore(b.high), count: b.count,
   }));
 }
 
