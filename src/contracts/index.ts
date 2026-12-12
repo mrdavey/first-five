@@ -1,4 +1,5 @@
 export * from './records.ts';
+export * from './checkpoint.ts';
 export * from './objectives.ts';
 export * from './ports.ts';
 export * from './demonstration.ts';

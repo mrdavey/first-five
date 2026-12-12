@@ -1,5 +1,5 @@
 import {
-  buildReplayIndex, getFollowUpRequests, getReportCoverage, isRecordId, selectCloudEvidenceAttempts,
+  MAX_CLOUD_FRAMES, buildReplayIndex, getFollowUpRequests, getReportCoverage, isRecordId, selectCloudEvidenceAttempts,
 } from '../contracts/index.ts';
 import type {
   ActionEvent, AttemptId, AttemptKind, AttemptRecord, AttemptSummary, EvidenceId, EvidenceReader,
@@ -14,7 +14,7 @@ import { summarizeStallTrials } from './stall-trials.ts';
 import { replayableStalls } from './play-coverage.ts';
 import { scoredRoundResults, scoreDistribution, scoredOutcomes, outcomesByStyle } from './round-results.ts';
 
-export const DEFAULT_MAX_SELECTED_EVENT_PAIRS = 8;
+export const DEFAULT_MAX_SELECTED_EVENT_PAIRS = Math.floor(MAX_CLOUD_FRAMES / 2);
 export const DEFAULT_MAX_SUMMARY_TEXT_LENGTH = 500;
 
 const DATA_IMAGE_PATTERN = /^data:(image\/(?:jpeg|png));base64,([A-Za-z0-9+/=\s]+)$/i;
@@ -329,7 +329,8 @@ export async function selectInvestigationFrames(options: {
     signal,
   } = options;
 
-  if (!run.input.allowCloudFrames || maxEventPairs <= 0 || (!loadFrame && !cachedFrames?.size)) {
+  const pairLimit = Math.min(DEFAULT_MAX_SELECTED_EVENT_PAIRS, Math.floor(maxEventPairs));
+  if (!run.input.allowCloudFrames || !(pairLimit > 0) || (!loadFrame && !cachedFrames?.size)) {
     return [];
   }
 
@@ -352,7 +353,7 @@ export async function selectInvestigationFrames(options: {
   };
 
   for (const { replay } of candidates) {
-    if (pairsIncluded >= maxEventPairs) break;
+    if (pairsIncluded >= pairLimit) break;
     signal?.throwIfAborted();
 
     const [beforeImage, afterImage] = await Promise.all([

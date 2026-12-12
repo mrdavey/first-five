@@ -1,3 +1,4 @@
+import { resolveReplayEvidence } from '../contracts/index.ts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AttemptKind, EvidenceId, EvidenceReader, EventId, RunRecord, ScoredOutcomes } from '../contracts/index.ts';
 import { deriveAttemptRows, deriveSelectableFindings, formatStopReason, formatVideoOffset } from './view-model.ts';
@@ -97,6 +98,7 @@ export function Findings({ run, reader, regenerateBrief }: EvidenceProps & { reg
   // Rebuild from the recorded plays so older reports also count visible losses.
   const coverage = useMemo(() => describePlayCoverage(run), [run]);
   const brief = useMemo(() => run.report?.brief ?? (run.report && recordedBrief(briefChoices(run, run.report, coverage))), [run, coverage]);
+  const questions = useMemo(() => new Map(run.scenarios.map(s => [s.id, s.description])), [run.scenarios]);
   const branches = useMemo(() => branchMap(run.attempts), [run.attempts]);
   const limited = !coverage.observedOutcomes && !coverage.visibleEndings && !coverage.checkpoints.length;
   const [selection, setSelection] = useState<{ key: string; eventId?: EventId; seek: number } | null>(null);
@@ -143,7 +145,19 @@ export function Findings({ run, reader, regenerateBrief }: EvidenceProps & { reg
           {!!coverage.untriedKeys.length && <p><strong>Untested visible bindings</strong> · {coverage.untriedKeys.join(', ')}</p>}
           {!!coverage.answers?.length && <details>
             <summary>Questions answered <span>{coverage.answers.filter(a => a.status === 'answered').length}/{coverage.answers.length}</span></summary>
-            <ol>{coverage.answers.map(a => <li key={a.scenarioId}><strong>{a.status}</strong> · {run.scenarios.find(s => s.id === a.scenarioId)?.description}</li>)}</ol>
+            <ol>{coverage.answers.map(a => {
+              const eventId = a.eventIds[0];
+              const open = selection?.key === a.scenarioId;
+              const replay = open && eventId ? resolveReplayEvidence(run, eventId) : null;
+              return <li key={a.scenarioId}>
+                <strong>{a.status}</strong> · {questions.get(a.scenarioId)}
+                {eventId && <button type="button" className="ff-link" aria-expanded={open}
+                  onClick={() => setSelection(open ? null : { key: a.scenarioId, eventId, seek: 0 })}>
+                  {open ? 'Hide replay' : 'View replay'}
+                </button>}
+                {replay && <EvidenceReplay key={eventId} runId={run.id} replay={replay} reader={reader} />}
+              </li>;
+            })}</ol>
           </details>}
         </div>
       </details>

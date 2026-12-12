@@ -1,5 +1,5 @@
 import { untilAborted } from '../campaign/model.ts';
-import type { ControllerBridge, HostCounters, InferenceAdapter, RunMetrics, RunOptions, RunRecord } from '../contracts/index.ts';
+import type { ControllerBridge, HostCounters, InferenceAdapter, RunMetrics, RunOptions, RunRecord, TimingStage } from '../contracts/index.ts';
 
 const SAMPLE_INTERVAL_MS = 2000;
 
@@ -26,19 +26,37 @@ export function formatRunTime(ms: number | null) {
 }
 
 export function emptyMetrics(partial = false): RunMetrics {
-  return { partial, requests: {}, contextRecoveries: { visual: 0, text: 0 }, recentCompute: [], computeSamples: 0 };
+  return { partial, decisionTimeouts: 0, requests: {}, contextRecoveries: { visual: 0, text: 0 }, recentCompute: [], computeSamples: 0 };
 }
 
 export function sampleCompute(metrics: RunMetrics, host: HostCounters, previous?: HostCounters) {
   const ticks = previous ? host.total - previous.total : 0;
   const cpuPercent = previous && ticks > 0
     ? Math.min(100, Math.max(0, 100 * (1 - (host.idle - previous.idle) / ticks))) : undefined;
+  metrics.availableBytes = host.availableBytes;
   metrics.computeSamples++;
   if (cpuPercent !== undefined) metrics.peakCpuPercent = Math.max(metrics.peakCpuPercent ?? 0, cpuPercent);
   metrics.peakRunnerRss = Math.max(metrics.peakRunnerRss ?? 0, host.runnerRss);
   metrics.recentCompute.push({ at: new Date().toISOString(), cpuPercent, usedMemory: host.totalMemory - host.freeMemory,
     totalMemory: host.totalMemory, runnerRss: host.runnerRss });
   if (metrics.recentCompute.length > 120) metrics.recentCompute.shift();
+}
+
+export function recordTiming(metrics: RunMetrics, stage: TimingStage, ms?: number) {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return;
+  const samples = (metrics.timings ??= {})[stage] ??= [];
+  samples.push(Math.round(ms));
+  if (samples.length > 120) samples.shift();
+}
+
+export function recordingEstimate(run: RunRecord, available?: number) {
+  const finished = run.attempts.filter(a => a.outcome);
+  const measured = finished.filter(a => a.evidence.length && a.evidence.every(e => e.bytes !== undefined));
+  if (!measured.length || available === undefined) return;
+  const bytes = measured.reduce((sum, a) => sum + a.evidence.reduce((n, e) => n + e.bytes!, 0), 0);
+  const total = (run.demonstration ? 1 : 2) + run.limits.scoredAttempts + (run.limits.maxFollowUps ?? 1);
+  const remaining = Math.max(0, total - finished.length) * (bytes / measured.length);
+  return { remaining, available, low: remaining > 0 && remaining * 1.2 > available };
 }
 
 /** One invocation owns its counters, including concurrent plays and any reporting retry. */
@@ -76,12 +94,28 @@ export async function withRunMetrics(
     } catch { /* Host telemetry is optional when the runner disconnects. */ }
     finally { sampling = false; }
   }
+  let playing = 0;
+  let idle = Promise.withResolvers<void>();
   const model: InferenceAdapter = {
     prepareDevice: (notify, signal) => inference.prepareDevice(notify, signal),
     async generate(request, signal) {
+      const queued = performance.now();
+      if (request.purpose === 'review-controls' && playing) {
+        const wait = async () => { while (playing && !signal?.aborted) await idle.promise; };
+        if (signal) await untilAborted(signal, wait);
+        else await wait();
+      }
+      if (request.purpose === 'play') playing++;
       const counts = metrics.requests[request.purpose] ??= { device: 0, cloud: 0, failed: 0, cancelled: 0, durationMs: 0 };
       try {
-        const execute = () => inference.generate(request, signal);
+        const execute = async () => {
+          if (request.purpose === 'play' || request.purpose === 'review-controls') recordTiming(metrics, 'queue', performance.now() - queued);
+          const start = performance.now();
+          try { return await inference.generate(request, signal); }
+          finally {
+            if (open && request.purpose === 'play' && !signal?.aborted) recordTiming(metrics, 'generation', performance.now() - start);
+          }
+        };
         const reply = signal ? await untilAborted(signal, execute) : await execute();
         counts[reply.trace.source]++;
         counts.durationMs += reply.trace.durationMs;
@@ -94,14 +128,35 @@ export async function withRunMetrics(
         if (signal?.aborted) counts.cancelled++;
         else counts.failed++;
         throw error;
-      } finally { publish(); }
+      } finally {
+        if (request.purpose === 'play' && --playing === 0) {
+          idle.resolve();
+          idle = Promise.withResolvers<void>();
+        }
+        publish();
+      }
     },
   };
   function snapshot(record: RunRecord) {
-    return { ...record, metrics: currentMetrics() };
+    const current = currentMetrics();
+    current.decisionTimeouts = record.attempts.reduce((sum, attempt) => sum + (attempt.decisionTimeouts ?? 0), 0);
+    metrics.decisionTimeouts = current.decisionTimeouts;
+    return { ...record, metrics: current };
   }
   const measuredBridge: ControllerBridge = {
     ...bridge,
+    async capture(id) {
+      const frame = await bridge.capture(id);
+      recordTiming(metrics, 'capture', frame.timing?.captureMs);
+      recordTiming(metrics, 'ocr', frame.timing?.ocrMs);
+      return frame;
+    },
+    async execute(input) {
+      const result = await bridge.execute(input);
+      recordTiming(metrics, 'targetCheck', result.targetCheckMs);
+      recordTiming(metrics, 'dispatch', result.dispatchMs);
+      return result;
+    },
     async loadRun(id) {
       const record = await bridge.loadRun(id);
       if (!hydrated && record) {
@@ -114,7 +169,9 @@ export async function withRunMetrics(
     },
     async saveRun(record, revision) {
       const next = snapshot(record);
+      const start = performance.now();
       await bridge.saveRun(next, revision);
+      recordTiming(metrics, 'checkpoint', performance.now() - start);
       saved = next;
     },
   };

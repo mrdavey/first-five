@@ -40,4 +40,4 @@ jobs:
           google-chrome --version
           npx playwright install ffmpeg
           xvfb-run -a node tests/fixtures/self-check.mjs
-          xvfb-run -a node --test "tests/e2e/*.integration.ts" tests/runner/chrome.integration.ts tests/controller/browser.integration.ts
+          xvfb-run -a node --test --test-concurrency=1 "tests/e2e/*.integration.ts" tests/runner/chrome.integration.ts tests/controller/browser.integration.ts

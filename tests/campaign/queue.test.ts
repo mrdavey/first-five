@@ -142,14 +142,32 @@ test('adaptive admissions finish a baseline then plan only the number of availab
   assert.ok(groups.every(([n]) => n <= 3));
 });
 
+test('a manual ceiling does not admit a burst of players after a solo decision timeout', async () => {
+  const groups: number[] = [];
+  let assigned = 0, played = 0;
+  await playScoredQueue({
+    count: 6,
+    async plan(count) {
+      groups.push(count);
+      return Array.from({ length: count }, () => ({ ...example.scenarios[2]!, id: `scenario_solo_${++assigned}` as const }));
+    },
+  }, 4, new AbortController().signal, async scenario => {
+    await setImmediate();
+    return { ...source, scenarioId: scenario.id, decisionTimeouts: ++played === 1 ? 1 : 0 };
+  }, async () => true);
+  assert.deepEqual(groups.slice(0, 3), [1, 1, 1]);
+  assert.ok(groups.includes(2), 'healthy plays allow another player to join');
+  assert.equal(played, 6);
+});
+
 test('stale or delayed inputs from a running worker stop new admissions before that worker finishes', async () => {
-  for (const problem of ['stale', 'delayed'] as const) {
+  for (const mode of [2, 'auto'] as const) for (const problem of ['stale', 'delayed'] as const) {
     const active = new Set<number>();
     const widths: number[] = [];
     let ordinal = 0;
     await playScoredQueue({ count: 6, async plan(count) {
       return Array.from({ length: count }, () => ({ ...example.scenarios[2]!, id: `scenario_stale_${++ordinal}` as const }));
-    } }, 'auto', new AbortController().signal, async (scenario, _signal, input) => {
+    } }, mode, new AbortController().signal, async (scenario, _signal, input) => {
       const n = Number(scenario.id.split('_').at(-1));
       active.add(n);
       widths[n] = active.size;

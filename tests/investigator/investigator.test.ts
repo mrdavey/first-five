@@ -2676,3 +2676,20 @@ test('a replay-backed obstruction automatically gets a paired ordinary case and 
     }
   }
 });
+
+test('report selection stops at two complete pairs, skips missing files and respects opt-out', async () => {
+  const { selectInvestigationFrames } = await import('../../src/investigator/summaries.ts');
+  const run = makeScoredFixtureRun({ scoredCount: 20, allowCloudFrames: true });
+  let reads = 0;
+  const loadFrame = async () => {
+    if (++reads === 1) throw Error('Missing');
+    return { mimeType: 'image/png' as const, base64: PNG_PIXEL_BASE64 };
+  };
+  const frames = await selectInvestigationFrames({ run, kinds: ['scored'], maxEventPairs: 99, loadFrame });
+  assert.equal(reads, 6);
+  assert.equal(frames.length, 4);
+  for (const i of [0, 2]) assert.equal(frames[i]!.eventId, frames[i + 1]!.eventId);
+  run.input.allowCloudFrames = false;
+  assert.deepEqual(await selectInvestigationFrames({ run, kinds: ['scored'], loadFrame }), []);
+  assert.equal(reads, 6);
+});

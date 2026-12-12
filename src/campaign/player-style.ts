@@ -92,7 +92,7 @@ export function familiarMovement(attempt: AttemptRecord, frame: CapturedObservat
     .some(cue => cue.observationId === frame.observation.id);
   if (freshCue) return;
   const recent = attempt.events.slice(-2);
-  if (recent.length < 2 || recent.every(event => event.inference.playMode === 'quick-move')) return;
+  if (recent.length < 2 || recent.some(e => e.inference.source === 'rule') || recent.every(event => event.inference.playMode === 'quick-move')) return;
   const travel = movementKeys(attempt.observedBindings);
   const moves = new Map<string, LearnedMove>();
   for (const event of recent) {

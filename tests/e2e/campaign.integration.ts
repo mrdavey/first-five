@@ -396,7 +396,18 @@ test('opted-out frame sharing stays local and the new-run default permits cloud 
     const local = await latestRun(session.page);
     assert.deepEqual(local.input, failed.input);
     assert.equal(local.scenarios.filter(s => s.kind === 'discovery').length, 2);
-    await session.page.setViewportSize({ width: 1280, height: 800 });
+    for (const width of [390, 1280]) {
+      await session.page.setViewportSize({ width, height: 844 });
+      await session.page.getByRole('button', { name: 'Metrics', exact: true }).press('Enter');
+      await session.page.locator('summary').filter({ hasText: 'Recent timings' }).press('Enter');
+      await session.page.getByText('Screenshot', { exact: true }).waitFor({ state: 'visible' });
+      assert.ok(await session.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await session.page.getByRole('button', { name: 'Overview', exact: true }).press('Enter');
+      await session.page.locator('summary').filter({ hasText: 'Gameplay coverage' }).press('Enter');
+      await session.page.locator('summary').filter({ hasText: 'Questions answered' }).press('Enter');
+      const rows = session.page.locator('details').filter({ has: session.page.locator('summary', { hasText: 'Questions answered' }) }).last();
+      assert.equal(await rows.locator('li').count(), local.report?.playCoverage?.answers?.length);
+    }
     await session.page.evaluate(() => Reflect.set(window, '__deviceRecovered', false));
     let state = await readFakeState(session.page);
     assert.equal(state.cloudFrameRequests, 0, 'no frame went to the cloud without consent');

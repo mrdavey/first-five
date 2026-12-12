@@ -4,7 +4,7 @@
 
 - From the repository root, use Node.js 24.7 or later on the 24.x LTS line, installed desktop Google Chrome 158 or later, and Playwright's pinned FFmpeg (`npx playwright install ffmpeg`).
 - Run `npm ci` and `npm run verify` to execute TypeScript checks, static lint, Node unit tests, the Vite production bundle, fixture self-checks, and real-Chrome runner, controller, and 20-scenario end-to-end integration tests. `npm run verify` uses deterministic model stand-ins for browser E2E checks and requires no Firebase credentials.
-- GitHub runs `npm run verify:ci`. Keep browser-independent tests in `tests/**/*.test.ts` and Chrome campaigns in `tests/e2e/*.integration.ts` so new cases run in the appropriate suite.
+- GitHub runs `npm run verify:ci`, fixture self-checks and deterministic Chrome integrations. Keep browser-independent tests in `tests/**/*.test.ts` and Chrome campaigns in `tests/e2e/*.integration.ts` so new cases run in the appropriate suite.
 - Follow [the agent setup guide](docs/agent-setup.md) when asked to configure or start First Five. Reuse the existing local `.env`. [The manual setup guide](docs/setup.md) covers Firebase registration and the first playtest.
 - Use React and Vite for the controller, Playwright with installed Chrome for game input and recording, and Firebase AI Logic (`firebase@12.19.0`) in the controller for device-preferred, device-only, and cloud-only inference. Keep Node-only code out of the client bundle.
 - Import shared records, ports and runtime validators from `src/contracts/index.ts`. Update the matching examples and contract tests when persisted records or interfaces change. See `docs/architecture.md` for the runtime boundaries, privacy policy, and run lifecycle.
@@ -16,7 +16,9 @@
 - Default new playtests to adaptive progression. Ground goals in the current game and finished attempts, reacquire targets on fresh layouts and retain explicit scenario mode for short tests.
 - Preserve the source frame for a quoted goal. Count a gameplay binding after its input is applied during play and an after-frame is recorded. Keep local context retries bounded and distinguish an on-device report brief from its evidence fallback.
 - Delete selected history checkpoints and their run folders together. Preserve shared game lessons and keep history management outside live play.
-- Keep metrics local, distinguish host and runner measurements, and count inference requests once across multi-action decisions and report retries.
+- Keep metrics local, distinguish host and runner measurements, and count inference requests once across multi-action decisions and report retries. Label deterministic actions as local rules. Compare latency on the first applied input of a scored decision and separate model and rule samples.
+- Derive answers per scenario from finished evidence. Count a repeated question once for throughput. Verify every citation and compute report totals from recorded rounds.
+- Preserve the first adaptive play for the visible objective. Reserve control trials across workers. Require a paired visible effect before learning from a selector click. A recovery hint alone cannot establish a defect.
 - Keep discovery sequential. Queue scored scenarios within one run, merge checkpoints by attempt ID, and share only finished plays as hints.
 - Give each attempt a fresh browser context. Keep models on visible game frames and ordinary input. Persist partial evidence after Stop and retry cloud reporting from saved checkpoints.
 - Reserve follow-ups sequentially within the saved run budget. Keep earlier follow-up evidence available to the cloud report and the local brief. Report retries must reuse completed attempts.

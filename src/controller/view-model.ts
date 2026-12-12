@@ -502,6 +502,7 @@ export function deriveInferenceSummary(
   if (run) {
     for (const attempt of run.attempts) {
       for (const event of attempt.events) {
+        if (event.inference.source === 'rule') continue;
         counts[event.inference.source]++;
         if (event.inference.route === 'device-preferred' && event.inference.source === 'cloud') {
           usedCloudFallback = true;
@@ -656,8 +657,8 @@ export function deriveAttemptRows(run: RunRecord | null): AttemptRowView[] {
         file.attemptId === attempt.id && file.kind === 'video',
     ) ?? null;
 
-    const inferenceSource =
-      attempt.lastInference?.source ?? attempt.events.at(-1)?.inference.source ?? null;
+    const last = attempt.events.findLast(event => event.inference.source !== 'rule')?.inference;
+    const inferenceSource = attempt.lastInference?.source ?? (last && last.source !== 'rule' ? last.source : null);
 
     return {
       attempt,

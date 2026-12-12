@@ -4,9 +4,9 @@ import { z } from 'zod';
 import {
   CONTROLLER_BRIDGE_BINDING, CONTROLLER_BRIDGE_VERSION, demoInputSchema, gameActionSchema, gameUrlSchema, isRecordId, summarizeRun,
 } from '../contracts/index.ts';
-import type { BrowserRunner, ControllerBridge, DemoRunner, EvidenceReader, RunRecord, RunHistoryStore } from '../contracts/index.ts';
+import type { AttemptId, AttemptRecord, BrowserRunner, ControllerBridge, DemoRunner, EvidenceReader, RunRecord, RunHistoryStore } from '../contracts/index.ts';
 
-type LiveRunner = BrowserRunner & Pick<ControllerBridge, 'setGameMuted'>;
+type LiveRunner = BrowserRunner & { availableBytes?(): Promise<number> } & Pick<ControllerBridge, 'setGameMuted'>;
 
 const recordId = <K extends Parameters<typeof isRecordId>[0]>(kind: K) =>
   z.custom<`${K}_${string}`>(id => isRecordId(kind, id), `Invalid ${kind} ID.`);
@@ -17,10 +17,36 @@ const execute = z.strictObject({
   attemptId, actionId: recordId('action'), beforeObservationId: recordId('observation'), action: gameActionSchema,
 });
 const envelope = z.strictObject({ version: z.literal(CONTROLLER_BRIDGE_VERSION), method: z.string(), args: z.array(z.unknown()) });
-const snapshot = z.custom<RunRecord>(value => typeof value === 'object' && value !== null &&
+type WireCheckpoint = Omit<RunRecord, 'attempts'> & { attempts: (AttemptRecord | AttemptId)[] };
+const snapshot = z.custom<WireCheckpoint>(value => typeof value === 'object' && value !== null &&
   'id' in value && isRecordId('run', value.id) && 'schemaVersion' in value && value.schemaVersion === 1 &&
   'revision' in value && Number.isSafeInteger(value.revision) &&
-  'attempts' in value && Array.isArray(value.attempts) && 'scenarios' in value && Array.isArray(value.scenarios));
+  'attempts' in value && Array.isArray(value.attempts) && 'scenarios' in value && Array.isArray(value.scenarios) &&
+  value.attempts.every(row => isRecordId('attempt', typeof row === 'string' ? row : row?.id)));
+
+// The durable revision check in the store remains authoritative. Cache only
+// one successful snapshot per store and fall back to disk after a restart.
+const previousWrites = new WeakMap<RunHistoryStore, RunRecord>();
+
+async function saveCheckpoint(store: RunHistoryStore, wire: WireCheckpoint, revision: number | null) {
+  const { attempts: rows, ...run } = wire;
+  let finished: Map<AttemptId, AttemptRecord> | undefined;
+  if (rows.some(a => typeof a === 'string')) {
+    let previous = previousWrites.get(store);
+    if (previous?.id !== run.id || previous.revision !== revision) previous = await store.loadRun(run.id) ?? undefined;
+    if (!previous || previous.id !== run.id || previous.revision !== revision) throw Error('Checkpoint revision conflict.');
+    finished = new Map(previous.attempts.filter(a => a.outcome).map(a => [a.id, a]));
+  }
+  const attempts = rows.map(row => {
+    if (typeof row !== 'string') return row;
+    const attempt = finished?.get(row);
+    if (!attempt) throw Error('Missing finished attempt in checkpoint.');
+    return attempt;
+  });
+  const record = { ...run, attempts };
+  await store.saveRun(record, revision);
+  previousWrites.set(store, record);
+}
 
 function cpuTimes() {
   return cpus().reduce((sum, { times }) => ({
@@ -64,7 +90,8 @@ export function dispatchCommand(raw: unknown, runner: LiveRunner, store: RunHist
   switch (method) {
     case 'readHostCounters':
       z.tuple([]).parse(args);
-      return { ...cpuTimes(), freeMemory: freemem(), totalMemory: totalmem(), runnerRss: process.memoryUsage.rss() };
+      return Promise.resolve(runner.availableBytes?.()).catch(() => undefined).then(availableBytes =>
+        ({ ...cpuTimes(), freeMemory: freemem(), totalMemory: totalmem(), runnerRss: process.memoryUsage.rss(), availableBytes }));
     case 'hasComputeHeadroom':
       z.tuple([]).parse(args);
       return hasComputeHeadroom();
@@ -84,9 +111,15 @@ export function dispatchCommand(raw: unknown, runner: LiveRunner, store: RunHist
     case 'listRuns':
       z.tuple([]).parse(args);
       return store.listRuns();
-    case 'deleteRuns': return store.deleteRuns(...z.tuple([z.array(runId)]).parse(args));
+    case 'deleteRuns': {
+      previousWrites.delete(store);
+      return store.deleteRuns(...z.tuple([z.array(runId)]).parse(args));
+    }
     case 'loadRun': return store.loadRun(...z.tuple([runId]).parse(args));
-    case 'saveRun': return store.saveRun(...z.tuple([snapshot, z.number().int().nonnegative().nullable()]).parse(args));
+    case 'saveRun': {
+      const record = typeof args[0] === 'string' ? JSON.parse(args[0]) : args[0];
+      return saveCheckpoint(store, ...z.tuple([snapshot, z.number().int().nonnegative().nullable()]).parse([record, ...args.slice(1)]));
+    }
     case 'evidenceUrl': return store.evidenceUrl(...z.tuple([runId, recordId('evidence')]).parse(args));
     default: throw new Error('Unknown controller command.');
   }

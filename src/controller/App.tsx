@@ -31,6 +31,7 @@ import {
 import type { ControllerRunStore } from './bridge.ts';
 import type { ControllerPlaytestService } from './service.ts';
 import { DemonstrationPanel } from './Demonstration.tsx';
+import { recordingEstimate } from './metrics.ts';
 import { RunMetricsScreen } from './RunMetrics.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { RunHistory, savedRunStatus } from './RunHistory.tsx';
@@ -580,7 +581,7 @@ export function ControllerApp({
           <span className="ff-status" role="status" data-testid="run-phase-badge">{phaseLabel}</span>
           <span>{game}</span>
         </div>}
-        {run && <nav className="ff-run-nav" aria-label="Run views">
+        {run && !setupFailed && <nav className="ff-run-nav" aria-label="Run views">
           <button type="button" aria-pressed={!showMetrics} onClick={() => setShowMetrics(false)}>{isRunning ? 'Live play' : 'Overview'}</button>
           <button type="button" aria-pressed={showMetrics} onClick={() => setShowMetrics(true)}>Metrics</button>
         </nav>}
@@ -598,6 +599,8 @@ export function ControllerApp({
             setConfirmFinish(false); setFinishing(true); finishRef.current?.abort();
           }}>{'Active sessions will stop. Cloud Gemini will report on the gameplay recorded so far. ' +
             (allowCloudFrames ? 'Selected frames may be shared.' : 'Only text summaries will be shared.')}</ConfirmDialog>}
+        {isRunning && run && recordingEstimate(run, metrics?.availableBytes)?.low &&
+          <p role="alert">Recordings may exceed free disk space. Free up space or stop early to save the current evidence.</p>}
         {showMetrics && run ? <RunMetricsScreen run={run} live={isRunning} metrics={isRunning ? metrics ?? run.metrics : run.metrics} /> : <>
         {teachingInput && service?.teaching && <DemonstrationPanel service={service.teaching} input={teachingInput}
           onEditInstructions={value => setTeachingInput({ ...teachingInput, instructions: value })}
@@ -721,7 +724,7 @@ export function ControllerApp({
             {attemptsOpen && <RecordedAttempts run={run} reader={evidence} />}
           </details>
         )}
-        {run && <details>
+        {run && !setupFailed && <details>
           <summary>Run details</summary>
           <div className="ff-stack ff-details">
             {report && <>

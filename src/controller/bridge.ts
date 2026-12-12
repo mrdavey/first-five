@@ -1,6 +1,6 @@
 import { priorRunResults } from '../investigator/round-results.ts';
 import {
-  CONTROLLER_BRIDGE_BINDING,
+  checkpointEncoder, CONTROLLER_BRIDGE_BINDING,
   CONTROLLER_BRIDGE_VERSION,
   isRecordId,
 } from '../contracts/index.ts';
@@ -46,6 +46,7 @@ export function getWindowBridgeBinding(target: unknown = globalThis): BridgeBind
  * into the typed ControllerBridge port.
  */
 export function createBridgeClient(binding: BridgeBinding): ControllerBridge {
+  const encode = checkpointEncoder();
   const call = <Method extends BridgeRequest['method']>(
     method: Method,
     args: Extract<BridgeRequest, { method: Method }>['args'],
@@ -96,8 +97,10 @@ export function createBridgeClient(binding: BridgeBinding): ControllerBridge {
       }
       return call('loadRun', [runId]);
     },
-    saveRun(run, previousRevision) {
-      return call('saveRun', [run, previousRevision]);
+    async saveRun(run, previousRevision) {
+      const { payload, acknowledge } = encode(run, previousRevision);
+      await call('saveRun', [payload, previousRevision]);
+      acknowledge();
     },
     evidenceUrl(runId, evidenceId) {
       if (!isRecordId('run', runId)) {

@@ -1,8 +1,11 @@
 import { useMemo, type ReactNode } from 'react';
 import type { RunMetrics, RunRecord } from '../contracts/index.ts';
-import { formatRunTime, savedElapsedMs } from './metrics.ts';
+import { formatRunTime, recordingEstimate, savedElapsedMs } from './metrics.ts';
+import { measurePlay, p95 } from '../investigator/performance.ts';
 import { formatDurationMs } from './view-model.ts';
 
+const stageNames = { capture: 'Screenshot', ocr: 'Text recognition', queue: 'Controller queue', generation: 'Play model',
+  targetCheck: 'Target check', dispatch: 'Input and hold', checkpoint: 'Save checkpoint' };
 const percent = (value?: number) => value === undefined ? '—' : Math.round(value) + '%';
 const memory = (value?: number) => value === undefined ? '—' :
   value < 1024 ** 3 ? Math.round(value / 1024 ** 2) + ' MiB' : (value / 1024 ** 3).toFixed(1) + ' GiB';
@@ -12,6 +15,8 @@ function Stat({ label, children }: { label: string; children: ReactNode }) {
 }
 
 export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metrics?: RunMetrics; live: boolean }) {
+  const performance = useMemo(() => measurePlay(run), [run]);
+  const estimate = recordingEstimate(run, metrics?.availableBytes);
   const records = Object.entries(metrics?.requests ?? {});
   const device = records.reduce((sum, [, c]) => sum + c.device, 0);
   const cloud = records.reduce((sum, [, c]) => sum + c.cloud, 0);
@@ -53,6 +58,14 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
           <Stat label="Mean reply time">{success ? formatDurationMs(duration / success) : '—'}</Stat>
           {metrics.contextRecoveries && <Stat label="Context recoveries">{metrics.contextRecoveries.visual + metrics.contextRecoveries.text}</Stat>}
         </dl>
+        {metrics.timings && <details>
+          <summary>Recent timings</summary>
+          <dl className="ff-stats">{Object.entries(metrics.timings).map(([stage, values]) =>
+            <Stat key={stage} label={stageNames[stage as keyof typeof stageNames]}>
+              {formatDurationMs(p95(values)!)}
+            </Stat>)}</dl>
+          <p>95th percentile · Up to 120 samples per stage · {metrics.decisionTimeouts ?? 0} play timeouts</p>
+        </details>}
         {records.length > 0 && <div className="ff-metric-table"><table>
           <caption>Model requests by purpose</caption>
           <thead><tr>{['Purpose', 'Device', 'Cloud', 'Failed', 'Cancelled'].map(name => <th key={name} scope="col">{name}</th>)}</tr></thead>
@@ -79,6 +92,7 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
         <dl className="ff-stats">
           <Stat label="Host CPU">{percent(compute.cpuPercent)}</Stat>
           <Stat label="Host memory used">{memory(compute.usedMemory)} <small>/ {memory(compute.totalMemory)}</small></Stat>
+          {estimate && <Stat label="Estimated recording space remaining">{memory(estimate.remaining)} <small>/ {memory(estimate.available)} free</small></Stat>}
           <Stat label="Runner memory">{memory(compute.runnerRss)}</Stat>
         </dl>
         {metrics.recentCompute.some(sample => sample.cpuPercent !== undefined) &&
@@ -89,6 +103,10 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
     </section>
     <section aria-labelledby="ff-play-heading"><h2 id="ff-play-heading">Play</h2>
       <dl className="ff-stats">
+        <Stat label="Verified questions">{performance.questions}</Stat>
+        {!live && performance.perMinute !== null && <Stat label="Verified questions per minute">{performance.perMinute.toFixed(2)}</Stat>}
+        {!!performance.model.length && <Stat label="Scored model input p95">{formatDurationMs(p95(performance.model)!)}</Stat>}
+        {!!performance.rule.length && <Stat label="Scored local input p95">{formatDurationMs(p95(performance.rule)!)}</Stat>}
         <Stat label="Finished attempts">{play.ended}</Stat>
         <Stat label="Recorded inputs">{play.recorded}</Stat>
         {!!play.fastInputs && <Stat label="Inputs from fast device choices">{play.fastInputs}</Stat>}

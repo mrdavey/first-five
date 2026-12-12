@@ -80,3 +80,12 @@ The default is two discovery plays and three scored plays per game. Each visit a
 Use `TRIALS=20 ROUNDS=1` for held-out layouts or set `PLAYERS=1`, `PLAYERS=2` or `PLAYERS=auto` for separate multi-round runs.
 Compare the same trial numbers and model versions. Concurrent seeds follow game openings. Check the saved run for actual ordering.
 A win demonstrates healthy completion. A visible transfer error establishes reach on the faulty twin. A missed mechanic or tester stop still counts against the requested round budget.
+
+Set `GAMES=relay-a,relay-b` to select games. Add `keyboard` for movement. Each benchmark keeps its own database. Inspect it with the following commands, replacing the two paths with the printed campaign directory and one of its game directories.
+
+```sh
+node tools/hybrid-probe/results.mjs .first-five/benchmarks/device-example
+node tools/hybrid-probe/checkpoints.mjs .first-five/benchmarks/device-example/0-keyboard
+```
+
+The first command recomputes question answers from the saved evidence and reports first-input delays for model and rule decisions. Missing measurements are null. Each new run writes a manifest before play. The results command lists incomplete campaigns, reports totals for completed games and exits with a nonzero status if any are missing. The second uses a temporary store to time five revision updates at each of 20, 100, 200 and 500 attempts through Chrome. Set `LEGACY=1` to send full objects for comparison. It also reports the time spent inside the store.

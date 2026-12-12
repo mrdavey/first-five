@@ -311,3 +311,16 @@ export function getReportNextStep(run: RunRecord): ReportNextStep | null {
 
   return nextFollowUpStep(run);
 }
+
+export function verifyTrial(basis: AttemptRecord | undefined, attempt: AttemptRecord, replays: ReturnType<typeof buildReplayIndex>) {
+  const review = attempt.trialReview;
+  const events = (review?.eventIds ?? []).filter(id => replays.get(id)?.attemptId === attempt.id);
+  const ownedFrames = new Set(events.flatMap(id => [replays.get(id)!.before.id, replays.get(id)!.after.id]));
+  const matchingBasis = basis?.stallEvidence?.eventIds.some(id => {
+    const pair = replays.get(id);
+    return !!pair && pair.attemptId === basis.id && pair.after.id === review?.basisFrameId;
+  });
+  const verified = matchingBasis && review?.inference.source === 'cloud' && new Set(events).size >= 2 &&
+    new Set(review.frameIds).size === 4 && review.frameIds.every(id => ownedFrames.has(id));
+  return { verified, events, review };
+}

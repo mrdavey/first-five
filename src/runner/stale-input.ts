@@ -2,9 +2,9 @@ import { PNG } from 'pngjs';
 import type { GameAction } from '../contracts/index.ts';
 
 /** Compare the specific pointer target or look for a large scene change before delayed keyboard input. */
-export function viewportTargetChanged(before: Buffer, current: Buffer, action: GameAction): boolean {
+export function viewportTargetChanged(before: Buffer, current: Buffer, action: GameAction, pixels?: PNG): boolean {
   if (action.type === 'wait' || before.equals(current)) return false;
-  const a = PNG.sync.read(before), b = PNG.sync.read(current);
+  const a = pixels ?? PNG.sync.read(before), b = PNG.sync.read(current);
   if (a.width !== b.width || a.height !== b.height) return true;
   const pointer = action.type === 'click' || action.type === 'scroll';
   const x = pointer ? Math.round(action.x * (a.width - 1)) : 0;

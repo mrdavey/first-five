@@ -1,4 +1,4 @@
-import { buildReplayIndex } from './validation.ts';
+import { buildReplayIndex, verifyTrial } from './validation.ts';
 import type { AttemptRecord, ObjectiveAnswer, Observation, RunRecord, Scenario } from './records.ts';
 
 export function ownedObservations(attempt: AttemptRecord) {
@@ -31,13 +31,18 @@ export function evaluateObjectives(run: RunRecord, attempts = run.attempts): Obj
     if (!scenario || !attempt.outcome || scenario.kind === 'discovery') continue;
     const requirement = requirementFor(scenario);
     const frames = ownedObservations(attempt);
-    const prior = scenario.revisitOf && finished.get(scenario.revisitOf);
-    const failure = prior && [...ownedObservations(prior).values()].find(o => o.visibleFailure)?.visibleFailure;
+    const basis = scenario.stallTrial?.basisAttemptId ?? scenario.revisitOf;
+    const prior = basis && basis !== attempt.id ? finished.get(basis) : undefined;
+    const trial = attempt.trialReview && verifyTrial(prior, attempt, replays);
+    const failure = prior && [...ownedObservations(prior).values()].find(o => o.visibleFailure &&
+      (!scenario.goalEvidence || o.id === scenario.goalEvidence.observationId && o.visibleFailure === scenario.goalEvidence.text))?.visibleFailure;
     const answer: ObjectiveAnswer = {
       scenarioId: scenario.id, attemptId: attempt.id, requirement, status: 'untested',
       observationIds: [], eventIds: [],
     };
     const points = [...(attempt.milestones ?? []), ...(attempt.checkpoint ? [attempt.checkpoint] : [])];
+    const goal = scenario.goalEvidence;
+    const grounded = !goal || attempt.observedObjectives?.some(q => frames.has(q.observationId) && q.text === goal.text);
     for (const event of attempt.events) {
       if (event.result !== 'applied' || event.action.type === 'wait') continue;
       if (requirement === 'binding' && (event.playState !== 'gameplay' || event.action.type !== 'key' ||
@@ -46,18 +51,16 @@ export function evaluateObjectives(run: RunRecord, attempts = run.attempts): Obj
       const before = frames.get(event.beforeObservationId);
       const after = event.afterObservationId && frames.get(event.afterObservationId);
       if (!before || !after || replays.get(event.id)?.attemptId !== attempt.id) continue;
-      const trial = attempt.trialReview;
-      const point = points.find(p => p.eventId === event.id && p.observationId === after.id);
+      const point = points.find(p => p.eventId === event.id && p.observationId === after.id &&
+        normalize(p.scene) === normalize(event.observedChange ?? ''));
       const reached = !scenario.landmarkEvidence ||
         normalize(event.beforeScene ?? '') === normalize(scenario.landmarkEvidence.scene);
-      const goal = scenario.goalEvidence;
-      const grounded = !goal || attempt.observedObjectives?.some(q => frames.has(q.observationId) && q.text === goal.text);
       if (requirement === 'reproduction') {
         const matches = (frame: Observation) => !!failure && !!frame.visibleFailure && normalize(frame.visibleFailure) === normalize(failure);
         const recovered = matches(before) && event.recovery === 'visible-retry-control' && !after.visibleFailure &&
           (!!after.result || !!point && !isGenericChange(event.observedChange));
-        if (!matches(after) && !recovered && !(prior?.stallEvidence && trial?.eventIds.includes(event.id) &&
-            trial.outcome !== 'inconclusive' && prior.evidence.some(e => e.kind === 'frame' && e.attemptId === prior.id && e.id === trial.basisFrameId))) continue;
+        if (!matches(after) && !recovered && !(trial?.verified && trial.review?.outcome !== 'inconclusive' &&
+            trial.events.includes(event.id))) continue;
       } else if (requirement === 'milestone') {
         if (!point || !grounded || !reached || !event.beforeScene || normalize(point.scene) === normalize(event.beforeScene) ||
             isGenericChange(event.observedChange) || event.playState !== 'gameplay' || after.result && point.scene === after.result.summary) continue;
@@ -65,8 +68,11 @@ export function evaluateObjectives(run: RunRecord, attempts = run.attempts): Obj
         if (!after.result) continue;
       } else if (requirement !== 'binding') continue;
       answer.status = 'answered';
-      answer.eventIds = [event.id];
-      answer.observationIds = [before.id, after.id];
+      answer.eventIds = requirement === 'reproduction' && trial?.verified ? trial.events : [event.id];
+      answer.observationIds = [...new Set(answer.eventIds.flatMap(id => {
+        const action = replays.get(id)!.event;
+        return [action.beforeObservationId, action.afterObservationId!];
+      }))];
       break;
     }
     if (requirement === 'ending' && answer.status !== 'answered') {

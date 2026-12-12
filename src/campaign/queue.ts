@@ -1,3 +1,4 @@
+import { decisionDelays } from '../contracts/index.ts';
 import type { ActionExecution, AttemptRecord, PlayConcurrency, Scenario } from '../contracts/index.ts';
 
 type InputTiming = Pick<ActionExecution, 'result' | 'observationToInputMs'>;
@@ -36,16 +37,21 @@ class AutoConcurrency {
     this.resize(Math.max(1, Math.floor(this.limit / 2)), true);
   }
 
-  observe({ attempt, elapsedMs, generation }: Sample, headroom: boolean) {
+  observe({ attempt, elapsedMs, generation }: Sample, headroom: boolean, manualBaseline = false) {
     if (generation !== this.generation) return;
-    const delays = attempt.events.map(event => event.observationToInputMs).sort((a, b) => a - b);
+    const delays = decisionDelays(attempt).model.sort((a, b) => a - b);
     const latency = delays[Math.floor(delays.length / 2)] ?? attempt.lastInference?.durationMs;
-    if ((this.limit === 1 || this.soloLatency === undefined) && latency !== undefined) this.soloLatency = latency;
+    if ((manualBaseline || this.limit === 1 || this.soloLatency === undefined) && latency !== undefined) this.soloLatency = latency;
     const slow = latency !== undefined && this.soloLatency !== undefined &&
       latency > this.soloLatency + Math.max(250, this.soloLatency * 0.5);
     const reason = attempt.outcome?.stopReason;
     const failed = reason === 'time-limit' || reason === 'browser-error';
-    if (reason === 'model-error') {
+    if (manualBaseline) {
+      // The baseline ran alone. A timeout at that width is no reason to add workers.
+      if (failed || reason === 'model-error' || attempt.decisionTimeouts) this.resize(1, true);
+      return;
+    }
+    if (reason === 'model-error' || attempt.decisionTimeouts) {
       this.backOffInput();
       return;
     }
@@ -95,6 +101,7 @@ export async function playScoredQueue(
   hasComputeHeadroom: () => Promise<boolean>,
 ) {
   const auto = new AutoConcurrency();
+  if (concurrency !== 'auto') auto.limit = concurrency;
   const scenarios = Array.isArray(source) ? source : [];
   const total = Array.isArray(source) ? source.length : source.count;
   if (Array.isArray(source) && concurrency === 'auto' && total > 1 && !signal.aborted && await hasComputeHeadroom().catch(() => false)) {
@@ -108,7 +115,7 @@ export async function playScoredQueue(
     while (next < total || active.size) {
       // Complete one baseline play before assigning its first alternatives.
       const baseline = next === 0 && !Array.isArray(source);
-      const limit = () => baseline ? 1 : concurrency === 'auto' ? auto.limit : concurrency;
+      const limit = () => baseline ? 1 : concurrency === 'auto' ? auto.limit : Math.min(auto.limit, concurrency);
       while (!workerSignal.aborted && next < total && active.size < limit()) {
         if (!Array.isArray(source) && next === scenarios.length) {
           const count = Math.min(10, limit() - active.size, total - next);
@@ -121,11 +128,11 @@ export async function playScoredQueue(
         const start = performance.now();
         const generation = auto.generation;
         const recent: InputTiming[] = [];
-        const onInputTiming = concurrency === 'auto' ? (input: InputTiming) => {
+        const onInputTiming = (input: InputTiming) => {
           recent.push(input);
           if (recent.length > 4) recent.shift();
           auto.observeInputs(recent, generation);
-        } : undefined;
+        };
         active.set(index, play(scenarios[index]!, workerSignal, onInputTiming).then(attempt => ({
           index, attempt, generation, elapsedMs: performance.now() - start,
         }), (error: unknown) => ({ error })));
@@ -134,9 +141,10 @@ export async function playScoredQueue(
       const finished = await Promise.race(active.values());
       if ('error' in finished) throw finished.error;
       active.delete(finished.index);
-      if (concurrency === 'auto' && next < total && !workerSignal.aborted &&
-          finished.generation === auto.generation) {
-        auto.observe(finished, await hasComputeHeadroom().catch(() => false));
+      if (next < total && !workerSignal.aborted && finished.generation === auto.generation) {
+        const manual = concurrency !== 'auto';
+        auto.observe(finished, manual || await hasComputeHeadroom().catch(() => false), manual && baseline);
+        if (manual) auto.limit = Math.min(auto.limit, concurrency);
       }
     }
   } finally {

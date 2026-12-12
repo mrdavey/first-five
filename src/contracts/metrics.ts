@@ -1,3 +1,4 @@
+import type { AttemptRecord } from './records.ts';
 import type { InferenceRequest } from './ports.ts';
 
 /** Cumulative host CPU ticks and instantaneous memory. No game or model data. */
@@ -7,6 +8,7 @@ export interface HostCounters {
   totalMemory: number;
   freeMemory: number;
   runnerRss: number;
+  availableBytes?: number;
 }
 
 export interface ComputeSample {
@@ -17,7 +19,12 @@ export interface ComputeSample {
   runnerRss: number;
 }
 
+export type TimingStage = 'capture' | 'ocr' | 'queue' | 'generation' | 'targetCheck' | 'dispatch' | 'checkpoint';
+
 export interface RunMetrics {
+  timings?: Partial<Record<TimingStage, number[]>>;
+  decisionTimeouts?: number;
+  availableBytes?: number;
   /** Active wall time across play and report invocations. Null marks an unknown historical portion. */
   elapsedMs?: number | null;
   /** Successful decisions after shortening a prompt that exceeded the model's context. */
@@ -31,4 +38,18 @@ export interface RunMetrics {
   recentCompute: ComputeSample[];
   peakCpuPercent?: number;
   peakRunnerRss?: number;
+}
+
+export function decisionDelays(attempt: AttemptRecord) {
+  const seen = new Set<number>();
+  const model: number[] = [], rule: number[] = [];
+  for (const event of attempt.events) {
+    if (event.decisionNumber !== undefined) {
+      if (seen.has(event.decisionNumber)) continue;
+      seen.add(event.decisionNumber);
+    }
+    if (event.result !== 'applied' || event.action.type === 'wait' || !Number.isFinite(event.observationToInputMs)) continue;
+    (event.inference.source === 'rule' ? rule : model).push(event.observationToInputMs);
+  }
+  return { model, rule };
 }

@@ -1,4 +1,4 @@
-import { buildReplayIndex, getFollowUpRequests } from '../contracts/index.ts';
+import { verifyTrial, buildReplayIndex, getFollowUpRequests } from '../contracts/index.ts';
 import type { AttemptId, AttemptRecord, EventId, RunRecord, StallEvidence, StallTrialOutcome, StallTrialRole } from '../contracts/index.ts';
 import { describeStall, reviewForStall } from '../campaign/stall.ts';
 
@@ -53,16 +53,8 @@ export function summarizeStallTrials(run: RunRecord): StallTrialSummary[] {
     const summary: StallTrialSummary = groups.get(basisAttemptId) ?? {
       basisAttemptId, attempted: 0, recurred: 0, escaped: 0, advanced: 0, controls: 0, controlAdvanced: 0, inconclusive: 0, trials: [],
     };
-    const review = attempt.trialReview;
-    const events = (review?.eventIds ?? []).filter(id => replays.get(id)?.attemptId === attempt.id);
-    const ownedFrames = new Set(events.flatMap(id => [replays.get(id)!.before.id, replays.get(id)!.after.id]));
-    const matchingBasis = attempts.get(basisAttemptId)?.stallEvidence?.eventIds.some(id => {
-      const pair = replays.get(id);
-      return pair?.attemptId === basisAttemptId && pair.after.id === review?.basisFrameId;
-    });
-    const verified = matchingBasis && review?.inference.source === 'cloud' && new Set(events).size >= 2 &&
-      new Set(review.frameIds).size === 4 && review.frameIds.every(id => ownedFrames.has(id));
-    const outcome = verified ? review.outcome : 'inconclusive';
+    const { verified, events, review } = verifyTrial(attempts.get(basisAttemptId), attempt, replays);
+    const outcome = verified ? review!.outcome : 'inconclusive';
     summary.attempted++;
     if (outcome === 'inconclusive') summary.inconclusive++;
     if (role === 'open-route') {

@@ -47,7 +47,7 @@ export function EvidenceReplay({ runId, replay, reader }: ReplayProps) {
       </div>
       <details>
         <summary>Evidence details and downloads</summary>
-        <p>Model source · {event.inference.source} · Input latency {formatDurationMs(event.observationToInputMs)}</p>
+        <p>{event.inference.source === 'rule' ? 'Local ' + event.inference.rule : 'Model source · ' + event.inference.source} · Input latency {formatDurationMs(event.observationToInputMs)}</p>
         <div className="ff-actions">
           <a href={media.video} download={`${video.id}.${video.mimeType === 'video/mp4' ? 'mp4' : 'webm'}`} data-testid="download-replay-video">Download recording</a>
           <a href={media.before} download={`${before.id}.${before.mimeType === 'image/png' ? 'png' : 'jpg'}`} data-testid="download-before-frame">Before frame</a>

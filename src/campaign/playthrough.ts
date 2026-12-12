@@ -318,7 +318,7 @@ export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof pla
     const fromObjectives: GroundedGoal[] = objectives.map(goal => ({
       questionKey: 'objective:' + (landmarkKey(goal.text) || goal.text.toLowerCase()),
       description: playerStep + ' Follow this on-screen objective when available: “' + goal.text + '”',
-      observableOutcome: 'Record progress toward “' + goal.text + '” or a visible ending.', goalEvidence: goal,
+      observableOutcome: 'Record a visible change toward “' + goal.text + '” and the action that caused it.', goalEvidence: goal,
     }));
     const fromBindings: GroundedGoal[] = bindings.filter(b => !reservedKeys.has(b.key)).map(({ key, text, observationId }) => ({
       questionKey: 'binding:' + key,

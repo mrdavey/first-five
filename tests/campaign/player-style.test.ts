@@ -33,7 +33,7 @@ test('quick movement needs paired gameplay evidence and yields to strategic revi
   assert.equal(familiarMovement(attempt, frame, [0.02, 0]), undefined);
   assert.equal(familiarMovement(attempt, { ...frame, controlsChanged: true }, [0.02, 0.02]), undefined);
   assert.equal(familiarMovement(attempt, { ...frame, visibleText: ['Game over'] }, [0.02, 0.02]), undefined);
-  for (const e of attempt.events) e.inference = { ...e.inference, playMode: 'quick-move' };
+  for (const e of attempt.events) e.inference = { source: 'device', route: 'device-preferred', durationMs: 1, playMode: 'quick-move' };
   assert.equal(familiarMovement(attempt, frame, [0.02, 0.02]), undefined);
 });
 

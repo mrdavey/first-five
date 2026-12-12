@@ -31,6 +31,7 @@ export interface VisibleControl { label: string; x: number; y: number; color?: s
 export interface CapturedObservation {
   /** Local spatial sample for detecting movement stalls. Never sent to model requests. */
   sceneSample?: string;
+  timing?: { captureMs: number; ocrMs?: number };
   markers?: { color: string; goal: string; x: number; y: number; goalX: number; goalY: number; tolerance: number };
   /** Visible instructions, status and captions. Text alone does not imply a clickable control. */
   visibleText?: string[];
@@ -242,7 +243,7 @@ export type BridgeRequest = {
   [Method in BridgeMethod]: {
     version: typeof CONTROLLER_BRIDGE_VERSION;
     method: Method;
-    args: Parameters<ControllerBridge[Method]>;
+    args: Method extends 'saveRun' ? [RunRecord | string, number | null] : Parameters<ControllerBridge[Method]>;
   };
 }[BridgeMethod];
 

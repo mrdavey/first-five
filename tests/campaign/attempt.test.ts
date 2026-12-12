@@ -34,6 +34,7 @@ function createHarness(
     reviewProgress?: (request: Extract<InferenceRequest, { purpose: 'review-progress' }>) => Promise<InferenceReply>;
     failureScreen?: () => string | undefined;
     sample?: () => string;
+    markers?: () => import('../../src/contracts/index.ts').CapturedObservation['markers'];
     visibleText?: string[] | (() => string[]);
     controls?: import('../../src/contracts/index.ts').VisibleControl[] | (() => import('../../src/contracts/index.ts').VisibleControl[]);
     onPlan?: (request: Extract<InferenceRequest, { purpose: 'plan' }>, signal?: AbortSignal) => unknown;
@@ -75,6 +76,7 @@ function createHarness(
         },
         evidence,
         ...(hooks.sample ? { sceneSample: hooks.sample() } : {}),
+        ...(hooks.markers ? { markers: hooks.markers() } : {}),
         startControl: hooks.startControl, visibleControls: typeof hooks.controls === 'function' ? hooks.controls() : hooks.controls,
         visibleText: (typeof hooks.visibleText === 'function' ? hooks.visibleText() : hooks.visibleText) ?? ['Press ArrowLeft to move left. Press ArrowRight to move right. Press Space to jump.'],
         image: { mimeType: 'image/png', base64: Buffer.from(boardState).toString('base64') },
@@ -995,10 +997,12 @@ test('progression discovery consults the model after each input even if a reply 
 test('default playthrough chooses new objectives from completed evidence and independently retries a visible failure once', async () => {
   let tries = 0;
   let retryAfterFirstFailure = false;
+  let decisions = 0;
   const contexts: Array<NonNullable<Extract<InferenceRequest, { purpose: 'plan' }>['input']['playthrough']>> = [];
   const runSessions = new Set<string>();
   const { campaign } = createHarness(({ input }) => {
     assert.ok(input.progression);
+    decisions++;
     return reply({ state: 'playing', then: 'observe', move: 'Space', seen: 'The central chamber is open.', advance: true });
   }, {
     controls: [{ label: 'Try again', x: 0.3, y: 0.8 }],
@@ -1030,6 +1034,8 @@ test('default playthrough chooses new objectives from completed evidence and ind
     assert.ok(a.outcome.observedOutcome.includes('Connection lost.'));
     assert.equal(a.events.at(-1)?.recovery, 'visible-retry-control');
   }
+  assert.equal(decisions, 5, 'a retry never requests a model reply');
+  assert.ok(run.attempts.every(a => a.events.at(-1)?.inference.source === 'rule'));
   assert.equal(retryAfterFirstFailure, true);
   assert.equal(runSessions.size, 5);
 });
@@ -1174,7 +1180,7 @@ test('second discovery reads a moving guide, practices its directions, exits, an
   assert.deepEqual(first?.events.map(e => e.action), [{ type: 'click', x: 0.25, y: 0.5 }]);
   assert.deepEqual(second?.events.map(e => e.action), [{ type: 'click', x: 0.3, y: 0.5 },
     { type: 'key', key: 'j', holdMs: 500 }, { type: 'click', x: 0.8, y: 0.8 }]);
-  assert.ok(second.events.every(e => e.playState === 'other'));
+  assert.ok(second.events.every(e => e.playState === 'other' && e.inference.source === 'rule'));
   assert.equal(second.outcome?.stopReason, 'completed');
   assert.deepEqual(second.observedObjectives, [{ text: goal, observationId: second.events[1]!.afterObservationId }]);
   assert.deepEqual(run.scenarios.find(s => s.kind === 'scored')?.goalEvidence, second.observedObjectives[0]);
@@ -1333,6 +1339,7 @@ test('a slow decision is cancelled and retried once on a fresh frame, ignoring l
     const run = await campaign.start(game, { signal: new AbortController().signal });
     const attempt = scoredAttempt(run);
     assert.equal(attempt.decisions, 2);
+    assert.equal(attempt.decisionTimeouts, alwaysSlow ? 2 : 1);
     assert.equal(attempt.outcome?.stopReason, alwaysSlow ? 'model-error' : 'completed');
     assert.equal(new Set(frames).size, 2);
     late.resolve(reply({ type: 'act', action: { type: 'key', key: 'Enter' }, expectedChange: 'Open.' }));
@@ -1533,4 +1540,24 @@ test('two ineffective travel inputs force a full review and another direction wi
   const third = attempt.events[2]!.action;
   assert.ok(third.type === 'key' && third.key !== 'ArrowRight');
   assert.equal(attempt.stallEvidence, undefined);
+});
+
+test('confirmed travel rechecks the target after each local step and returns to the player after two', async () => {
+  let x = 20, requests = 0;
+  const { campaign } = createHarness(({ input }) => {
+    if (!input.discovery) requests++;
+    return reply({ state: 'playing', move: 'ArrowRight', then: 'observe', seen: 'Garden', advance: true });
+  }, {
+    visibleText: ['Move with the arrow keys.', 'Goal: Reach the red flag.'],
+    markers: () => ({ x, y: 10, goalX: 200, goalY: 10, color: 'pink', goal: 'red', tolerance: 2 }),
+    onOpen() { x = 20; },
+    onExecute(_, execution) { x += 10; return execution; },
+  });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1, maxDecisionsPerAttempt: 4 } },
+    { signal: new AbortController().signal });
+  const attempt = scoredAttempt(run);
+  assert.equal(requests, 2);
+  assert.deepEqual(attempt.events.map(e => e.inference.source), ['device', 'rule', 'rule', 'device']);
+  assert.ok(attempt.events.every(e => e.beforeObservationId !== e.afterObservationId && e.afterObservationId));
+  assert.equal(attempt.milestones?.[0]?.eventId, attempt.events[0]!.id);
 });

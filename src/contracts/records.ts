@@ -137,9 +137,9 @@ export interface InferenceTrace {
 }
 
 export type ImageMimeType = 'image/jpeg' | 'image/png';
-export type EvidenceFile =
+export type EvidenceFile = { bytes?: number } & (
   | { id: EvidenceId; attemptId: AttemptId; kind: 'frame'; mimeType: ImageMimeType }
-  | { id: EvidenceId; attemptId: AttemptId; kind: 'video'; mimeType: 'video/webm' | 'video/mp4' };
+  | { id: EvidenceId; attemptId: AttemptId; kind: 'video'; mimeType: 'video/webm' | 'video/mp4' });
 
 export interface Observation {
   /** Optional version declared by the game server on its entry document. */
@@ -155,6 +155,8 @@ export interface Observation {
 }
 
 export interface ActionExecution {
+  targetCheckMs?: number;
+  dispatchMs?: number;
   actionId: ActionId;
   startedAt: string;
   /** Milliseconds from the first playable frame of the actual attempt recording. */
@@ -163,6 +165,14 @@ export interface ActionExecution {
   result: 'applied' | 'failed' | 'cancelled' | 'stale';
   detail?: string;
 }
+
+export type ActionTrace = InferenceTrace | {
+  route: 'local';
+  source: 'rule';
+  rule: 'retry' | 'guide' | 'travel';
+  durationMs: 0;
+  playMode?: never;
+};
 
 export interface ActionEvent extends ActionExecution {
   id: EventId;
@@ -183,7 +193,7 @@ export interface ActionEvent extends ActionExecution {
   learnedFromEvent?: EventId;
   recovery?: 'visible-start-control' | 'visible-retry-control';
   observedChange?: string;
-  inference: InferenceTrace;
+  inference: ActionTrace;
 }
 
 export type AttemptStopReason =
@@ -253,6 +263,7 @@ export interface AttemptRecord {
   observedObjectives?: Array<{ text: string; observationId: ObservationId }>;
   learnedFrom?: AttemptId[];
   menuRoutes?: Array<{ screen: string; action: GameAction; eventId: EventId }>;
+  decisionTimeouts?: number;
   invalidReplies?: number;
   /** Validation category of the latest rejected player reply. Never stores the raw reply. */
   lastInvalidDecision?: { number: number; reason: string };

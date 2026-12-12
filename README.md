@@ -32,7 +32,7 @@ On a direct start, First Five plays twice to learn the controls. It then uses a 
 
 The report shows where play ended, which controls went untried, and which observations still need investigation. When the game displays a final score or a win or loss, you can inspect the frame it came from.
 
-Gemini Nano 4 in desktop Chrome handles on-device play. Cloud Gemini investigates and writes the report through Firebase AI Logic. **Frame sharing** is on by default for cloud fallback and analysis. Turn it off before starting to keep screenshots on your machine. Cloud Gemini still receives text summaries. Videos always stay local.
+Gemini Nano 4 in desktop Chrome handles on-device play. Cloud Gemini investigates and writes the report through Firebase AI Logic. **Frame sharing** is on by default for cloud fallback and analysis. Turn it off before starting to keep screenshots on your machine. If the device is unavailable, private play stays in setup. Start again when Chrome is ready. Cloud Gemini still receives text summaries. Videos always stay local.
 
 ## Run your first playtest
 
@@ -60,6 +60,6 @@ Give an agent with access to this checkout the following prompt.
 
 ## Development
 
-Run `npm run verify` for type checks, lint, unit tests, the production build, and recorded Chrome playtests. The tests use deterministic model responses and require no Firebase credentials. GitHub runs `npm run verify:ci` for types, lint, unit tests, and the build. [Architecture](docs/architecture.md) · [Verification and troubleshooting](docs/setup.md#verify-your-setup) · [Reliability and performance plan](docs/plans/playtest-reliability.md)
+Run `npm run verify` for type checks, lint, unit tests, the production build, and recorded Chrome playtests. The tests use deterministic model responses and require no Firebase credentials. GitHub runs `npm run verify:ci` for types, lint, unit tests, and the build, then checks fixtures and deterministic Chrome campaigns. See the [local benchmark guide](tests/fixtures/README.md#paired-device-benchmark) to measure play with the installed device model. [Architecture](docs/architecture.md) · [Verification and troubleshooting](docs/setup.md#verify-your-setup) · [Reliability and performance plan](docs/plans/playtest-reliability.md)
 
 Built for the **Firebase Hybrid AI Hackathon (#BuildHybridAI 2026)**. [Submission](docs/submission/devpost-description.md) · [Third-party notices](docs/submission/third-party-notices.md) · [Apache License 2.0](LICENSE)

@@ -143,3 +143,81 @@ test('historical duration requires corroborated timestamps and survives a later 
   assert.equal(savedElapsedMs({ ...run, metrics: { ...run.metrics, elapsedMs: null } }), null);
   assert.equal(formatRunTime(null), 'Unavailable');
 });
+
+test('stage samples are bounded and disk warnings require observed recording sizes', async () => {
+  const { recordTiming, recordingEstimate } = await import('../../src/controller/metrics.ts');
+  const metrics = emptyMetrics();
+  for (let i = 0; i < 130; i++) recordTiming(metrics, 'capture', i);
+  recordTiming(metrics, 'capture', NaN);
+  assert.equal(metrics.timings!.capture!.length, 120);
+  assert.equal(metrics.timings!.capture![0], 10);
+  const run = structuredClone(RUN_EXAMPLES.completed);
+  run.limits.scoredAttempts = 20;
+  assert.equal(recordingEstimate(run, 1), undefined);
+  for (const a of run.attempts) for (const file of a.evidence) file.bytes = 100;
+  assert.ok(recordingEstimate(run, 500)?.low);
+  assert.equal(recordingEstimate(run, 100_000)?.low, false);
+});
+
+test('optional reviews wait for live input and can be cancelled independently', async () => {
+  const bridge = { ...createMemoryRunStore(), readHostCounters: async () => host } as ControllerBridge;
+  const active = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const adapter: InferenceAdapter = {
+    async prepareDevice() { return { state: 'ready' }; },
+    async generate(request) {
+      calls.push(request.purpose);
+      if (request.purpose === 'play') await active.promise;
+      return { output: {}, trace: { source: 'device', route: 'device-preferred', durationMs: 1 } };
+    },
+  };
+  const options = { signal: new AbortController().signal };
+  const result = await withRunMetrics(bridge, adapter, options, async (ports, model) => {
+    const playing = model.generate({ purpose: 'play', route: 'device-preferred', allowCloudFrames: false, input: {
+      scenario: RUN_EXAMPLES.completed.scenarios[0]!, history: [], image: { base64: 'AA==', mimeType: 'image/png' },
+    } });
+    const review = { purpose: 'review-controls', route: 'device-preferred', allowCloudFrames: false,
+      input: { observations: [], uncertainties: [] } } satisfies InferenceRequest;
+    const stop = new AbortController();
+    const dropped = model.generate(review, stop.signal);
+    const pending = model.generate(review);
+    stop.abort();
+    await assert.rejects(dropped);
+    assert.deepEqual(calls, ['play']);
+    active.resolve();
+    await Promise.all([playing, pending]);
+    await ports.saveRun(RUN_EXAMPLES.setup, null);
+    return RUN_EXAMPLES.setup;
+  }, 'start');
+  assert.deepEqual(calls, ['play', 'review-controls']);
+  assert.equal(result.metrics!.timings?.generation?.length, 1);
+  assert.equal(result.metrics!.requests['review-controls']?.device, 1);
+});
+
+test('verified throughput deduplicates questions and samples only the first scored input per decision', async () => {
+  const { measurePlay, p95 } = await import('../../src/investigator/performance.ts');
+  const run = structuredClone(RUN_EXAMPLES.reporting);
+  const scored = run.attempts.at(-2)!;
+  for (const attempt of [scored, run.attempts.at(-1)!]) {
+    const scenario = run.scenarios.find(s => s.id === attempt.scenarioId)!;
+    scenario.targetKey = 'Shift';
+    const event = attempt.events[0]!;
+    event.action = { type: 'key', key: 'Shift' };
+    event.playState = 'gameplay';
+    event.decisionNumber = 1;
+  }
+  const first = scored.events[0]!;
+  scored.events.push({ ...first, id: 'event_batch', observationToInputMs: 9000 },
+    { ...first, id: 'event_stale', result: 'stale', decisionNumber: 2 },
+    { ...first, id: 'event_wait', action: { type: 'wait', durationMs: 100 }, decisionNumber: 3 },
+    { ...first, id: 'event_local', decisionNumber: 4, observationToInputMs: 41,
+      inference: { source: 'rule', route: 'local', rule: 'travel', durationMs: 0 } });
+  const metrics = measurePlay(run, 120000);
+  assert.equal(metrics.questions, 1);
+  assert.equal(metrics.perMinute, 0.5);
+  assert.equal(metrics.stale, 1);
+  assert.deepEqual(metrics.model, [first.observationToInputMs]);
+  assert.deepEqual(metrics.rule, [41]);
+  assert.equal(p95([]), null);
+  assert.equal(measurePlay(run, null).perMinute, null);
+});

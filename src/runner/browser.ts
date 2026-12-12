@@ -8,7 +8,7 @@ import { findStartControl, isCanvasMenuCaption, isClockCaption } from '../game-c
 import { readGameInterface, readVisibleResult, resultFromCanvas } from './visible-result.ts';
 import { classifyVisibleFailure } from '../contracts/visible-failure.ts';
 import { viewportTargetChanged } from './stale-input.ts';
-import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, stat, statfs, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Browser, BrowserContext, Page } from 'playwright';
@@ -52,9 +52,10 @@ class Attempt {
   visibleLabels = '';
   nextTextRead = 0;
   confirmCanvasResult = false;
+  recoveryFrame = false;
   /** Chrome’s first recorded frame on the same monotonic clock as input timing. */
   firstFrameTime?: number;
-  latest?: { id: ObservationId; time: number; png: Buffer };
+  latest?: { id: ObservationId; time: number; png: Buffer; pixels?: PNG };
   afterAction?: ActionId;
 
   constructor(input: OpenAttempt, root: string) {
@@ -156,6 +157,11 @@ export class ChromeRunner implements BrowserRunner {
     this.audioExtension = audioExtension;
     this.browser = browser;
     this.root = root;
+  }
+
+  async availableBytes() {
+    const { bavail, bsize } = await statfs(this.root);
+    return bavail * bsize;
   }
 
   async setGameMuted(runId: RunId, muted: boolean): Promise<void> {
@@ -292,6 +298,8 @@ export class ChromeRunner implements BrowserRunner {
     const time = performance.now();
     const capturedAt = new Date().toISOString();
     const buffer = await page.screenshot({ type: 'png', timeout: 3_000 });
+    const captureMs = performance.now() - time;
+    let ocrMs: number | undefined;
     if (URL.parse(page.url())?.origin !== attempt.origin) throw new Error('The game left its original origin.');
     if (attempt.webglAvailable === undefined && typeof page.evaluate === 'function') {
       attempt.webglAvailable = await page.evaluate(() => {
@@ -310,7 +318,7 @@ export class ChromeRunner implements BrowserRunner {
       pageErrorCount: attempt.pageErrorCount,
       ...(attempt.webglAvailable !== undefined ? { webglAvailable: attempt.webglAvailable } : {}),
     };
-    const evidence = { id: createId('evidence'), kind: 'frame', attemptId: attempt.id, mimeType: 'image/png' } as const;
+    const evidence = { id: createId('evidence'), kind: 'frame', attemptId: attempt.id, mimeType: 'image/png', bytes: buffer.length } as const;
     const [domResult, ui] = await Promise.all([
       attempt.readResultScreen ? page.evaluate(readVisibleResult).catch(() => undefined) : undefined,
       page.evaluate(readGameInterface).catch(() => ({ controls: [], hasCanvas: false, text: [] })),
@@ -320,20 +328,24 @@ export class ChromeRunner implements BrowserRunner {
     const scanCanvas = ui.hasCanvas;
     let captionsComplete = !scanCanvas;
     let result = domResult;
-    if (!attempt.stop.signal.aborted && scanCanvas && (time >= attempt.nextTextRead || attempt.confirmCanvasResult)) {
+    const priority = attempt.confirmCanvasResult || attempt.recoveryFrame;
+    const readText = !attempt.stop.signal.aborted && scanCanvas && (time >= attempt.nextTextRead || priority);
+    const pixels = targets.length || attempt.readResultScreen || readText ? PNG.sync.read(buffer) : undefined;
+    if (readText) {
       attempt.nextTextRead = time + 1_000;
-      const captions = await this.screenText.read(buffer, viewport.width, viewport.height);
+      const recognition = performance.now();
+      const captions = await this.screenText.read(buffer, viewport.width, viewport.height, pixels, priority);
+      if (captions) ocrMs = performance.now() - recognition;
       captionsComplete = captions !== undefined;
       // A confirmation capture may arrive inside the usual OCR throttle. Read the new pixels
       // before confirming a canvas result or score; never carry a score forward to a different frame.
       const canvasResult = !domResult && attempt.readResultScreen && captions ? resultFromCanvas(captions) : undefined;
-      attempt.confirmCanvasResult = !!canvasResult;
+      attempt.confirmCanvasResult = !!canvasResult || (priority && !captionsComplete);
       result ??= canvasResult;
       visibleText.push(...(captions ?? []).map(c => c.label));
       targets.push(...(captions ?? []).filter(c => isCanvasMenuCaption(c.label) && !ui.controls.some(other => other.label === c.label &&
         Math.abs(other.x - c.x) < 0.03 && Math.abs(other.y - c.y) < 0.03)));
     }
-    const pixels = targets.length || attempt.readResultScreen ? PNG.sync.read(buffer) : undefined;
     const visibleControls = pixels ? describeControlSurfaces(targets, pixels) : [];
     const sceneSample = attempt.readResultScreen && pixels
       ? Buffer.from(sampleLuminance(pixels.data, pixels.width, pixels.height)).toString('base64') : undefined;
@@ -350,10 +362,11 @@ export class ChromeRunner implements BrowserRunner {
       ...(!attempt.latest && attempt.gameVersion ? { gameVersion: attempt.gameVersion } : {}), ...(visibleFailure ? { visibleFailure } : {}), ...(result ? { result } : {}) };
     await writeFile(join(attempt.media, evidence.id + '.png'), buffer, { flag: 'wx', mode: 0o600 });
     await attempt.log({ type: 'frame', observation, evidence, afterActionId: attempt.afterAction, diagnostics });
-    attempt.latest = { id: observation.id, time, png: buffer };
+    attempt.recoveryFrame = !!visibleFailure;
+    attempt.latest = { id: observation.id, time, png: buffer, pixels };
     attempt.afterAction = undefined;
     return {
-      evidence,
+      evidence, timing: { captureMs, ocrMs },
       observation,
       ...(sceneSample && pixels ? { sceneSample, markers: locateMarkers(pixels, visibleText) } : {}),
       image: { mimeType: 'image/png', base64: buffer.toString('base64') },
@@ -386,16 +399,20 @@ export class ChromeRunner implements BrowserRunner {
       try {
         const checkTarget = execution.observationToInputMs >= 400 && action.type !== 'wait';
         const stale = checkTarget && viewportTargetChanged(attempt.latest.png,
-          await page.screenshot({ type: 'png', timeout: 3_000 }), action);
+          await page.screenshot({ type: 'png', timeout: 3_000 }), action, attempt.latest.pixels);
         attempt.stop.signal.throwIfAborted();
+        if (checkTarget) execution.targetCheckMs = performance.now() - started;
         if (stale) {
+          attempt.recoveryFrame = true;
           execution.result = 'stale';
           execution.detail = 'The target or scene changed while deciding. Observe it again before acting.';
         } else {
           execution.observationToInputMs = Math.max(0, Math.round(performance.now() - attempt.latest.time));
           execution.videoOffsetMs = attempt.videoOffset(performance.now());
           execution.startedAt = new Date().toISOString();
+          const dispatch = performance.now();
           await apply(page, action, attempt.stop.signal);
+          if (action.type !== 'wait') execution.dispatchMs = performance.now() - dispatch;
         }
         attempt.stop.signal.throwIfAborted();
       } catch (error) {
@@ -429,8 +446,9 @@ export class ChromeRunner implements BrowserRunner {
       }
       if (page && attempt.recording) {
         await page.screencast.stop();
-        if (!(await stat(join(attempt.media, attempt.video.id + '.webm'))).size) throw new Error('Empty attempt video.');
-        video = attempt.video;
+        const { size } = await stat(join(attempt.media, attempt.video.id + '.webm'));
+        if (!size) throw new Error('Empty attempt video.');
+        video = { ...attempt.video, bytes: size };
       }
     } finally {
       await attempt.context?.close();

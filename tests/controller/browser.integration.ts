@@ -873,11 +873,13 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
       await page.locator('summary').filter({ hasText: 'Frame sharing' }).tap();
       await page.getByLabel('Share selected game frames with Cloud Gemini').uncheck();
       await page.getByRole('button', { name: 'Start playtest' }).tap();
-      await page.getByTestId('fallback-notice').waitFor({ state: 'visible' });
-      assert.match(
-        await page.getByTestId('fallback-notice').innerText(),
-        /never sent to Cloud Gemini/,
-      );
+      const setupAlert = page.getByTestId('failure-retry-banner');
+      await setupAlert.waitFor({ state: 'visible' });
+      assert.match(await setupAlert.innerText(), /screenshot was not sent to the cloud/i);
+      assert.equal(await page.getByLabel('Game URL').inputValue(), 'http://localhost:4173/tap-a');
+      assert.equal(await page.getByLabel('Share selected game frames with Cloud Gemini').isChecked(), false);
+      assert.ok(await page.getByRole('button', { name: 'Start playtest' }).isEnabled());
+      assert.equal(await page.getByTestId('retry-report-button').count(), 0);
 
       await page.getByRole('button', { name: 'New playtest' }).click();
       await page.locator('summary').filter({ hasText: 'Frame sharing' }).click();
@@ -917,8 +919,12 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
       await playCoverage.focus();
       await page.keyboard.press('Enter');
       await page.getByText(/2 of 3 sessions with a recorded outcome/).waitFor();
-      await page.locator('summary').filter({ hasText: 'Unverified goals' }).click();
-      await page.getByText('The player tile appears one column to the right.', { exact: true }).waitFor();
+      await page.locator('summary').filter({ hasText: 'Questions answered' }).press('Enter');
+      const unplayed = page.getByRole('listitem').filter({ hasText: 'Move one tile right.' });
+      assert.match(await unplayed.innerText(), /untested/i);
+      assert.equal(await unplayed.getByRole('button').count(), 0, 'a missing input cannot have a verified replay');
+      const inconclusive = page.getByRole('listitem').filter({ hasText: 'Open Help and click Close.' });
+      assert.match(await inconclusive.innerText(), /inconclusive/i);
 
       // 4. Reopen saved failed run (`run_example`) and click Retry Report!
       const savedSelect = page.getByLabel('Recent runs');

@@ -2,7 +2,47 @@
 
 Given a game URL, First Five should reach a meaningful mechanic, test it, and show the developer what happened with a replay. When it cannot answer a question, the report should say what remains untested and why.
 
-This is proposed work following the [adaptive playtesting plan](adaptive-playtesting.md). Each numbered item is a separately testable change. Start with **1. Reproduce the failures**, then ship the report and setup fixes before tuning player speed.
+This follows the [adaptive playtesting plan](adaptive-playtesting.md). Checked items track implementation. Release checks remain separate.
+
+## Implementation and measurements · 13 December 2026
+
+The [local benchmark guide](../../tests/fixtures/README.md#paired-device-benchmark) describes how to reproduce the runs. The paired harness and CI checks landed in `0b4756b`, report and setup checks in `fccebb3`, and player changes in `d64badc`. The measurements below compare the original player at `cb21ede` with the working build based on `d64badc`, including the local travel and retry rules. These were development runs. Later changes tightened evidence matching and added timeout counts.
+
+Each row covers one player, two discovery plays and three scored rounds per game. Both runs used the same visit seeds on an M1 Max, Chrome 159.0.8154.58 and device model 2025.8.8.1141. The endpoint was the checkpoint after local play. The local audit checked the findings. Both runs detected the planted error with no false findings, stale actions or tester stops in the nine scored rounds. Decision timeout counts were unavailable. The same evaluator recomputed question counts from each saved history. Earlier records have less evidence.
+
+| Local run | Healthy wins | Fault reached | Keyboard wins | Verified questions / active time | Questions/min | Model p95 | Local rule p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Baseline · `device-beDi1L` | 2/3 | 3/3 | 0/3 | 2 / 248.4 s | 0.48 | 3,112 ms (57 inputs) | No samples |
+| Updated · `device-pdk2nK` | 2/3 | 3/3 | 2/3 | 7 / 293.6 s | 1.43 | 5,433 ms (41 inputs) | 351 ms (11 inputs) |
+
+The updated run took longer and missed the latency target. Host load varied substantially. These small samples cannot establish a speed improvement or a preferred concurrency setting. The three local retries on the faulty twin took at most 57 ms each from frame to input. Each faulty campaign retained six citations, two per scored play.
+
+The two-player run (`device-W4BeRR`) had 3/3 healthy wins and reached the failure 3/3 times. Its keyboard campaign timed out during discovery. A separate keyboard retry (`device-NmdWMy`) finished with one win, one time limit and one model error. Four decisions timed out across discovery and scored play. Five model inputs had a p95 of 17,570 ms. Four local rule inputs had a p95 of 346 ms. The retry answered two questions in 297.5 s. Both discovery attempts reached the time limit. Exclude the interrupted run from rate comparisons. The manual queue now stays at one player after a solo timeout or model or browser failure.
+
+Auto (`device-7AiD71`) won 3/3 healthy rounds and 1/3 keyboard rounds. It reached the planted failure in 2/3 rounds and produced one finding with four citations. The other relay round was a loss. Both remaining keyboard rounds hit the time limit. Across nine scored rounds the local audit found no false findings or stale inputs. One decision timed out during the campaign. Auto answered six questions in 651.1 s (0.55 per minute). Model p95 was 18,025 ms across 26 inputs. Rule p95 was 1,001 ms across ten inputs.
+
+The benchmark made no live cloud requests. All 22 finding citations across the original, updated, two-player and Auto relay campaigns resolved to applied inputs with paired screenshots and recorded video.
+
+### Local verification
+
+TypeScript, lint, the production build and seven fixture checks passed. Across the integrated checks and targeted reruns, 278 of 279 tests passed. The Chrome demonstration audio test timed out waiting for playback to end. In a standalone Chrome page the audio clock stayed at 5.3 ms for over 11 seconds despite reporting a running context. Retest on a host with functioning audio before release. The production build also reported a 649 kB JavaScript chunk before gzip.
+
+### Checkpoint cost
+
+Median milliseconds for five complete Chrome-to-store updates after an initial write, with 12 actions per finished attempt. The test changes the revision and reuses unchanged evidence. A first save and edits to earlier attempts still send the full changed records.
+
+| Finished attempts | Original full objects | JSON with unchanged attempt IDs |
+| --- | --- | --- |
+| 20 | 68.2 | 6.5 |
+| 100 | 286.9 | 16.4 |
+| 200 | 566.5 | 28.1 |
+| 500 | 1,426.6 | 70.9 |
+
+SQLite writes took about 3 ms at 20 attempts and 47 ms at 500. The bridge accounted for most of the original cost. Keep the existing database schema and atomic writes. Revisit storage if profiling a real campaign shows that writes still delay play.
+
+### Release status
+
+Keep the current Auto default. The 20 independent held-out campaigns per twin, controlled cold and warm timings, live cloud evaluation and comparison with human playtest notes remain open. Deterministic Chrome checks use model stand-ins. The device benchmark keeps images local and ends before cloud reporting or cloud follow-ups.
 
 ## Starting evidence
 
@@ -21,9 +61,9 @@ The 12 December 2026 review used revision `ce2f824`. The full verification suite
 
 ### 1. Reproduce the failures
 
-- [ ] Extend the [paired relay test](../../tests/e2e/randomized-playthrough.integration.ts) and [fixtures](../../tests/fixtures/README.md) with reusable seeded campaigns. Feed deterministic SDK replies through the real adapter for selector tests. Keep the existing pixel-based player as a check on the runner and evidence pipeline.
-- [ ] Add an opt-in campaign benchmark using the installed Chrome model and the existing [device probe](../../tools/hybrid-probe/run.mjs) setup. Reproduce the review with seeds `76753 × visit number` starting at one, including discovery, one player, no hints, 14 decisions or 60 seconds per scored play, and zero follow-ups. Keep seeds and expected results out of player inputs.
-- [ ] Save a local baseline before changing behavior. Record revision, machine, Chrome and model versions, fixture version, seeds, settings, elapsed time, stop reasons, actions and evidence IDs. Isolate histories between variants. Keep recordings, profiles and credentials outside Git.
+- [x] Extend the [paired relay test](../../tests/e2e/randomized-playthrough.integration.ts) and [fixtures](../../tests/fixtures/README.md) with reusable seeded campaigns. Feed deterministic SDK replies through the real adapter for selector tests. Keep the existing pixel-based player as a check on the runner and evidence pipeline.
+- [x] Add an opt-in campaign benchmark using the installed Chrome model and the existing [device probe](../../tools/hybrid-probe/run.mjs) setup. Reproduce the review with seeds `76753 × visit number` starting at one, including discovery, one player, no hints, 14 decisions or 60 seconds per scored play, and zero follow-ups. Keep seeds and expected results out of player inputs.
+- [x] Save a local baseline before changing behavior. Record revision, machine, Chrome and model versions, fixture version, seeds, settings, elapsed time, stop reasons, actions and evidence IDs. Isolate histories between variants. Keep recordings, profiles and credentials outside Git.
 
 **Done when** the harness distinguishes a missed mechanic, a reached failure, a correct finding, a false finding and a tester stop. Capture the current failures as observations. Land each failing regression case with its fix so the main suite stays green.
 
@@ -33,24 +73,24 @@ Items 2–4 can ship independently after item 1. Use the same evidence rules for
 
 ### 2. Validate every finding and compute report totals locally
 
-- [ ] In [play-coverage.ts](../../src/investigator/play-coverage.ts) and [investigator.ts](../../src/investigator/investigator.ts), validate every cited event against its applied action, visible target or rule, and paired result. Keep replay ownership checks. Remove the shortcut that treats inclusion in the cloud frame set as proof of a claim.
-- [ ] Reject unrelated claims. Keep plausible visual discrepancies as leads until a repeated observation or independent check supports them. Preserve the existing local path for explicit recurring errors. Use the existing bounded correction attempt, then fall back to verified facts if a draft still conflicts.
-- [ ] Build the numeric summary from [round-results.ts](../../src/investigator/round-results.ts). Give the model a separate role explaining supported observations. Use the same facts in the detailed report, brief and prior-run comparison.
+- [x] In [play-coverage.ts](../../src/investigator/play-coverage.ts) and [investigator.ts](../../src/investigator/investigator.ts), validate every cited event against its applied action, visible target or rule, and paired result. Keep replay ownership checks. Remove the shortcut that treats inclusion in the cloud frame set as proof of a claim.
+- [x] Reject unrelated claims. Keep plausible visual discrepancies as leads until a repeated observation or independent check supports them. Preserve the existing local path for explicit recurring errors. Use the existing bounded correction attempt, then fall back to verified facts if a draft still conflicts.
+- [x] Build the numeric summary from [round-results.ts](../../src/investigator/round-results.ts). Give the model a separate role explaining supported observations. Use the same facts in the detailed report, brief and prior-run comparison.
 
 **Done when** the fabricated shop claim fails with sharing both on and off, a valid citation cannot hide an unrelated second citation, and a three-win draft displays two wins and one loss. The faulty twin still yields a replayable finding. Retry uses the same attempts and comparison.
 
 ### 3. Track the answer to each question
 
-- [ ] Give new [scenario records](../../src/contracts/records.ts) an explicit evidence requirement derived from [groundedGoalOptions](../../src/campaign/playthrough.ts). Derive an answer per scenario ID from finished attempts and retain the supporting event and observation IDs. Keep game result, tester stop and question status independent.
-- [ ] Require a paired gameplay input for a key trial, a cited visible change for a milestone, and a matching recurrence or verified recovery for a reproduction. Record inconclusive evidence separately. Only an explicit ending question can be answered by an ending alone.
-- [ ] Share one evaluator across planning, coverage, [report briefs](../../src/investigator/report-brief.ts) and [review](../../src/controller/RunEvidence.tsx). Keep existing reports readable. For legacy goals with insufficient evidence, show uncertainty.
+- [x] Give new [scenario records](../../src/contracts/records.ts) an explicit evidence requirement derived from [groundedGoalOptions](../../src/campaign/playthrough.ts). Derive an answer per scenario ID from finished attempts and retain the supporting event and observation IDs. Keep game result, tester stop and question status independent.
+- [x] Require a paired gameplay input for a key trial, a cited visible change for a milestone, and a matching recurrence or verified recovery for a reproduction. Record inconclusive evidence separately. Only an explicit ending question can be answered by an ending alone.
+- [x] Share one evaluator across planning, coverage, [report briefs](../../src/investigator/report-brief.ts) and [review](../../src/controller/RunEvidence.tsx). Keep existing reports readable. For legacy goals with insufficient evidence, show uncertainty.
 
 **Done when** a click-only win leaves Shift untested, a repeated transfer failure answers its reproduction question, and two scenarios with the same wording can have different answers. Reopening and retrying preserve those answers.
 
 ### 4. Fail early when private play is unavailable
 
-- [ ] After device preparation in [campaign startup](../../src/campaign/index.ts), check whether visual play has a permitted inference route before opening a game. With sharing off and no ready device, preserve setup and offer a retry from a user gesture. Keep authorized fallback and text-only report retries working.
-- [ ] Update the [privacy campaign](../../tests/e2e/campaign.integration.ts) to exercise recovery and the separate sharing-enabled path.
+- [x] After device preparation in [campaign startup](../../src/campaign/index.ts), check whether visual play has a permitted inference route before opening a game. With sharing off and no ready device, preserve setup and offer a retry from a user gesture. Keep authorized fallback and text-only report retries working.
+- [x] Update the [privacy campaign](../../tests/e2e/campaign.integration.ts) to exercise recovery and the separate sharing-enabled path.
 
 **Done when** unavailable private play opens zero games, spends zero attempts and sends zero screenshots. Retrying after recovery starts discovery once with the original URL and settings.
 
@@ -60,22 +100,22 @@ Use item 3 to measure the effect of each change. Keep fixture names, colors, boa
 
 ### 5. Learn from pointer interactions
 
-- [ ] Carry the selector's `interaction` result from [adapter.ts](../../src/inference/adapter.ts) through [attempt.ts](../../src/campaign/attempt.ts). Resolve gameplay from the current scene, visible target and after-frame. Exclude navigation, retries, stale clicks and hover-only changes.
-- [ ] Save a bounded [action lesson](../../src/campaign/exploration.ts) with the original input and paired observations. Reacquire the target on a fresh layout.
+- [x] Carry the selector's `interaction` result from [adapter.ts](../../src/inference/adapter.ts) through [attempt.ts](../../src/campaign/attempt.ts). Resolve gameplay from the current scene, visible target and after-frame. Exclude navigation, retries, stale clicks and hover-only changes.
+- [x] Save a bounded [action lesson](../../src/campaign/exploration.ts) with the original input and paired observations. Reacquire the target on a fresh layout.
 
 **Done when** an actual selector reply produces a cited lesson for a successful relay interaction and a later player receives it. Moving the relay changes where the next player clicks. Menu and retry clicks produce no gameplay lessons.
 
 ### 6. Protect the first scored play
 
-- [ ] Keep the first adaptive advance attempt focused on the visible goal. Move unsolicited binding probes into later exploration assignments. Preserve requested controls, demonstrations, recovery and explicit scenario mode.
-- [ ] Reserve untried bindings across active assignments. Count coverage only after application with a distinct after-frame. Release a reservation if its player never tested the key.
+- [x] Keep the first adaptive advance attempt focused on the visible goal. Move unsolicited binding probes into later exploration assignments. Preserve requested controls, demonstrations, recovery and explicit scenario mode.
+- [x] Reserve untried bindings across active assignments. Count coverage only after application with a distinct after-frame. Release a reservation if its player never tested the key.
 
 **Done when** a 12-move baseline spends zero moves on unrelated probes and later players test outstanding controls without duplicating active assignments. A one-round run lists the remaining gaps.
 
 ### 7. Recover from ineffective movement
 
-- [ ] Extend [ProgressWatch](../../src/campaign/progression.ts) and [movement checks](../../src/campaign/stall.ts) with recent before/after displacement of the likely player relative to the scene and goal. Separate camera motion, HUD changes and scripted waits. Start with two consecutive ineffective movement inputs as a threshold to test.
-- [ ] Suppress the repeated quick move, return to full review and try a different learned action. Recheck the result. With uncertain tracking, request a fresh observation. Keep this recovery signal separate from the stronger evidence required for an obstruction finding.
+- [x] Extend [ProgressWatch](../../src/campaign/progression.ts) and [movement checks](../../src/campaign/stall.ts) with recent before/after displacement of the likely player relative to the scene and goal. Separate camera motion, HUD changes and scripted waits. Start with two consecutive ineffective movement inputs as a threshold to test.
+- [x] Suppress the repeated quick move, return to full review and try a different learned action. Recheck the result. With uncertain tracking, request a fresh observation. Keep this recovery signal separate from the stronger evidence required for an obstruction finding.
 
 **Done when** the edge case changes approach before consuming the remaining moves, normal scrolling and animated waits produce no false defect, and paired held-out layouts show improved goal reach. Preserve per-action evidence for two-input decisions.
 
@@ -85,23 +125,23 @@ Measure each change separately against item 1. Use the corrected question evalua
 
 ### 8. Instrument the decision path and remove wasted work
 
-- [ ] Extend [local metrics](../../src/controller/metrics.ts) with bounded timing samples for capture, text recognition (OCR), model queue wait, generation, stale-target checks and input dispatch. Report timeouts separately. Count one model request per adapter call and keep per-input timestamps. Measure the instrumented version before changing execution.
-- [ ] Apply unambiguous visible retries and predetermined guide steps before model generation. Three scored relay retries spent 8.26 seconds waiting for replies that were discarded. Give local actions explicit provenance in contracts, prompts, metrics and replay. Preserve action limits, cancellation and fresh-target checks.
-- [ ] Limit [report frame selection](../../src/investigator/summaries.ts) to complete pairs within `MAX_CLOUD_FRAMES`. Continue past missing files. Leave four-frame motion reviews intact.
+- [x] Extend [local metrics](../../src/controller/metrics.ts) with bounded timing samples for capture, text recognition (OCR), model queue wait, generation, stale-target checks and input dispatch. Report timeouts separately. Count one model request per adapter call and keep per-input timestamps. Measure the instrumented version before changing execution.
+- [x] Apply unambiguous visible retries and predetermined guide steps before model generation. Three scored relay retries spent 8.26 seconds waiting for replies that were discarded. Give local actions explicit provenance in contracts, prompts, metrics and replay. Preserve action limits, cancellation and fresh-target checks.
+- [x] Limit [report frame selection](../../src/investigator/summaries.ts) to complete pairs within `MAX_CLOUD_FRAMES`. Continue past missing files. Leave four-frame motion reviews intact.
 
 **Done when** predetermined actions make zero model requests and retain playable evidence. The healthy relay prompt stays identical with four loaded images instead of 16. Sharing off loads zero cloud images.
 
 ### 9. Tune concurrency and local OCR
 
-- [ ] After items 7–8, compare one player, two players and [Auto](../../src/campaign/queue.ts) on paired layouts. Prioritize live decisions over optional reviews. Back off on sustained delay, stale inputs or timeouts. Keep manual concurrency as a ceiling and preserve independent cancellation.
-- [ ] In [browser.ts](../../src/runner/browser.ts) and [screen-text.ts](../../src/runner/screen-text.ts), reuse decoded pixels and skip unchanged HUD regions. Give fresh recovery and terminal captures priority. Keep OCR local and bounded. The review measured a 495 ms median across 19 warm OCR samples.
+- [x] After items 7–8, compare one player, two players and [Auto](../../src/campaign/queue.ts) on paired layouts. Prioritize live decisions over optional reviews. Back off on sustained delay, stale inputs or timeouts. Keep manual concurrency as a ceiling and preserve independent cancellation.
+- [x] In [browser.ts](../../src/runner/browser.ts) and [screen-text.ts](../../src/runner/screen-text.ts), reuse decoded pixels and skip unchanged HUD regions. Give fresh recovery and terminal captures priority. Keep OCR local and bounded. The review measured a 495 ms median across 19 warm OCR samples.
 
 **Done when** timing improves without losing reach, stale targets are skipped, and a busy worker still confirms animated scores from fresh frames. Revert individual optimizations that reduce verified progress.
 
 ### 10. Scale storage only if profiling justifies it
 
-- [ ] Measure complete bridge and [checkpoint](../../src/runner/storage.ts) costs at 20, 100, 200 and 500 attempts. Estimate remaining recording space from observed media growth and warn before exhaustion. Keep deletion under user control.
-- [ ] If repeated snapshot writes materially delay active play, store finished attempt evidence once and track metadata revisions separately. Test migration on copies and keep a rollback path to the previous reader.
+- [x] Measure complete bridge and [checkpoint](../../src/runner/storage.ts) costs at 20, 100, 200 and 500 attempts. Estimate remaining recording space from observed media growth and warn before exhaustion. Keep deletion under user control.
+- Deferred after profiling. If repeated snapshot writes materially delay active play, store finished attempt evidence once and track metadata revisions separately. Test migration on copies and keep a rollback path to the previous reader.
 
 **Done when** the default workload stays responsive, concurrent finishes merge correctly, and interrupted writes, reopening, report retries and deletion preserve evidence ownership and shared lessons. Defer the schema change if the measured gain is negligible.
 

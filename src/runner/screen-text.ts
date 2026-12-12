@@ -9,8 +9,9 @@ import type { VisibleControl } from '../contracts/index.ts';
 const require = createRequire(import.meta.url);
 
 /** Remove broad background fills so sparse lettering on a drawn button reads like printed text. */
-function textMask(png: Buffer) {
-  const image = PNG.sync.read(png);
+function textMask(source: PNG) {
+  const image = new PNG({ width: source.width, height: source.height });
+  image.data = Buffer.from(source.data);
   const { data, width, height } = image;
   const stride = width + 1;
   const sums = new Uint32Array(stride * (height + 1));
@@ -47,12 +48,27 @@ export class ScreenTextReader {
   private active?: { key: string; captions: Promise<VisibleControl[]> };
   private cache = new Map<string, VisibleControl[]>();
 
-  async read(png: Buffer, width: number, height: number): Promise<VisibleControl[] | undefined> {
+  private bands = new Map<string, VisibleControl[]>();
+  private priorityWaiting = false;
+
+  async read(png: Buffer, width: number, height: number, pixels?: PNG, priority = false): Promise<VisibleControl[] | undefined> {
     const key = createHash('sha256').update(png).digest('hex');
     const cached = this.cache.get(key);
     if (cached) return cached;
-    if (this.active) return this.active.key === key ? this.active.captions.catch(() => undefined) : undefined;
-    const captions = this.recognize(png, width, height);
+    if (this.active?.key === key) return this.active.captions.catch(() => undefined);
+    if (this.active && priority && !this.priorityWaiting) {
+      this.priorityWaiting = true;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([this.active.captions.catch(() => undefined),
+          new Promise(resolve => { timer = setTimeout(resolve, 1500); })]);
+      } finally {
+        clearTimeout(timer);
+        this.priorityWaiting = false;
+      }
+    }
+    if (this.active || this.priorityWaiting) return;
+    const captions = this.recognize(png, width, height, pixels);
     this.active = { key, captions };
     try {
       const result = await captions;
@@ -65,7 +81,7 @@ export class ScreenTextReader {
     } finally { this.active = undefined; }
   }
 
-  private async recognize(png: Buffer, width: number, height: number) {
+  private async recognize(png: Buffer, width: number, height: number, pixels?: PNG) {
     this.worker ??= Tesseract.createWorker('eng', Tesseract.OEM.LSTM_ONLY, {
       langPath: join(dirname(require.resolve('@tesseract.js-data/eng')), '4.0.0_best_int'),
       cacheMethod: 'none', errorHandler() { /* The recognition promise reports worker errors. */ },
@@ -73,7 +89,8 @@ export class ScreenTextReader {
     const worker = await this.worker;
     await worker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.SPARSE_TEXT, user_defined_dpi: '150' });
     // Existing runs may store JPEG frames. Tesseract can decode JPEG directly.
-    const image = png[0] === 0xff && png[1] === 0xd8 ? png : textMask(png);
+    const decoded = pixels ?? (png[0] === 0xff && png[1] === 0xd8 ? undefined : PNG.sync.read(png));
+    const image = decoded ? textMask(decoded) : png;
     const captions = async (source: Buffer, rectangle?: Tesseract.Rectangle) => {
       const { data } = await worker.recognize(source, { rectangle }, { blocks: true });
       const result: VisibleControl[] = [];
@@ -92,7 +109,17 @@ export class ScreenTextReader {
     const band = Math.max(1, Math.floor(height / 5));
     for (const top of [height - band, 0]) {
       if (result.some(c => visibleKeyLegend(c.label).length && c.y * height >= top && c.y * height <= top + band)) continue;
-      const legends = await captions(png, { left: 0, top, width, height: band });
+      const key = decoded && decoded.width === width && decoded.height === height
+        ? createHash('sha256').update([width, height, top].join(',')).update(decoded.data.subarray(
+          4 * top * width, 4 * (top + band) * width)).digest('hex') : undefined;
+      let legends = key ? this.bands.get(key) : undefined;
+      if (!legends) {
+        legends = await captions(png, { left: 0, top, width, height: band });
+        if (key) {
+          if (this.bands.size >= 32) this.bands.delete(this.bands.keys().next().value!);
+          this.bands.set(key, legends);
+        }
+      }
       for (const legend of legends) if (!result.some(c => c.label === legend.label)) result.unshift(legend);
     }
     return result.slice(0, 32);
@@ -102,5 +129,6 @@ export class ScreenTextReader {
     await this.active?.captions.catch(() => {});
     await (await this.worker?.catch(() => undefined))?.terminate();
     this.cache.clear();
+    this.bands.clear();
   }
 }

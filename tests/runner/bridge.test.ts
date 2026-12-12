@@ -72,3 +72,31 @@ test('the bridge checks the current controller document and the calling frame fo
     assert.throws(() => binding({ page, frame: main }, list));
   }
 });
+
+test('checkpoint references reuse only acknowledged finished plays from this run and revision', async () => {
+  const { checkpointEncoder } = await import('../../src/contracts/index.ts');
+  const encode = checkpointEncoder();
+  const run = structuredClone(RUN_EXAMPLES.reporting);
+  run.revision = 0;
+  let saved = structuredClone(run);
+  const storage = { ...store, async loadRun() { return saved; }, async saveRun(value: typeof run) { saved = structuredClone(value); } };
+  const send = async (payload: string, prior: number | null) =>
+    dispatchCommand({ ...list, method: 'saveRun', args: [payload, prior] }, runner, storage);
+  const initial = encode(run, null);
+  await send(initial.payload, null);
+  initial.acknowledge();
+  const changed = run.attempts.at(-1)!;
+  changed.events[0]!.observedChange = 'Late review';
+  run.revision++;
+  const next = encode(run, 0);
+  const rows = JSON.parse(next.payload).attempts;
+  assert.equal(rows[0], run.attempts[0]!.id);
+  assert.equal(rows.at(-1).events[0].observedChange, 'Late review');
+  await assert.rejects(send(JSON.stringify({ ...run, attempts: ['run_other'] }), 0));
+  await send(next.payload, 0);
+  assert.deepEqual(saved, JSON.parse(JSON.stringify(run)));
+  await assert.rejects(send(next.payload, 0), /revision conflict/);
+  await assert.rejects(send(JSON.stringify({ ...run, id: 'run_other', attempts: [rows[0]] }), 1), /revision conflict/);
+  await assert.rejects(send(JSON.stringify({ ...run, attempts: ['attempt_unknown'] }), 1), /Missing finished/);
+  assert.ok(JSON.parse(encode({ ...run, revision: 2 }, 1).payload).attempts[0].id, 'unacknowledged writes cannot establish a base');
+});

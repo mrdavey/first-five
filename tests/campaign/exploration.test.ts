@@ -118,7 +118,7 @@ test('reproduction recalls a matching older attempt ahead of unrelated recent st
   const result = lessons({ ...RUN_EXAMPLES.completed, attempts: [prior, recent] }, target);
   assert.match(result.memory.split('Last inputs')[0]!, /sequence with little visible progress/);
   prior.progressReview = { state: 'scripted', observation: 'A dialogue was playing.', nextExperiment: 'Wait for it to finish.',
-    frameIds: [], inference: prior.events[0]!.inference };
+    frameIds: [], inference: RUN_EXAMPLES.completed.report!.inference };
   assert.ok(actionLessons(prior).every(l => l.kind !== 'setback'));
 });
 
@@ -129,7 +129,7 @@ test('a visual review explains only the matching obstruction when saving action 
   blocked!.videoOffsetMs = 60_000;
   prior.stallEvidence = { kind: 'movement', spanMs: 42_000, inputCount: 8, keys: ['j'], eventIds: [blocked!.id] };
   prior.progressReview = { state: 'progressing', observation: 'Travel was moving at the earlier crossing.',
-    nextExperiment: 'Follow the path.', frameIds: [], eventIds: [approach!.id], inference: approach!.inference };
+    nextExperiment: 'Follow the path.', frameIds: [], eventIds: [approach!.id], inference: RUN_EXAMPLES.completed.report!.inference };
   assert.deepEqual(actionLessons(prior).filter(l => l.kind === 'setback').map(l => l.eventId), [blocked!.id]);
   prior.progressReview.eventIds = [blocked!.id];
   assert.ok(actionLessons(prior).every(l => l.kind !== 'setback'));
