@@ -2,6 +2,8 @@
 
 First Five should spend its budget playing toward the game's objectives, exploring meaningful variations, and gathering evidence a developer can act on. A run can finish with areas still untested.
 
+The [reliability and performance plan](playtest-reliability.md) covers the next round of work on report accuracy, player behavior and decision speed.
+
 | Integration | Behavior | Acceptance check |
 | --- | --- | --- |
 | Plan while playing | Begin with a sustained playthrough. Use finished sessions to choose the next milestone, an untried mechanic, a plausible variation, a recovery attempt or a fresh reproduction. | A second goal sees the first outcome. Parallel workers receive separate assignments. Existing saved reports and explicit scenario campaigns still work. |

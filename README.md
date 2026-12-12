@@ -60,6 +60,6 @@ Give an agent with access to this checkout the following prompt.
 
 ## Development
 
-Run `npm run verify` for type checks, lint, unit tests, the production build, and recorded Chrome playtests. The tests use deterministic model responses and require no Firebase credentials. GitHub runs `npm run verify:ci` for types, lint, unit tests, and the build. [Architecture](docs/architecture.md) · [Verification and troubleshooting](docs/setup.md#verify-your-setup)
+Run `npm run verify` for type checks, lint, unit tests, the production build, and recorded Chrome playtests. The tests use deterministic model responses and require no Firebase credentials. GitHub runs `npm run verify:ci` for types, lint, unit tests, and the build. [Architecture](docs/architecture.md) · [Verification and troubleshooting](docs/setup.md#verify-your-setup) · [Reliability and performance plan](docs/plans/playtest-reliability.md)
 
 Built for the **Firebase Hybrid AI Hackathon (#BuildHybridAI 2026)**. [Submission](docs/submission/devpost-description.md) · [Third-party notices](docs/submission/third-party-notices.md) · [Apache License 2.0](LICENSE)
