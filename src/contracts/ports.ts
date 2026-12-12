@@ -31,6 +31,7 @@ export interface VisibleControl { label: string; x: number; y: number; color?: s
 export interface CapturedObservation {
   /** Local spatial sample for detecting movement stalls. Never sent to model requests. */
   sceneSample?: string;
+  markers?: { color: string; goal: string; x: number; y: number; goalX: number; goalY: number; tolerance: number };
   /** Visible instructions, status and captions. Text alone does not imply a clickable control. */
   visibleText?: string[];
   renderedText?: string[];

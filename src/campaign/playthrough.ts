@@ -1,8 +1,8 @@
 import { branchMap, landmarkKey } from './exploration.ts';
 import { describeStall, reviewForStall } from './stall.ts';
-import { findStartControl, formatGameAction, visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
-import { evaluateObjectives, INPUT_LIMITS } from '../contracts/index.ts';
-import type { AttemptRecord, CapturedObservation, GameAction, InferenceRequest, PlayIntent, RunRecord, Scenario, ScenarioDraft, ScreenQuote } from '../contracts/index.ts';
+import { findStartControl, isCanvasMenuCaption, formatGameAction, visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
+import { evaluateObjectives, ownedObservations, isRecoveryCaption, INPUT_LIMITS } from '../contracts/index.ts';
+import type { ActionEvent, AttemptRecord, CapturedObservation, GameAction, InferenceRequest, PlayIntent, RunRecord, Scenario, ScenarioDraft, ScreenQuote } from '../contracts/index.ts';
 
 type Context = NonNullable<Extract<InferenceRequest, { purpose: 'plan' }>['input']['playthrough']>;
 
@@ -119,9 +119,19 @@ export function readBindings(attempt: AttemptRecord, frame: CapturedObservation)
 }
 
 export function appliedGameplayKeys(attempts: AttemptRecord[]) {
-  return new Set(attempts.flatMap(attempt => attempt.events.flatMap(e =>
-    e.playState === 'gameplay' && e.result === 'applied' && e.afterObservationId && e.action.type === 'key'
-      ? [e.action.key, ...(e.action.withKey ? [e.action.withKey] : [])] : [])));
+  const keys = new Set<string>();
+  for (const attempt of attempts) {
+    const owned = ownedObservations(attempt);
+    for (const event of attempt.events) {
+      if (event.playState !== 'gameplay' || event.result !== 'applied' || event.action.type !== 'key') continue;
+      const before = owned.get(event.beforeObservationId);
+      const after = event.afterObservationId && owned.get(event.afterObservationId);
+      if (!before || !after || before.frameId === after.frameId) continue;
+      keys.add(event.action.key);
+      if (event.action.withKey) keys.add(event.action.withKey);
+    }
+  }
+  return keys;
 }
 
 export function gameplayFrame(frame: CapturedObservation, state: string) {
@@ -143,12 +153,7 @@ function campaignCoverage(run: RunRecord, finished: AttemptRecord[]): Context['c
   const advertised = new Set(run.knowledge?.keys ?? []);
   for (const attempt of finished) {
     for (const key of visibleGameKeys(attempt.taughtControls ?? [])) advertised.add(key);
-    const used = new Set<string>();
-    for (const event of attempt.events) {
-      if (event.playState !== 'gameplay' || !event.afterObservationId || event.result !== 'applied' || event.action.type !== 'key') continue;
-      used.add(event.action.key);
-      if (event.action.withKey) used.add(event.action.withKey);
-    }
+    const used = appliedGameplayKeys([attempt]);
     for (const key of used) keys.set(key, (keys.get(key) ?? 0) + 1);
     const observations = new Set(attempt.observations.map(o => o.id));
     const visited = new Set<string>();
@@ -254,9 +259,11 @@ function reserveQuestions(pools: GroundedGoal[][], alternativesBySlot: GroundedG
 
 /** A model chooses between routes backed by verbatim screen evidence. Its own descriptions
  * are retained in the recording but cannot introduce new game objects or objectives here. */
-export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof planContext>['slots']) {
+export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof planContext>['slots'],
+  reservedKeys: ReadonlyMap<string, Scenario['id']> = new Map()) {
   const done = run.attempts.filter(a => a.outcome);
-  const tried = appliedGameplayKeys(done);
+  const scored = new Set(run.scenarios.filter(s => s.kind === 'scored').map(s => s.id));
+  const tried = appliedGameplayKeys(done.filter(a => scored.has(a.scenarioId)));
   const objectives: ScreenQuote[] = [];
   const bindings: NonNullable<AttemptRecord['observedBindings']> = [];
   for (const attempt of done) {
@@ -313,7 +320,7 @@ export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof pla
       description: playerStep + ' Follow this on-screen objective when available: “' + goal.text + '”',
       observableOutcome: 'Record progress toward “' + goal.text + '” or a visible ending.', goalEvidence: goal,
     }));
-    const fromBindings: GroundedGoal[] = bindings.map(({ key, text, observationId }) => ({
+    const fromBindings: GroundedGoal[] = bindings.filter(b => !reservedKeys.has(b.key)).map(({ key, text, observationId }) => ({
       questionKey: 'binding:' + key,
       description: playerStep + ' During active play try ' + key + ' as shown: “' + text + '” Then continue toward an ending.',
       observableOutcome: 'Record what happens after ' + key + ' during gameplay, then follow the next visible objective.',
@@ -332,10 +339,28 @@ export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof pla
     const progressGoals = [...fromObjectives, ...fromEnding];
     const alternatives = [...untried, ...fromBranches, ...fromObjectives, ...fromBindings.filter(option => tried.has(option.targetKey!))];
     alternativesBySlot[index] = [...alternatives, ...fromEnding];
-    const choices = slot.intent === 'advance' && progressGoals.length ? progressGoals : alternatives;
+    const choices = slot.intent === 'advance' && (progressGoals.length || assigned.length + index === 0) ? progressGoals : alternatives;
     if (!choices.length) return [currentScreenGoal(slot.intent)];
     const fresh = choices.filter(choice => !repeatsObjective(choice, assigned));
     return fresh.length ? [...fresh, ...choices.filter(choice => !fresh.includes(choice))] : choices;
   });
   return reserveQuestions(pools, alternativesBySlot, open, slots, assigned.length);
+}
+
+/** A selector names the current control. Only a paired change in the game
+ * can establish that the click exercised a mechanic. Ignore hover and menus. */
+export function interactionEffect(before: CapturedObservation, after: CapturedObservation, event: ActionEvent) {
+  if (event.result !== 'applied' || !event.targetCaption || event.action.type !== 'click' || event.recovery ||
+      !gameplayFrame(before, 'playing') || isCanvasMenuCaption(event.targetCaption) || isRecoveryCaption(event.targetCaption) ||
+      before.observation.frameId === after.observation.frameId || before.image.base64 === after.image.base64) return;
+  const scene = (frame: CapturedObservation) => {
+    const captions = new Set(frame.visibleControls?.map(c => c.label));
+    return (frame.visibleText ?? []).filter(line => !captions.has(line) && !!landmarkKey(line));
+  };
+  const prior = scene(before), current = scene(after);
+  const landmark = prior.find(line => !current.includes(line)) ?? event.targetCaption;
+  const effect = after.observation.visibleFailure ?? after.observation.result?.summary ??
+    current.find(line => !prior.includes(line) && !isCanvasMenuCaption(line));
+  if (!effect || after.startControl && !after.observation.result) return;
+  return { beforeScene: landmark.slice(0, 130), observedChange: effect.slice(0, 160) };
 }

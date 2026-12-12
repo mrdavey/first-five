@@ -226,12 +226,16 @@ export class MenuMemory {
 // Small scene changes can hide a ticking game clock. Only an exactly frozen image
 // can end an attempt early. For a nearly stationary view, ask for another route.
 export class ProgressWatch {
+  private stationaryKey?: string;
   private quietSince: number;
   private frozenSince: number;
   private inputs = 0;
   private frozenInputs = 0;
   constructor(now: number) { this.quietSince = this.frozenSince = now; }
-  observe(change: number, identical: boolean, action: GameAction, now: number) {
+  observe(change: number, identical: boolean, action: GameAction, now: number, stationaryKey?: string) {
+    const repeated = stationaryKey && this.stationaryKey === stationaryKey;
+    this.stationaryKey = repeated ? undefined : stationaryKey;
+    if (repeated) return 'redirect';
     if (!identical) { this.frozenInputs = 0; this.frozenSince = now; }
     if (change > 0.012) { this.inputs = 0; this.quietSince = now; }
     if (action.type !== 'wait') { this.inputs++; this.frozenInputs++; }

@@ -1020,9 +1020,9 @@ test('default playthrough chooses new objectives from completed evidence and ind
   const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 3, concurrency: 1 } },
     { signal: new AbortController().signal });
   assert.equal(run.phase, 'investigating');
-  assert.deepEqual(contexts.map(c => c.completed), [0, 2], 'the single reproduction goal needs no model selection');
+  assert.deepEqual(contexts.map(c => c.completed), [2], 'the baseline and single reproduction need no model selection');
   assert.match(run.scenarios.find(s => s.intent === 'reproduce')!.goalEvidence!.text, /Connection lost/);
-  assert.ok(contexts[1]!.recent.some(e => e.observed === 'Connection lost.' && e.inputs.includes('click a visible target')));
+  assert.ok(contexts[0]!.recent.some(e => e.observed === 'Connection lost.' && e.inputs.includes('click a visible target')));
   assert.deepEqual(run.scenarios.filter(s => s.kind === 'scored').map(s => s.intent), ['advance', 'reproduce', 'vary']);
   assert.equal(run.scenarios.find(s => s.intent === 'reproduce')!.revisitOf, run.attempts[2]!.id);
   for (const a of run.attempts) {
@@ -1038,7 +1038,7 @@ test('default playthrough continues under its budget when the adaptive planner c
   let plans = 0;
   const { campaign } = createHarness(() => reply({
     state: 'lost', then: 'observe', move: 'wait', seen: 'Game over', advance: false,
-  }), { onPlan() { plans++; return []; } });
+  }), { visibleText: ['Goal: Reach the summit.', 'Goal: Collect the stars.'], onPlan() { plans++; return []; } });
   const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 2, concurrency: 1 } },
     { signal: new AbortController().signal });
   assert.equal(run.phase, 'investigating');
@@ -1053,7 +1053,7 @@ test('a planning retry records the safe provider code, elapsed time and recovery
   let first = true;
   const { campaign, snapshots } = createHarness(() => reply({
     state: 'lost', then: 'observe', move: 'wait', seen: 'Game over', advance: false,
-  }), { onPlan({ input }) {
+  }), { visibleText: ['Goal: Reach the summit.', 'Goal: Collect the stars.'], onPlan({ input }) {
     if (first) {
       first = false;
       throw Object.assign(new Error('Private token and game content'), {
@@ -1207,8 +1207,8 @@ test('tries a newly advertised HUD ability on the same active frame before its p
     onExecute(_input, execution) { step++; return execution; },
     onPlan() { return [scenario]; },
   });
-  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1 } }, { signal: new AbortController().signal });
-  const scored = run.attempts.find(a => run.scenarios.some(s => s.kind === 'scored' && s.id === a.scenarioId))!;
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 2, concurrency: 1 } }, { signal: new AbortController().signal });
+  const scored = run.attempts.find(a => run.scenarios.some(s => s.intent === 'explore' && s.id === a.scenarioId))!;
   const event = scored.events[2]!;
   assert.equal(event.result, 'applied');
   assert.equal(event.controlProbe, true);
@@ -1260,8 +1260,10 @@ test('schedules advertised keys in active gameplay even if discovery pressed the
   const a = r.attempts.find(a => a.scenarioId === scored[0]!.id)!;
   assert.equal(a.events[0]?.playState, 'other');
   assert.equal(a.events[0]?.action.type === 'key' && a.events[0].action.key, 'k');
+  assert.ok(a.events.every(e => !e.controlProbe));
+  const explorer = r.attempts.find(a => a.scenarioId === scored[1]!.id)!;
   for (const key of ['Shift', 'k']) {
-    const event = a.events.find(e => e.controlProbe && e.action.type === 'key' && e.action.key === key);
+    const event = explorer.events.find(e => e.controlProbe && e.action.type === 'key' && e.action.key === key);
     assert.equal(event?.playState, 'gameplay');
     assert.equal(event?.result, 'applied');
     assert.ok(event?.beforeObservationId && event.afterObservationId);
@@ -1503,4 +1505,32 @@ test('a pointer-only game automatically tries a displayed hold during gameplay a
   assert.deepEqual(attempted.events.map(e => e.action), [
     { type: 'click', x: 0.2, y: 0.6 }, { type: 'click', x: 0.2, y: 0.6, holdMs: 400 },
   ]);
+});
+
+test('two ineffective travel inputs force a full review and another direction without reporting a stall', async () => {
+  let counter = 0;
+  let reviewed = false;
+  const { campaign } = createHarness(({ input }) => {
+    if (!input.discovery && input.correction?.includes('Two travel inputs')) {
+      assert.equal(input.progression?.familiarMoves, undefined);
+      reviewed = true;
+    }
+    return reply({ state: 'playing', move: 'ArrowRight', then: 'observe', seen: 'A ridge', advance: true });
+  }, {
+    visibleText: ['Move with the arrow keys.', 'Goal: Reach the summit.'],
+    sample() {
+      const pixels = Buffer.alloc(32 * 24, 50);
+      pixels[8] = counter++;
+      return pixels.toString('base64');
+    },
+  });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1, maxDecisionsPerAttempt: 12 } },
+    { signal: new AbortController().signal });
+  const attempt = run.attempts.at(-1)!;
+  assert.equal(attempt.events.length, 12);
+  assert.ok(attempt.events.every(e => !e.controlProbe));
+  assert.ok(reviewed);
+  const third = attempt.events[2]!.action;
+  assert.ok(third.type === 'key' && third.key !== 'ArrowRight');
+  assert.equal(attempt.stallEvidence, undefined);
 });

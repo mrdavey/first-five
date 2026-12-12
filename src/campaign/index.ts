@@ -87,6 +87,7 @@ export function createCampaign({
 }: CampaignDependencies): Campaign {
   let active = false;
   let progressReviewsStarted = 0;
+  const reservedKeys = new Map<string, Scenario['id']>();
 
   async function prepareDevice(options: RunOptions): Promise<DeviceStatus> {
     let lastStatus: DeviceStatus | undefined;
@@ -128,7 +129,9 @@ export function createCampaign({
         if (progressReviewsStarted >= 3 || signal.aborted) return;
         progressReviewsStarted++;
         return reviewProgress(journal.run, snapshot, canReview, inference, { ...options, signal }, episode);
-      } : undefined);
+      } : undefined, reservedKeys).finally(() => {
+        for (const [key, owner] of reservedKeys) if (owner === scenario.id) reservedKeys.delete(key);
+      });
     await journal.save(run => ({ attempts: run.attempts.map(item => item.id === id ? result : item) }));
     if (scenario.kind !== 'discovery' && result.outcome && !options.signal.aborted && journal.run.knowledge) {
       const { stopReason, observedOutcome } = result.outcome;
@@ -226,7 +229,7 @@ export function createCampaign({
       description: s.description.slice(0, PLAN_CONTEXT_TEXT_LENGTH),
       observableOutcome: s.observableOutcome.slice(0, PLAN_CONTEXT_TEXT_LENGTH),
     }));
-    const optionsBySlot = groundedGoalOptions(run, slots);
+    const optionsBySlot = groundedGoalOptions(run, slots, reservedKeys);
     context.goalOptions = optionsBySlot.map(choices => choices.map(({ description, observableOutcome }) => ({ description, observableOutcome })));
     let drafts = optionsBySlot.map(choices => choices[0]!);
     async function admit(goals: typeof drafts, diagnostic?: PlanningDiagnostic) {
@@ -240,6 +243,7 @@ export function createCampaign({
         phase: 'scored', scenarios: [...run.scenarios, ...batch],
         ...(diagnostic ? { planningDiagnostics: [...(run.planningDiagnostics ?? []), diagnostic] } : {}),
       }));
+      for (const scenario of batch) if (scenario.targetKey) reservedKeys.set(scenario.targetKey, scenario.id);
       return batch;
     }
     if (optionsBySlot.every(choices => choices.length === 1)) return admit(drafts);
@@ -308,6 +312,7 @@ export function createCampaign({
       active = true;
       try {
         // Invoke preparation on the original click before checkpoint I/O yields to the browser.
+        reservedKeys.clear();
         const preparation = prepareDevice(options);
         await journal.initialize();
         try {

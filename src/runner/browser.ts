@@ -2,7 +2,7 @@ import { openGameAudioTab } from './game-audio.ts';
 import { PNG } from 'pngjs';
 import { sampleLuminance } from '../scene-sample.ts';
 import { gameViewport as viewport, restrictGamePage } from './game-page.ts';
-import { describeControlSurfaces } from './control-appearance.ts';
+import { describeControlSurfaces, locateMarkers } from './control-appearance.ts';
 import { ScreenTextReader } from './screen-text.ts';
 import { findStartControl, isCanvasMenuCaption, isClockCaption } from '../game-controls.ts';
 import { readGameInterface, readVisibleResult, resultFromCanvas } from './visible-result.ts';
@@ -355,7 +355,7 @@ export class ChromeRunner implements BrowserRunner {
     return {
       evidence,
       observation,
-      ...(sceneSample ? { sceneSample } : {}),
+      ...(sceneSample && pixels ? { sceneSample, markers: locateMarkers(pixels, visibleText) } : {}),
       image: { mimeType: 'image/png', base64: buffer.toString('base64') },
       ...(ui.text?.length ? { renderedText: ui.text } : {}),
       ...(visibleText.length ? { visibleText: [...new Set(visibleText)] } : {}),

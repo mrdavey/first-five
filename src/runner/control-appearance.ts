@@ -36,3 +36,32 @@ export function describeControlSurfaces(controls: VisibleControl[], pixels: PNG)
     return { ...control, color: dominant[0] };
   });
 }
+
+/** A directional hint only when a visible objective names a single compact target
+ * and there is exactly one other similarly sized marker. Ignore scattered colors. */
+export function locateMarkers(pixels: PNG, lines: string[]) {
+  const goal = lines.join(' ').match(/\b(?:reach|go to|move to|get to|walk to) (?:the |a )?([a-z]+)\b/i)?.[1]?.toLowerCase();
+  if (!goal) return;
+  const { width, height, data } = pixels;
+  const groups = new Map<string, { x: number; y: number; count: number; left: number; right: number; top: number; bottom: number }>();
+  const step = Math.max(2, Math.floor(Math.min(width, height) / 120));
+  for (let y = 0; y < height; y += step) for (let x = 0; x < width; x += step) {
+    const i = (y * width + x) * 4;
+    const r = data[i]!, g = data[i + 1]!, b = data[i + 2]!;
+    if (Math.max(r, g, b) - Math.min(r, g, b) < 85) continue;
+    const color = colorName(r, g, b);
+    const group = groups.get(color) ?? { x: 0, y: 0, count: 0, left: x, right: x, top: y, bottom: y };
+    group.x += x; group.y += y; group.count++;
+    group.left = Math.min(x, group.left); group.right = Math.max(x, group.right);
+    group.bottom = y;
+    groups.set(color, group);
+  }
+  const markers = [...groups].filter(([, g]) => g.count >= 12 && g.count * step ** 2 < width * height * 0.05 &&
+    g.count * step ** 2 >= (g.right - g.left + step) * (g.bottom - g.top + step) * 0.55);
+  const target = markers.find(([color]) => color === goal)?.[1];
+  if (!target || markers.length !== 2) return;
+  const [color, actor] = markers.find(([color]) => color !== goal)!;
+  if (actor.count < target.count * 0.6 || actor.count > target.count * 1.6) return;
+  return { color, goal, x: actor.x / actor.count, y: actor.y / actor.count,
+    goalX: target.x / target.count, goalY: target.y / target.count, tolerance: step * 2 };
+}

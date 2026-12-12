@@ -95,6 +95,7 @@ test('the next planner retains rare landmarks and advertised untried bindings be
   run.attempts = Array.from({ length: 15 }, (_, index) => {
     const a = structuredClone(PROGRESSION_EXAMPLE);
     a.id = `attempt_visit_${index}`;
+    for (const file of a.evidence) file.attemptId = a.id;
     a.outcome!.endedAt = new Date(index * 1000).toISOString();
     a.checkpoint!.scene = index ? 'Starting room' : 'Hidden library';
     a.milestones = [a.checkpoint!];

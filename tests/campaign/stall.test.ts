@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ActionEvent, AttemptRecord, GameAction } from '../../src/contracts/index.ts';
 import { RUN_EXAMPLES } from '../../src/contracts/examples.ts';
-import { alternateMovement, StallWatch } from '../../src/campaign/stall.ts';
+import { alternateMovement, directionToGoal, stationaryTravel, StallWatch } from '../../src/campaign/stall.ts';
 import { groundedGoalOptions, planContext } from '../../src/campaign/playthrough.ts';
 import { auditReport, recoveryTarget } from '../../src/investigator/play-coverage.ts';
 
@@ -99,4 +99,16 @@ test('tries a different displayed travel key when a recovery repeats recent move
   assert.equal(alternateMovement('j', recent, bindings), 'k');
   assert.equal(alternateMovement('k', recent, bindings), undefined, 'keep the new direction chosen by the player');
   assert.equal(alternateMovement('Space', recent, bindings), undefined);
+});
+
+test('relative travel guidance requires observed motion, a stable target and a grounded direction', () => {
+  const keys = ['ArrowRight', 'ArrowUp'].map(key => ({ key, text: 'Move with the arrow keys.', observationId: 'observation_start' as const }));
+  const marker = (x: number, goalX = 60) => ({ ...screen(30), markers: { x, y: 100, goalX, goalY: 20, color: 'pink', goal: 'red', tolerance: 4 } });
+  const action = event(1, { type: 'key', key: 'ArrowRight' });
+  assert.equal(directionToGoal(marker(20), marker(60), action, keys), 'ArrowUp');
+  assert.equal(directionToGoal(marker(20), marker(60, 100), action, keys), undefined);
+  assert.equal(directionToGoal(marker(20), marker(20), action, keys), undefined);
+  assert.equal(directionToGoal(marker(20), marker(60), action, keys.slice(0, 1)), undefined);
+  assert.equal(stationaryTravel(action, screen(10), screen(120), keys), undefined);
+  assert.equal(stationaryTravel(action, screen(10), screen(10, 'Please wait'), keys), undefined);
 });

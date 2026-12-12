@@ -10,6 +10,8 @@ import { createCampaign } from '../../src/campaign/index.ts';
 import type { InferenceAdapter, InferenceRequest, RunRecord } from '../../src/contracts/index.ts';
 import { createMemoryRunStore } from '../../src/controller/bridge.ts';
 import { createCloudInvestigator } from '../../src/investigator/index.ts';
+import { FirebaseInferenceAdapter, firebaseAIBinding } from '../../src/inference/index.ts';
+import type { FirebaseApp } from 'firebase/app';
 import { ChromeRunner } from '../../src/runner/browser.ts';
 
 // A deterministic stand-in reads the rendered green pad. It receives the production
@@ -38,7 +40,7 @@ function choose(request: InferenceRequest): unknown {
     move: target ? 'click' : 'wait', then: 'observe', advance: !!pad, ...(target && { x: target.x, y: target.y }) };
 }
 
-test('fresh randomized layouts reach the late mechanic and distinguish a broken transfer from a healthy ending', { timeout: 120_000 }, async t => {
+for (const selector of [false, true]) test((selector ? 'SDK selector' : 'Pixel player') + ' fresh randomized layouts reach the late mechanic and distinguish a broken transfer from a healthy ending', { timeout: 120_000 }, async t => {
   const games = await seededGames();
   t.after(games.close);
   const root = await mkdtemp(join(tmpdir(), 'first-five-relay-'));
@@ -47,11 +49,29 @@ test('fresh randomized layouts reach the late mechanic and distinguish a broken 
   const runner = new ChromeRunner(browser, root);
   t.after(async () => { await runner.shutdown(); await browser.close(); });
   let receivedConditionalLesson = false;
+  const adapter = new FirebaseInferenceAdapter({
+    config: { apiKey: 'local', projectId: 'test', appId: 'fixture', authDomain: 'localhost' },
+    binding: { ...firebaseAIBinding, initializeApp: () => ({} as FirebaseApp), createAI: () => ({}),
+      createModel: () => ({
+        async initializeDeviceModel() {},
+        async generateContent(parts) {
+          const prompt = parts[0]!.text!;
+          const options = JSON.parse(prompt.split('Available answers: ')[1]!.split('\n')[0]!) as string[];
+          const targets = JSON.parse(prompt.split('Control appearance on this frame: ')[1]!.split('\n')[0]!) as { colorAtCenter: string }[];
+          const answer = options[targets.findIndex(c => c.colorAtCenter === 'green')] ?? 'Inspect screen';
+          return { response: { text: () => answer, inferenceSource: 'on_device' } };
+        },
+      }),
+    },
+  });
   const inference: InferenceAdapter = {
-    async prepareDevice() { return { state: 'ready' }; },
+    prepareDevice: (notify, signal) => adapter.prepareDevice(notify, signal),
     async generate(request) {
       if (request.purpose === 'play' && !request.input.discovery && request.input.progression?.memory.includes('If you find')) {
         receivedConditionalLesson = true;
+      }
+      if (selector && request.purpose === 'play' && request.input.visibleControls?.some(c => c.color === 'green')) {
+        return adapter.generate(request);
       }
       return { output: choose(request), trace: { route: request.route,
         source: request.route === 'cloud-only' ? 'cloud' : 'device', durationMs: 1 } };
@@ -79,6 +99,8 @@ test('fresh randomized layouts reach the late mechanic and distinguish a broken 
     assert.equal(deep.length, 3);
     assert.ok(scored.every(a => a.actionLessons?.some(l => a.events.some(e =>
       e.id === l.eventId && e.afterObservationId === l.afterObservationId && e.beforeObservationId === l.beforeObservationId))));
+    assert.ok(scored.every(a => a.events.filter(e => e.recovery).every(e => e.playState === 'other')));
+    if (selector) assert.ok(scored.every(a => a.actionLessons?.some(l => /Relay/.test(l.input) && /Fuel station|Launch deck/.test(l.consequence))));
     assert.ok(result.scenarios.filter(s => s.kind === 'scored').every(s => s.questionKey));
     assert.equal(new Set(scored.map(a => JSON.stringify(a.events[0]?.action))).size, 3);
     const wins = scored.filter(a => a.outcome?.stopReason === 'completed').length;
