@@ -141,9 +141,9 @@ export function Findings({ run, reader, regenerateBrief }: EvidenceProps & { reg
           </ul></details>}
           {!!coverage.inputs.length && <p><strong>Inputs used</strong> · {coverage.inputs.join(', ')}</p>}
           {!!coverage.untriedKeys.length && <p><strong>Untested visible bindings</strong> · {coverage.untriedKeys.join(', ')}</p>}
-          {!!coverage.unverifiedObjectives.length && <details>
-            <summary>Unverified goals <span>{coverage.unverifiedObjectives.length}</span></summary>
-            <ul>{coverage.unverifiedObjectives.map(g => <li key={g}>{g}</li>)}</ul>
+          {!!coverage.answers?.length && <details>
+            <summary>Questions answered <span>{coverage.answers.filter(a => a.status === 'answered').length}/{coverage.answers.length}</span></summary>
+            <ol>{coverage.answers.map(a => <li key={a.scenarioId}><strong>{a.status}</strong> · {run.scenarios.find(s => s.id === a.scenarioId)?.description}</li>)}</ol>
           </details>}
         </div>
       </details>

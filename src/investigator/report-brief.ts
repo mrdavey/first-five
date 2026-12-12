@@ -60,8 +60,9 @@ export function briefChoices(run: RunRecord, draft: ReportDraft, coverage: PlayC
   const comparison = previous && rounds.rows.length
     ? `Wins in the previous comparable run: ${previous.wins}/${previous.rounds}. Wins here: ${rounds.wins}/${rounds.rows.length}.` : '';
   const panels = rounds.scores.length ? [] : [...results];
+  const questions = coverage.answers?.length ? coverage.answers.filter(a => a.status === 'answered').length + ' of ' + coverage.answers.length + ' questions answered.' : '';
   const tested = Array.from({ length: Math.max(1, panels.length, details.length) }, (_, i) =>
-    [summary, outcomes, score, comparison, details.length && details[i % details.length], panels.length && panels[i % panels.length]].filter(Boolean).join(' '));
+    [summary, outcomes, score, questions, comparison, details.length && details[i % details.length], panels.length && panels[i % panels.length]].filter(Boolean).join(' '));
   const issueTexts = confirmed.length ? confirmed.slice(0, 3).map(f => sentence(clip(f.title))) : ['No replay-backed defect confirmed.'];
   const stallEvents = new Map(run.attempts.flatMap(a => a.stallEvidence?.eventIds.map(id => [id, a.stallEvidence!.kind] as const) ?? []));
   const firstLead = leads[0];

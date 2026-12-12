@@ -7,7 +7,7 @@ import type {
   ModelImage, ReportDraft, RunFailure, RunId, RunOptions, RunRecord, RunReport,
 } from '../contracts/index.ts';
 import { briefChoices, createReportBrief } from './report-brief.ts';
-import { auditReport, describePlayCoverage, recoveryTarget } from './play-coverage.ts';
+import { auditReport, describePlayCoverage, recoveryTarget, unsupportedCitation } from './play-coverage.ts';
 import { reviewStallTrial } from '../campaign/review-progress.ts';
 import { reviewFollowUp } from './follow-up.ts';
 import { createBrowserFollowUpPlayer } from './player.ts';
@@ -462,7 +462,7 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
               scenario: {
                 id: createId('scenario'),
                 kind: 'follow-up',
-                ...(target ? { revisitOf: target.revisitOf } : {}),
+                ...(target ? { revisitOf: target.revisitOf, requirement: 'reproduction' as const } : {}),
                 ...(target && 'stallTrial' in target ? { stallTrial: target.stallTrial } : {}),
                 description: draft.description,
                 observableOutcome: draft.observableOutcome,
@@ -655,9 +655,14 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
             const cloudTrace = validateCloudTrace(reply.trace);
             options.onProgress?.({ inference: cloudTrace });
 
+            const reviewedFrames = new Set(baseInput.frames.slice(0, MAX_CLOUD_FRAMES).map(f => f.eventId));
             let draft: ReportDraft;
             try {
               draft = validateGroundedReportDraft(current, reply.output, eligibleEvents);
+              if (correctionAttempt < maxReportCorrections) {
+                const id = unsupportedCitation(current, draft, reviewedFrames);
+                if (id) throw new Error('The claim does not match ' + id + '. Quote its expected and observed effect exactly or omit the claim.');
+              }
             } catch (validationError) {
               lastValidationError = validationError;
               if (correctionAttempt >= maxReportCorrections) {
@@ -674,7 +679,6 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
               continue;
             }
 
-            const reviewedFrames = new Set(baseInput.frames.slice(0, MAX_CLOUD_FRAMES).map(f => f.eventId));
             const finalizedDraft = finalizeReportDraft(current, auditReport(current, draft, reviewedFrames));
             const playCoverage = describePlayCoverage(current);
             const brief = await createReportBrief(briefChoices(current, finalizedDraft, playCoverage), inference, options);

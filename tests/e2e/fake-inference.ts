@@ -130,7 +130,7 @@ export function createFakeInference(config: FakeInferenceConfig): {
 
   const inference: InferenceAdapter = {
     async prepareDevice(onStatus) {
-      if (config.deviceUnavailable) {
+      if (config.deviceUnavailable && !Reflect.get(window, '__deviceRecovered')) {
         const status: DeviceStatus = { state: 'unavailable' };
         deviceReady = false;
         onStatus(status);

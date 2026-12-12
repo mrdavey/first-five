@@ -112,7 +112,16 @@ test('supports a stated mismatch only from the cited interaction or its reviewed
   assert.deepEqual(auditReport(run, draft).findings, [claim]);
   event.observedChange = 'The captured image differed from the previous frame.';
   assert.deepEqual(auditReport(run, draft).findings, []);
-  assert.deepEqual(auditReport(run, draft, new Set([event.id])).findings, [claim]);
+  const visual = auditReport(run, draft, new Set([event.id]));
+  assert.deepEqual(visual.findings, []);
+  assert.deepEqual(visual.leads, [claim]);
+  const other = run.attempts.at(-2)!.events[0]!;
+  const mixed = { ...claim, eventIds: [event.id, other.id] };
+  const shop = { ...claim, title: 'Shop stays open', description: 'Expected: Shop closes. Observed: Shop stays open.' };
+  for (const reviewed of [new Set<typeof event.id>(), new Set(mixed.eventIds)]) {
+    const audited = auditReport(run, { ...draft, findings: [mixed, shop] }, reviewed);
+    assert.deepEqual([...audited.findings, ...audited.leads], []);
+  }
 });
 
 test('reserves the outstanding failure for a fresh follow-up and persists its report even if cloud synthesis misses it', async () => {
@@ -172,7 +181,7 @@ test('ordinary losses count as visible outcomes and answer only assignments that
   assert.equal(coverage.visibleEndings, 2);
   assert.ok(!coverage.unverifiedObjectives.includes(scoreGoal.observableOutcome));
   scoreGoal.observableOutcome = 'Record progress toward “Reach the purple tile before your moves run out.” or a visible ending.';
-  assert.ok(!describePlayCoverage(run).unverifiedObjectives.includes(scoreGoal.observableOutcome));
+  assert.ok(describePlayCoverage(run).unverifiedObjectives.includes(scoreGoal.observableOutcome));
   assert.ok(coverage.unverifiedObjectives.includes(run.scenarios.find(s => s.id === follow.scenarioId)!.observableOutcome));
   const claim = 'Tester failures and incomplete exploration due to repeated loss states.';
   const report = auditReport(run, { ...blankDraft, summary: claim, limitations: [claim, 'Only the first area was reached.'] });
@@ -187,11 +196,45 @@ test('ordinary losses count as visible outcomes and answer only assignments that
   const after = scored.observations.find(o => o.id === event.afterObservationId)!;
   after.result = { kind: 'completed', summary: 'You won!', score: 120 };
   scored.checkpoint = { scene: 'Open gate', observationId: after.id, route: ['click'], score: 120 };
-  assert.ok(!describePlayCoverage(run).unverifiedObjectives.includes(scoreGoal.observableOutcome));
+  assert.ok(describePlayCoverage(run).unverifiedObjectives.includes(scoreGoal.observableOutcome), 'legacy goal has no cited milestone');
   assert.match(auditReport(run).summary, /highest verified score was 120 and the median was 120/);
   assert.match(auditReport(run).summary, /0 of 3 stopped on a model or browser error/);
   scored.outcome!.stopReason = 'browser-error';
   assert.equal(describePlayCoverage(run).observedOutcomes, 2);
   const realError = 'Browser errors interrupted play.';
   assert.ok(auditReport(run, { ...blankDraft, limitations: [realError] }).limitations.includes(realError));
+});
+
+test('a fictional comparison gets one correction and cannot replace verified round totals', async () => {
+  const run = structuredClone(RUN_EXAMPLES.reporting);
+  const first = run.attempts.at(-2)!;
+  const repeat = run.attempts.at(-1)!;
+  const loss = run.attempts.at(-3)!;
+  for (const a of [first, repeat]) a.observations[1]!.result = { kind: 'completed', summary: 'You win!' };
+  const third = { ...run.scenarios.find(s => s.id === repeat.scenarioId)!, kind: 'scored' as const, id: 'scenario_third' as const };
+  run.scenarios.push(third);
+  run.attempts.push({ ...repeat, scenarioId: third.id, id: 'attempt_third', events: [],
+    observations: [{ ...repeat.observations[1]!, id: 'observation_win', frameId: 'evidence_win' }],
+    evidence: [{ id: 'evidence_win', attemptId: 'attempt_third', kind: 'frame', mimeType: 'image/png' }] });
+  loss.observations = [{ ...first.observations[1]!, id: 'observation_loss', frameId: 'evidence_loss', result: { kind: 'loss', summary: 'Game over' } }];
+  loss.evidence = [{ id: 'evidence_loss', attemptId: loss.id, kind: 'frame', mimeType: 'image/png' }];
+  run.limits.scoredAttempts = 3;
+  let calls = 0;
+  const result = await investigateRun(run, {
+    store: { async saveRun() {}, async loadRun() { return run; }, async listRuns() { return [run]; } },
+    inference: {
+      async prepareDevice() { return { state: 'ready' }; },
+      async generate(request) {
+        if (request.purpose !== 'report') throw Error('No device brief');
+        calls++;
+        if (calls === 2) assert.match(request.input.correction!.error, /does not match/);
+        return { output: { ...blankDraft, summary: 'Three wins.', findings: [{ title: 'Shop stays open',
+          description: 'Expected: Shop closes. Observed: Shop stays open.', eventIds: [first.events[0]!.id] }] },
+          trace: { source: 'cloud', route: 'cloud-only', durationMs: 2 } };
+      },
+    }, maxReportCorrections: 1,
+  }, { signal: new AbortController().signal });
+  assert.equal(calls, 2);
+  assert.match(result.report!.summary, /2 wins, 1 loss/);
+  assert.deepEqual(result.report!.findings, []);
 });

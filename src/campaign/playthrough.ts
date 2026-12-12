@@ -1,7 +1,7 @@
 import { branchMap, landmarkKey } from './exploration.ts';
 import { describeStall, reviewForStall } from './stall.ts';
 import { findStartControl, formatGameAction, visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
-import { INPUT_LIMITS } from '../contracts/index.ts';
+import { evaluateObjectives, INPUT_LIMITS } from '../contracts/index.ts';
 import type { AttemptRecord, CapturedObservation, GameAction, InferenceRequest, PlayIntent, RunRecord, Scenario, ScenarioDraft, ScreenQuote } from '../contracts/index.ts';
 
 type Context = NonNullable<Extract<InferenceRequest, { purpose: 'plan' }>['input']['playthrough']>;
@@ -176,6 +176,7 @@ export function planContext(run: RunRecord, count: number) {
   const assigned = run.scenarios.filter(s => s.kind === 'scored');
   const finished = run.attempts.filter(a => a.outcome).sort((a, b) => a.outcome!.endedAt.localeCompare(b.outcome!.endedAt));
   const ended = new Set(finished.map(a => a.scenarioId));
+  const answered = new Set(evaluateObjectives(run, finished).filter(a => a.status === 'answered').map(a => a.scenarioId));
   const bounded = (text: string) => text.slice(0, 220);
   const openGoals = assigned.filter(s => !ended.has(s.id)).map(s => bounded(s.description)).slice(-20);
   const recent = finished.slice(-8).map(attempt => ({
@@ -189,7 +190,7 @@ export function planContext(run: RunRecord, count: number) {
   const byId = new Map(finished.map(a => [a.id, a]));
   const revisited = new Set(assigned.flatMap(s => {
     const prior = s.revisitOf && byId.get(s.revisitOf);
-    return prior ? [outcomeSignature(prior)] : [];
+    return prior && (!ended.has(s.id) || answered.has(s.id)) ? [outcomeSignature(prior)] : [];
   }));
   const lead = finished.findLast(a => scenarios.get(a.scenarioId)?.kind === 'scored' &&
     outcomeSignature(a) && !revisited.has(outcomeSignature(a)));

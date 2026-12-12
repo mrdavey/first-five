@@ -124,7 +124,8 @@ export function ControllerApp({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const navigation = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
-  const screen = isRunning ? 'live' : run ? 'review' : 'setup';
+  const setupFailed = run?.failure?.stage === 'setup' && !run.attempts.length;
+  const screen = isRunning ? 'live' : run && !setupFailed ? 'review' : 'setup';
   const destination = screen === 'review' ? run?.id : screen;
   useEffect(() => {
     const target = destination === 'setup' ? urlRef.current : headingRef.current;
@@ -293,7 +294,7 @@ export function ControllerApp({
     const input = { ...normalized.input, limits: normalized.limits };
     const submitter = (event.nativeEvent as SubmitEvent).submitter;
     if (!(submitter instanceof HTMLButtonElement) || submitter.value !== 'demonstrate') {
-      startPlaytest(input);
+      startPlaytest(input, setupFailed && gameUrl === run?.input.gameUrl ? run.demonstration : undefined);
       return;
     }
     if (!service.teaching) {

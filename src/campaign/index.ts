@@ -1,5 +1,5 @@
 import { formatGameAction, visibleGameKeys } from '../game-controls.ts';
-import { playerInstructions } from '../contracts/index.ts';
+import { playerInstructions, requirementFor } from '../contracts/index.ts';
 import {
   createId, mergeKnowledge, DISCOVERY_ATTEMPT_COUNT, getReportNextStep, normalizeRunInput, parseModelOutput,
   RUN_SCHEMA_VERSION, validateScenarioBatch,
@@ -231,7 +231,7 @@ export function createCampaign({
     let drafts = optionsBySlot.map(choices => choices[0]!);
     async function admit(goals: typeof drafts, diagnostic?: PlanningDiagnostic) {
       const batch = goals.map((draft, index) => ({
-        ...draft,
+        ...draft, requirement: requirementFor({ ...draft, revisitOf: slots[index]!.revisitOf }),
         id: createId('scenario'), kind: 'scored' as const, intent: slots[index]!.intent,
         ...(slots[index]!.revisitOf ? { revisitOf: slots[index]!.revisitOf } : {}),
       }));
@@ -313,6 +313,9 @@ export function createCampaign({
         try {
           const device = await preparation;
           options.signal.throwIfAborted();
+          if (!journal.run.input.allowCloudFrames && device.state !== 'ready') {
+            throw new Error('Private play needs the on-device model. Check model availability in Chrome and start again. No game frames were sent.');
+          }
           const discoveryLimits = {
             ...journal.run.limits,
             maxDecisionsPerAttempt: Math.min(journal.run.limits.maxDecisionsPerAttempt, DISCOVERY_DECISIONS),

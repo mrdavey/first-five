@@ -83,6 +83,7 @@ export interface Scenario extends ScenarioDraft {
   goalEvidence?: ScreenQuote;
   /** Semantic investigation reserved while this scored scenario is running. */
   questionKey?: string;
+  requirement?: ObjectiveRequirement;
   /** All currently grounded alternatives were already assigned. */
   independentRepeat?: boolean;
   /** Visual landmark interpreted by a player, paired with the original applied input. */
@@ -305,7 +306,19 @@ export interface ReportCoverage {
   stopReasons: Partial<Record<AttemptStopReason, number>>;
 }
 
+export type ObjectiveRequirement = 'binding' | 'milestone' | 'ending' | 'reproduction' | 'unspecified';
+
+export interface ObjectiveAnswer {
+  scenarioId: ScenarioId;
+  attemptId: AttemptId;
+  requirement: ObjectiveRequirement;
+  status: 'answered' | 'untested' | 'inconclusive';
+  eventIds: EventId[];
+  observationIds: ObservationId[];
+}
+
 export interface PlayCoverage {
+  answers?: ObjectiveAnswer[];
   attempts: number;
   observedOutcomes: number;
   visibleEndings: number;

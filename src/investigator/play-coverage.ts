@@ -3,7 +3,7 @@ import { nextStallTrial } from './stall-trials.ts';
 import { repeatsFollowUp } from './follow-up.ts';
 import { describeStall, reviewForStall } from '../campaign/stall.ts';
 import { visibleGameKeys } from '../game-controls.ts';
-import { buildReplayIndex, classifyVisibleFailure, getFollowUpRequests, isRecoveryCaption, MAX_FINDINGS } from '../contracts/index.ts';
+import { evaluateObjectives, isGenericChange, ownedObservations, buildReplayIndex, classifyVisibleFailure, getFollowUpRequests, isRecoveryCaption, MAX_FINDINGS } from '../contracts/index.ts';
 import type { ActionEvent, AttemptId, AttemptRecord, EventId, Observation, PlayCoverage, ReportDraft, ReportFinding, RunRecord } from '../contracts/index.ts';
 
 export function terminalAttempts(run: RunRecord) {
@@ -23,14 +23,7 @@ function targetCaption(event: ActionEvent): string {
   return event.action.type === 'click' ? event.expectedChange.match(/^Activate the visible “(.+?)” option/)?.[1] ?? '' : '';
 }
 
-function isGenericChange(text?: string) {
-  return !text || /^(?:The captured image (?:matched|differed from) the previous frame\.?|No change\.?|The screen has changed\.?|\.{1,3})$/i.test(text.trim());
-}
-
-export function ownedObservations(attempt: AttemptRecord) {
-  const owned = new Set(attempt.evidence.filter(e => e.kind === 'frame' && e.attemptId === attempt.id).map(e => e.id));
-  return new Map(attempt.observations.filter(o => owned.has(o.frameId)).map(o => [o.id, o]));
-}
+export { ownedObservations };
 
 export function testedKeys(event: ActionEvent, observations: ReadonlyMap<Observation['id'], Observation>): string[] {
   if (event.result !== 'applied' || event.action.type !== 'key' || event.playState === 'other') return [];
@@ -44,11 +37,10 @@ export function describePlayCoverage(run: RunRecord): PlayCoverage {
   const attempts = terminalAttempts(run);
   const checkpoints = new Set<string>();
   const inputs = new Set<string>();
-  const gaps = new Set<string>();
+  const answers = evaluateObjectives(run, attempts);
   const triedKeys = new Set<string>();
   const advertised = new Set<string>();
   let longestRoute: string[] = [];
-  const evaluatedGoals = new Set<string>();
   let limitStops = 0, visibleEndings = 0, observedOutcomes = 0, hudClicks = 0;
   const scenarios = new Map(run.scenarios.map(s => [s.id, s]));
   for (const attempt of attempts) {
@@ -81,17 +73,10 @@ export function describePlayCoverage(run: RunRecord): PlayCoverage {
       observations.has(e.afterObservationId) && !isGenericChange(e.observedChange));
     if (ending || (stopReason === 'completed' && pairedEffect)) observedOutcomes++;
     if (stopReason === 'time-limit' || stopReason === 'decision-limit') limitStops++;
-    const scenario = scenarios.get(attempt.scenarioId);
-    if (scenario) {
-      // An ordinary defeat is a real outcome. It only answers a goal that actually asked for an ending.
-      const requestedEnding = /\bor a visible ending[.!?]?$/i.test(scenario.observableOutcome) ||
-        /\brecord\b[^.!?]{0,180}\b(?:visible |new )?ending\b/i.test(scenario.observableOutcome);
-      const evaluated = (ending && requestedEnding) || (stopReason === 'completed' && pairedEffect);
-      (evaluated ? evaluatedGoals : gaps).add(scenario.observableOutcome);
-    }
   }
-  return { attempts: attempts.length, observedOutcomes, visibleEndings, limitStops,
-    checkpoints: [...checkpoints], longestRoute, untriedKeys: [...advertised].filter(k => !triedKeys.has(k)), inputs: [...inputs], unverifiedObjectives: [...gaps].filter(goal => !evaluatedGoals.has(goal)), hudClicks };
+  const unverifiedObjectives = answers.filter(a => a.status !== 'answered').map(a => scenarios.get(a.scenarioId)!.observableOutcome);
+  return { attempts: attempts.length, observedOutcomes, visibleEndings, limitStops, answers,
+    checkpoints: [...checkpoints], longestRoute, untriedKeys: [...advertised].filter(k => !triedKeys.has(k)), inputs: [...inputs], unverifiedObjectives, hudClicks };
 }
 
 interface FailureEvidence {
@@ -201,6 +186,7 @@ export function recoveryTarget(run: RunRecord) {
 /** A replay establishes that an input occurred. The claim must also identify an
  * unexpected game response and connect it to the cited interaction. */
 function supportedMismatch(item: ReportFinding, event: ActionEvent, reviewed: boolean) {
+  if (event.result !== 'applied' || event.action.type === 'wait') return false;
   const expected = event.expectedChange.trim();
   const observed = event.observedChange?.trim() ?? '';
   const comparison = item.description.match(/^Expected:\s*([\s\S]+?)\s+Observed:\s*([\s\S]+)$/i);
@@ -219,8 +205,12 @@ function supportedMismatch(item: ReportFinding, event: ActionEvent, reviewed: bo
     ].some(([first, second]) => first!.test(expectation) && second!.test(observation));
     const numericMismatch = /\d/.test(expectation) && expectation.replace(/\d+/g, '#') === observation.replace(/\d+/g, '#');
     if (!symptom.test(observation) && !opposite && !numericMismatch) return false;
-    if (reviewed) return true;
-    return !isGenericChange(observed) && expectation === normalize(expected) && observation === normalize(observed);
+    if (expectation !== normalize(expected)) return false;
+    if (!isGenericChange(observed)) return observation === normalize(observed);
+    // A frame-only claim must still identify the same subject in both halves.
+    const subject = normalize(event.targetCaption || targetCaption(event) || expected).split(' ').filter(word =>
+      word.length > 2 && !/^(?:the|and|visible|activate|option|inspect|next|screen|after|should|click|press|will|open|close)$/.test(word));
+    return reviewed && subject.some(word => observation.split(' ').includes(word)) ? 'visual' : false;
   }
   // Older report writers described the discrepancy in prose. Require a symptom
   // in the recorded effect as well as a claim about the same interaction.
@@ -230,6 +220,15 @@ function supportedMismatch(item: ReportFinding, event: ActionEvent, reviewed: bo
   const words = new Set(normalize(expected + ' ' + observed).split(' '));
   return normalize(item.title).split(' ').some(word => word.length > 3 && words.has(word) &&
     !/^(?:with|when|after|before|stays|stayed|still|does|during|remains|failed|failure|once|single|reported)$/.test(word));
+}
+
+export function unsupportedCitation(run: RunRecord, draft: ReportDraft, reviewed: ReadonlySet<EventId>) {
+  const items = [...draft.findings, ...draft.leads];
+  const replays = buildReplayIndex(run, new Set(items.flatMap(item => item.eventIds)));
+  for (const item of items) for (const id of item.eventIds) {
+    const replay = replays.get(id);
+    if (!replay || !supportedMismatch(item, replay.event, reviewed.has(id))) return id;
+  }
 }
 
 export function auditReport(run: RunRecord, draft?: ReportDraft, reviewedFrames: ReadonlySet<EventId> = new Set()): ReportDraft {
@@ -271,7 +270,7 @@ export function auditReport(run: RunRecord, draft?: ReportDraft, reviewedFrames:
   }
   const cited = new Set([...(draft?.findings ?? []), ...(draft?.leads ?? [])].flatMap(item => item.eventIds));
   const replays = buildReplayIndex(run, cited);
-  const concrete = (item: ReportFinding) => item.eventIds.some(id => {
+  const concrete = (item: ReportFinding) => item.eventIds.length > 0 && item.eventIds.every(id => {
     const replay = replays.get(id);
     return replay && supportedMismatch(item, replay.event, reviewedFrames.has(id));
   });
@@ -282,7 +281,12 @@ export function auditReport(run: RunRecord, draft?: ReportDraft, reviewedFrames:
   const mentionsStall = /\b(?:stall(?:s|ed|ing)?|obstructions?|stuck|unresponsive|blocked routes?|nearly unchanged)\b/i;
   const repeatsStall = (item: ReportFinding) => item.eventIds.some(id => stallCitations.has(id)) &&
     (mentionsStall.test(item.title + ' ' + item.description) || /\bmovement\b/i.test(item.title + ' ' + item.description));
-  for (const item of draft?.findings ?? []) if (additional(item) && !repeatsStall(item)) findings.push(item);
+  for (const item of draft?.findings ?? []) {
+    if (!additional(item) || repeatsStall(item)) continue;
+    const visual = item.eventIds.some(id => supportedMismatch(item, replays.get(id)!.event, reviewedFrames.has(id)) === 'visual');
+    const sessions = new Set(item.eventIds.map(id => replays.get(id)!.attemptId));
+    (visual && sessions.size < 2 ? leads : findings).push(item);
+  }
   for (const item of draft?.leads ?? []) if (additional(item) && !repeatsStall(item)) leads.push(item);
   if (coverage.hudClicks) limitations.push(`The tester targeted an on-screen timer ${coverage.hudClicks} times. Those clicks provide no evidence of gameplay progress.`);
   const limited = coverage.attempts === 0 || coverage.observedOutcomes === 0 && coverage.visibleEndings === 0 && !coverage.checkpoints.length;
@@ -296,17 +300,10 @@ export function auditReport(run: RunRecord, draft?: ReportDraft, reviewedFrames:
     `${coverage.visibleEndings} of ${coverage.attempts} ${run.endedEarly ? 'recorded' : 'scored and follow-up'} attempts had a visible ending. ` +
     `${testerStops} of ${coverage.attempts} stopped on a model or browser error.` +
     (coverage.limitStops ? ` ${coverage.limitStops} reached a time or decision limit.` : '');
-  const unsupported = draft && (draft.findings.some(item => !concrete(item)) ||
-    draft.leads.some(item => !concrete(item) && !repeatsStall(item)));
-  let summary = !unsupported && draft && !unsupportedTesterFailure(draft.summary) ? draft.summary : coverageText;
+  let summary = coverageText;
   if (limited) summary = 'Limited gameplay coverage. ' + coverageText;
   if (errors.length) summary = (limited ? summary : coverageText) + ' ' +
     errors.slice(0, 2).map(issue => `A saved frame showed “${issue.label.replace(/[.!?]+$/, '')}”.`).join(' ');
-  if (stalls.length) {
-    if (/\b(?:all clear|no (?:issues|anomalies|stalls|obstructions)(?: were)? (?:found|observed|detected))\b/i.test(summary)) summary = coverageText;
-    if (!mentionsStall.test(summary)) {
-      summary += ' A possible input stall has replayable evidence for review.';
-    }
-  }
+  if (stalls.length) summary += ' A possible input stall has replayable evidence for review.';
   return { summary, findings: findings.slice(0, MAX_FINDINGS), leads: [...findings.slice(MAX_FINDINGS), ...leads], limitations: [...new Set(limitations)] };
 }

@@ -360,3 +360,29 @@ test('frame comparisons keep an explicit inconclusive outcome and reuse the save
   assert.deepEqual(parseModelOutput('review-progress', reply), reply);
   assert.throws(() => parseModelOutput('review-progress', { ...reply, comparison: 'confirmed' }));
 });
+
+test('independent goals require their own paired key or matching failure even after reopening', async () => {
+  const { evaluateObjectives } = await import('../../src/contracts/index.ts');
+  const run = structuredClone(RUN_EXAMPLES.reporting);
+  const first = run.attempts.at(-2)!, repeat = run.attempts.at(-1)!;
+  const one = run.scenarios.find(s => s.id === first.scenarioId)!;
+  const two = run.scenarios.find(s => s.id === repeat.scenarioId)!;
+  one.observableOutcome = two.observableOutcome;
+  one.targetKey = two.targetKey = 'Shift';
+  first.observations[1]!.result = { kind: 'completed', summary: 'You win!' };
+  const event = repeat.events[0]!;
+  event.action = { type: 'key', key: 'Shift' };
+  event.playState = 'gameplay';
+  assert.deepEqual(evaluateObjectives(JSON.parse(JSON.stringify(run))).slice(-2).map(a => a.status), ['untested', 'answered']);
+  event.result = 'stale';
+  assert.equal(evaluateObjectives(run).at(-1)!.status, 'untested');
+  event.result = 'applied';
+  two.requirement = 'reproduction';
+  two.revisitOf = first.id;
+  first.observations[1]!.visibleFailure = 'Transfer failed.';
+  assert.equal(evaluateObjectives(run).at(-1)!.status, 'inconclusive');
+  repeat.observations[1]!.visibleFailure = 'Transfer failed.';
+  assert.deepEqual(evaluateObjectives(run).at(-1)!.eventIds, [event.id]);
+  repeat.evidence = repeat.evidence.filter(e => e.kind !== 'video');
+  assert.equal(evaluateObjectives(run).at(-1)!.status, 'inconclusive');
+});

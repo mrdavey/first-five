@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -147,6 +147,7 @@ async function readFakeState(page: Page): Promise<FakeInferenceState> {
 /** Direct measure of distinct game contexts: one `open` journal line per runner context. */
 function contextOpenings(root: string, runId: string): number {
   const directory = path.join(root, 'runs', runId);
+  if (!existsSync(directory)) return 0;
   return readdirSync(directory)
     .filter((name) => /^attempt_.*\.jsonl$/.test(name))
     .filter((name) => readFileSync(path.join(directory, name), 'utf8').includes('"type":"open"'))
@@ -377,17 +378,26 @@ test('opted-out frame sharing stays local and the new-run default permits cloud 
 }, async () => {
   const session = await openSession('deviceUnavailable=1&actionDelayMs=100');
   try {
+    await session.page.setViewportSize({ width: 390, height: 844 });
     await runPlaytest(session.page, {
-      gameUrl: `${fixtureUrl}/tap-b?seed=1`,
+      gameUrl: `${fixtureUrl}/tap-b?seed=1`, direct: true,
       scored: 1, allowCloudFrames: false,
       instructions: 'Close the Help dialog with the visible x button.',
     });
+    await session.page.getByTestId('failure-retry-banner').waitFor();
+    const failed = await latestRun(session.page);
+    assert.equal(failed.failure?.stage, 'setup');
+    assert.equal(failed.attempts.length, 0);
+    assert.equal(contextOpenings(session.root, failed.id), 0);
+    assert.equal((await readFakeState(session.page)).cloudFrameRequests, 0);
+    await session.page.evaluate(() => Reflect.set(window, '__deviceRecovered', true));
+    await session.page.getByRole('button', { name: 'Start playtest' }).press('Enter');
     await waitForPhase(session.page, 'Completed');
     const local = await latestRun(session.page);
-    assert.equal(local.phase, 'completed');
-    assert.equal(local.input.allowCloudFrames, false);
-    await session.page.getByTestId('fallback-notice').waitFor({ state: 'visible' });
-    assert.match(await session.page.getByTestId('fallback-notice').innerText(), /never sent to Cloud Gemini/);
+    assert.deepEqual(local.input, failed.input);
+    assert.equal(local.scenarios.filter(s => s.kind === 'discovery').length, 2);
+    await session.page.setViewportSize({ width: 1280, height: 800 });
+    await session.page.evaluate(() => Reflect.set(window, '__deviceRecovered', false));
     let state = await readFakeState(session.page);
     assert.equal(state.cloudFrameRequests, 0, 'no frame went to the cloud without consent');
 

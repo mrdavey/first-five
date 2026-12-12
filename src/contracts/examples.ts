@@ -19,7 +19,7 @@ const discovery: Scenario[] = [
 ];
 const scored: Scenario[] = [
   {
-    id: 'scenario_move', kind: 'scored', description: 'Move one tile right.',
+    id: 'scenario_move', kind: 'scored', requirement: 'binding', targetKey: 'ArrowRight', description: 'Move one tile right.',
     observableOutcome: 'The player tile appears one column to the right.',
   },
   {

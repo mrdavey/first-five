@@ -352,7 +352,7 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
         + 'Describe a specific action, condition and visible result. Reacquire the target in a fresh layout. '
         + 'Do not repeat an earlier follow-up with different wording or solely to get more samples.'
       : 'Write a short report covering the scored batch and every completed follow-up. Explain what the follow-ups reproduced, ruled out, or left unresolved. '
-        + 'Use reportFacts for scored outcomes, score distribution and possible stalls. In the summary give observed wins, losses and unknown outcomes, score coverage, highest and typical score when available. Describe any long input stall and a concrete next check. '
+        + 'Use reportFacts for scored outcomes, score distribution and possible stalls. The app computes the numeric summary. Explain supported observations in findings and leads. '
         + 'Compare prior and current outcomes with their own denominators when previousResults is present. Use declared game versions only. Report shifts as observations and consider tester stops, player style, sample size and randomized layouts before suggesting a difficulty change. '
         + 'Keep unknown endings separate from losses. Zero observed wins alone cannot establish a defect or excessive difficulty. A suspected stall is a lead until alternatives such as blocked movement, a scripted wait or player error are ruled out. '
         + 'For each finding or lead, copy the exact id of each cited action marked eligible. '
