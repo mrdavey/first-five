@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { seededGames } from '../fixtures/seeded.ts';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -39,20 +39,8 @@ function choose(request: InferenceRequest): unknown {
 }
 
 test('fresh randomized layouts reach the late mechanic and distinguish a broken transfer from a healthy ending', { timeout: 120_000 }, async t => {
-  const html = await readFile(new URL('../fixtures/relay/index.html', import.meta.url), 'utf8');
-  const visits = new Map<string, number>();
-  const server = createServer((req, res) => {
-    const path = req.url ?? '';
-    if (!['/relay-a', '/relay-b'].includes(path)) { res.writeHead(404).end(); return; }
-    const visit = (visits.get(path) ?? 0) + 1;
-    visits.set(path, visit);
-    // Paired fresh layouts across the two builds. Seeds stay outside the model.
-    const seeded = html.replace("crypto.getRandomValues(new Uint32Array(1))[0]", String(76753 * visit));
-    res.writeHead(200, { 'content-type': 'text/html' }).end(seeded);
-  });
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
-  const address = server.address(); assert.ok(address && typeof address === 'object');
+  const games = await seededGames();
+  t.after(games.close);
   const root = await mkdtemp(join(tmpdir(), 'first-five-relay-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const browser = await chromium.launch({ channel: 'chrome' });
@@ -75,7 +63,7 @@ test('fresh randomized layouts reach the late mechanic and distinguish a broken 
     const store = createMemoryRunStore();
     const campaign = createCampaign({ inference, runner, store });
     const options = { signal: new AbortController().signal };
-    const played = await campaign.start({ gameUrl: 'http://127.0.0.1:' + address.port + '/relay-' + variant,
+    const played = await campaign.start({ gameUrl: games.origin + '/relay-' + variant,
       limits: { scoredAttempts: 3, concurrency: 1, maxDecisionsPerAttempt: 10, maxAttemptMs: 20000 } }, options);
     assert.equal(played.phase, 'investigating', played.failure?.message);
     const result = await createCloudInvestigator({ inference, store, runner,

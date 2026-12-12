@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<button>Play</button>
+<script type="module">
+import { createCampaign } from '/src/campaign/index.ts';
+import { createBridgeClient } from '/src/controller/bridge.ts';
+import { withRunMetrics } from '/src/controller/metrics.ts';
+import { FirebaseInferenceAdapter, firebaseAIBinding } from '/src/inference/index.ts';
+
+const bridge = createBridgeClient(window.__firstFiveBridge);
+const binding = {
+  ...firebaseAIBinding,
+  createModel(ai, params) {
+    if (params.mode === firebaseAIBinding.modes.ONLY_IN_CLOUD) throw Error('Cloud disabled for benchmark');
+    return firebaseAIBinding.createModel(ai, {
+      mode: firebaseAIBinding.modes.ONLY_ON_DEVICE, onDeviceParams: params.onDeviceParams,
+    });
+  },
+};
+const config = { apiKey: 'local-device-only-probe-key', authDomain: 'local-device-only.firebaseapp.com',
+  projectId: 'local-device-only', appId: '1:000000000000:web:000000000000' };
+
+document.querySelector('button').onclick = async () => {
+  try {
+    const inference = new FirebaseInferenceAdapter({ config, binding });
+    const run = await withRunMetrics(bridge, inference, { signal: AbortSignal.timeout(window.job.timeout) },
+      (runner, model, options) => createCampaign({ runner, store: runner, inference: model,
+        hasComputeHeadroom: runner.hasComputeHeadroom }).start(window.job.input, options), 'start');
+    window.result = { id: run.id };
+  } catch (error) {
+    window.result = { error: String(error) };
+  }
+};
+window.ready = true;
+</script>

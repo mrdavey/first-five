@@ -68,3 +68,15 @@ PLAYWRIGHT_PATH=/path/to/node_modules/playwright node tests/fixtures/self-check.
 ```
 
 It starts the server on an ephemeral port and verifies, in a real browser: keyboard movement and move accounting; reset changes the round and goal; the ordinary loss appears; fresh contexts/reloads get distinct sessions; the mouse Help close works on `/tap-a` and stays open on `/tap-b`; tile clicks visibly change state; win and ordinary loss both appear; the two mouse files are identical except the flag; and no player-facing copy leaks fixture internals. Exits non-zero on any failure.
+
+## Paired device benchmark
+
+Run `node tools/hybrid-probe/campaign.mjs` from the repository root with desktop Chrome and a ready on-device model.
+It uses a separate profile in `.first-five/benchmark-profile`. Set `PROBE_PROFILE` to a dedicated, idle probe profile to reuse downloaded model files.
+The controller blocks external page requests and uses device-only inference. It stops at the local audit and never requests a cloud report.
+Each game gets a fresh store. The printed directory under `.first-five/benchmarks/` holds recordings, checkpoints and a result.json per game.
+
+The default is two discovery plays and three scored plays per game. Each visit advances the seed by 76753, starting at 76753.
+Use `TRIALS=20 ROUNDS=1` for held-out layouts or set `PLAYERS=1`, `PLAYERS=2` or `PLAYERS=auto` for separate multi-round runs.
+Compare the same trial numbers and model versions. Concurrent seeds follow game openings. Check the saved run for actual ordering.
+A win demonstrates healthy completion. A visible transfer error establishes reach on the faulty twin. A missed mechanic or tester stop still counts against the requested round budget.
