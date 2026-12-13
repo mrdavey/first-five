@@ -152,3 +152,23 @@ test('resource counters cannot become a branch while an actual landmark next to 
   assert.ok(groundedGoalOptions(run, [{ intent: 'explore', focus: 'Explore a branch' }]).flat()
     .every(g => !g.description.includes(hud)));
 });
+
+test('a missed landmark redirects alternative plays to distinct unassigned controls without displacing the next objective', () => {
+  const a = journey('attempt_missed', 'Garden');
+  const observationId = a.observations[0]!.id;
+  a.observedBindings = ['j', 'k', 'p', 's', 'r'].map(key => ({
+    key, observationId, text: key === 'r' ? 'Press R to reset' : 'Press ' + key + ' to jump',
+  }));
+  a.observedObjectives = [{ observationId, text: 'Reach the garden' }];
+  const scenario: Scenario = { id: a.scenarioId, kind: 'scored', description: 'Find the arch', observableOutcome: 'Try the other route',
+    questionKey: 'branch:arch', landmarkEvidence: { scene: 'Arch', observationId, eventId: a.events[0]!.id, attemptId: 'attempt_prior' } };
+  const run: RunRecord = { ...RUN_EXAMPLES.completed, scenarios: [scenario], attempts: [a] };
+  const slots = planContext(run, 3).slots;
+  const reserved = new Map([['s', 'scenario_busy' as const]]);
+  const choices = groundedGoalOptions(run, slots, reserved);
+  assert.deepEqual(choices.slice(0, 2).map(pool => pool[0]!.targetKey), ['j', 'k']);
+  assert.deepEqual(choices.slice(0, 2).flat().map(goal => goal.targetKey).sort(), ['j', 'k', 'p']);
+  assert.equal(choices[2]![0]!.goalEvidence?.text, 'Reach the garden');
+  run.scenarios.push({ ...scenario, id: 'scenario_key', targetKey: 'j', questionKey: 'binding:j' });
+  assert.deepEqual(groundedGoalOptions(run, planContext(run, 1).slots, reserved).flat().map(g => g.targetKey), ['k', 'p']);
+});

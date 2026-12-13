@@ -169,7 +169,7 @@ export interface ActionExecution {
 export type ActionTrace = InferenceTrace | {
   route: 'local';
   source: 'rule';
-  rule: 'retry' | 'guide' | 'travel';
+  rule: 'retry' | 'guide' | 'travel' | 'repeat';
   durationMs: 0;
   playMode?: never;
 };

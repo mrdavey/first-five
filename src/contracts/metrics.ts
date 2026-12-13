@@ -42,14 +42,18 @@ export interface RunMetrics {
 
 export function decisionDelays(attempt: AttemptRecord) {
   const seen = new Set<number>();
-  const model: number[] = [], rule: number[] = [];
+  const model: number[] = [], rule: number[] = [], inferenceMs: number[] = [];
   for (const event of attempt.events) {
     if (event.decisionNumber !== undefined) {
       if (seen.has(event.decisionNumber)) continue;
       seen.add(event.decisionNumber);
     }
     if (event.result !== 'applied' || event.action.type === 'wait' || !Number.isFinite(event.observationToInputMs)) continue;
-    (event.inference.source === 'rule' ? rule : model).push(event.observationToInputMs);
+    if (event.inference.source === 'rule') rule.push(event.observationToInputMs);
+    else {
+      model.push(event.observationToInputMs);
+      if (Number.isFinite(event.inference.durationMs)) inferenceMs.push(event.inference.durationMs);
+    }
   }
-  return { model, rule };
+  return { model, rule, inferenceMs };
 }

@@ -199,6 +199,28 @@ export function stationaryTravel(event: ActionEvent, before: Screen, after: Scre
 /** Confirm the moving marker against a travel input before using relative
  * position. A scrolling camera or moving target invalidates the estimate. */
 type MarkerScreen = Screen & Pick<CapturedObservation, 'markers'>;
+const direction = (x: number, y: number) => Math.abs(x) > Math.abs(y) ? x > 0 ? 'Right' : 'Left' : y > 0 ? 'Down' : 'Up';
+const wasd = { Up: 'w', Down: 's', Left: 'a', Right: 'd' };
+
+function toward(marker: NonNullable<MarkerScreen['markers']>, keys: Set<string>) {
+  const dx = marker.goalX - marker.x, dy = marker.goalY - marker.y;
+  if (Math.hypot(dx, dy) <= marker.tolerance) return;
+  const axis = direction(dx, dy);
+  return ['Arrow' + axis, wasd[axis]].find(key => keys.has(key));
+}
+
+/** An opening candidate needs visual approval. It never authorizes a local input. */
+export function openingMovement(frame: MarkerScreen, bindings: AttemptRecord['observedBindings']) {
+  const marker = frame.markers;
+  if (!marker || scripted(frame)) return;
+  const keys = movementKeys(bindings);
+  if (bindings?.some(binding => !keys.has(binding.key))) return;
+  const key = toward(marker, keys);
+  if (!key) return;
+  return { label: key, action: { type: 'key' as const, key },
+    expectedChange: 'Move the ' + marker.color + ' marker toward the visible ' + marker.goal + ' target.' };
+}
+
 export function directionToGoal(before: MarkerScreen, after: MarkerScreen, event: ActionEvent,
   bindings: AttemptRecord['observedBindings']) {
   const a = before.markers, b = after.markers;
@@ -207,14 +229,8 @@ export function directionToGoal(before: MarkerScreen, after: MarkerScreen, event
       Math.hypot(b.goalX - a.goalX, b.goalY - a.goalY) > b.tolerance) return;
   const keys = movementKeys(bindings);
   if (!keys.has(event.action.key)) return;
-  const direction = (x: number, y: number) => Math.abs(x) > Math.abs(y) ? x > 0 ? 'Right' : 'Left' : y > 0 ? 'Down' : 'Up';
-  const key = (dir: string) => 'Arrow' + dir;
-  const wasd = new Map([['Up', 'w'], ['Down', 's'], ['Left', 'a'], ['Right', 'd']]);
   const traveled = direction(b.x - a.x, b.y - a.y);
   if (Math.hypot(b.x - a.x, b.y - a.y) <= b.tolerance ||
-      ![key(traveled), wasd.get(traveled)].includes(event.action.key)) return;
-  const dx = b.goalX - b.x, dy = b.goalY - b.y;
-  if (Math.hypot(dx, dy) <= b.tolerance) return;
-  const toward = direction(dx, dy);
-  return [key(toward), wasd.get(toward)!].find(k => keys.has(k));
+      !['Arrow' + traveled, wasd[traveled]].includes(event.action.key)) return;
+  return toward(b, keys);
 }

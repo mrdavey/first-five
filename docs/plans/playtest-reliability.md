@@ -4,6 +4,12 @@ Given a game URL, First Five should reach a meaningful mechanic, test it, and sh
 
 This follows the [adaptive playtesting plan](adaptive-playtesting.md). Checked items track implementation. Release checks remain separate.
 
+## Device benchmarks · 14 December 2026
+
+The [larger benchmark report](../verification/play-latency-2026-12-14.md) covers 40 paired relay campaigns, all five keyboard goal positions and three 20-round Auto runs. The updated player reached both relay variants 20/20 times and the local audit found all 20 planted failures with no false findings. Pooled model-driven input p95 fell 40% for the relays and 31% for independent keyboard play. The healthy relay alone and sustained Auto play missed the proposed 25% speed target. The final Auto run reached the keyboard goal 19/20 times. Live cloud quality, broader games and human agreement remain open.
+
+The latest local checks passed across 290 distinct tests and seven fixture checks, including the Chrome audio case. TypeScript, lint and the production build passed. A browser test interrupted by a development server reload passed in isolation. The build warned about a 653 kB JavaScript chunk before gzip.
+
 ## Implementation and measurements · 13 December 2026
 
 The [local benchmark guide](../../tests/fixtures/README.md#paired-device-benchmark) describes how to reproduce the runs. The paired harness and CI checks landed in `0b4756b`, report and setup checks in `fccebb3`, and player changes in `d64badc`. The measurements below compare the original player at `cb21ede` with the working build based on `d64badc`, including the local travel and retry rules. These were development runs. Later changes tightened evidence matching and added timeout counts.

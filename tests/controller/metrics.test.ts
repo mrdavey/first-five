@@ -218,6 +218,7 @@ test('verified throughput deduplicates questions and samples only the first scor
   assert.equal(metrics.stale, 1);
   assert.deepEqual(metrics.model, [first.observationToInputMs]);
   assert.deepEqual(metrics.rule, [41]);
+  assert.deepEqual(metrics.inferenceMs, [first.inference.durationMs]);
   assert.equal(p95([]), null);
   assert.equal(measurePlay(run, null).perMinute, null);
 });

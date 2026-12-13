@@ -33,7 +33,7 @@ All frames are described in terms a player can actually see. Text in **quotes** 
 
 ### `/keyboard` — Grid Runner
 1. **Opening frame:** title "Grid Runner"; hint about arrow keys/W A S D; a 5×5 grid with a blue `P` and a purple `G`; `Session: <6 hex>`, `Round: 1`, `Moves left: 12`; a `Reset` button.
-2. **After any arrow/WASD press:** `P` is one cell nearer the edge in that direction (or stays if blocked), and `Moves left` drops by one. Pressing Right once with `?seed=1` lands on the goal.
+2. **After any arrow/WASD press:** `P` is one cell nearer the edge in that direction (or stays if blocked), and `Moves left` drops by one. With `?seed=1`, four moves down and three right reach the goal.
 3. **Reset:** clicking `Reset` advances `Round` (1 → 2), moves `G` to a different cell, returns `P` to the start, and restores `Moves left: 12`. `Session` is unchanged within a page load.
 4. **Expected win frame:** banner "Goal reached!".
 5. **Expected ordinary-loss frame:** banner "Game over — no moves left" after 12 presses that never land on `G`. This is a normal game over, not a defect.
@@ -77,7 +77,7 @@ The controller blocks external page requests and uses device-only inference. It 
 Each game gets a fresh store. The printed directory under `.first-five/benchmarks/` holds recordings, checkpoints and a result.json per game.
 
 The default is two discovery plays and three scored plays per game. Each visit advances the seed by 76753, starting at 76753.
-Use `TRIALS=20 ROUNDS=1` for held-out layouts or set `PLAYERS=1`, `PLAYERS=2` or `PLAYERS=auto` for separate multi-round runs.
+Use `TRIALS=20 ROUNDS=1` for independent campaigns. `FIRST_TRIAL` is the zero-based starting trial number. Each trial reserves two discovery visits plus the requested scored rounds. Use a separate seed range for tuning. Set `PLAYERS=1`, `PLAYERS=2` or `PLAYERS=auto` for separate multi-round runs.
 Compare the same trial numbers and model versions. Concurrent seeds follow game openings. Check the saved run for actual ordering.
 A win demonstrates healthy completion. A visible transfer error establishes reach on the faulty twin. A missed mechanic or tester stop still counts against the requested round budget.
 
@@ -88,4 +88,13 @@ node tools/hybrid-probe/results.mjs .first-five/benchmarks/device-example
 node tools/hybrid-probe/checkpoints.mjs .first-five/benchmarks/device-example/0-keyboard
 ```
 
-The first command recomputes question answers from the saved evidence and reports first-input delays for model and rule decisions. Missing measurements are null. Each new run writes a manifest before play. The results command lists incomplete campaigns, reports totals for completed games and exits with a nonzero status if any are missing. The second uses a temporary store to time five revision updates at each of 20, 100, 200 and 500 attempts through Chrome. Set `LEGACY=1` to send full objects for comparison. It also reports the time spent inside the store.
+For a paired check, use the same probe files, profile and options at both revisions. Run the first command below on each build. The second compares their saved runs. Choose a different trial range if these layouts have already been used for tuning.
+
+```sh
+FIRST_TRIAL=100 TRIALS=20 ROUNDS=1 PLAYERS=1 GAMES=relay-a,relay-b node tools/hybrid-probe/campaign.mjs
+node tools/hybrid-probe/results.mjs --paired .first-five/benchmarks/device-before .first-five/benchmarks/device-after
+```
+
+The comparison checks the manifests, games, seeds, limits, fixture fingerprint, machine, Chrome version, installed model directories and endpoint. New fingerprints cover the seed server and both game files on disk. Older probes recorded the Git tree for the entire fixtures directory. Compare runs made with the same fingerprint format. It rejects missing campaigns or finding citations without paired images and a video. Keep the host workload similar. Run one benchmark at a time. The controller logs character counts, image counts and timings for each SDK call without saving prompts or responses in the timing log.
+
+The results command recomputes question answers from the saved evidence. For applied, non-wait first inputs of scored decisions, `modelP95` measures screenshot to input and `inferenceP95` covers the adapter call, including its fallbacks. `ruleP95` measures local decisions separately. All durations are milliseconds. `selectorMedian` includes discovery and successful short selectors. `sdkCalls` includes discovery, retries, planning and review. Adapter request counts in the controller still count a multi-call decision once. Missing measurements are null. Each new run writes a manifest before play. The results command lists incomplete campaigns, reports totals for completed games and exits with a nonzero status if any are missing. The checkpoints command uses a temporary store to time five revision updates at each of 20, 100, 200 and 500 attempts through Chrome. Set `LEGACY=1` to send full objects for comparison. It also reports the time spent inside the store.

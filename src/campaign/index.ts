@@ -135,7 +135,11 @@ export function createCampaign({
     await journal.save(run => ({ attempts: run.attempts.map(item => item.id === id ? result : item) }));
     if (scenario.kind !== 'discovery' && result.outcome && !options.signal.aborted && journal.run.knowledge) {
       const { stopReason, observedOutcome } = result.outcome;
+      // A paired click lesson already records the visible target and result.
+      // Its old coordinates are not a reusable control on another layout.
+      const learned = new Set(result.actionLessons?.map(lesson => lesson.eventId));
       const observations = result.events.flatMap(event => event.result === 'applied' && event.afterObservationId &&
+        !(journal.run.input.mode === 'progression' && event.action.type === 'click' && (event.recovery || learned.has(event.id))) &&
         event.observedChange && !event.observedChange.startsWith('The captured image ') && event.action.type !== 'wait'
         ? [{ input: formatGameAction(event.action), effect: event.observedChange }] : []).slice(-8);
       const taught = result.taughtControls ?? [];

@@ -7,8 +7,8 @@ import type {
   CapturedObservation, GameAction, InferenceAdapter, InferenceRequest, RunLimits, RunOptions, RunRecord, Scenario,
 } from '../contracts/index.ts';
 import { checkInferenceTrace, errorMessage, isModelDecodeError, untilAborted } from './model.ts';
-import { appliedGameplayKeys, discoveryGuide, gameplayFrame, interactionEffect, readBindings, recordVisibleObjectives } from './playthrough.ts';
-import { alternateMovement, movementKeys, directionToGoal, stationaryTravel, describeStall, StallWatch } from './stall.ts';
+import { appliedGameplayKeys, canProbeBinding, confirmedColorTask, discoveryGuide, gameplayFrame, interactionEffect, repeatedTarget, readBindings, recordVisibleObjectives } from './playthrough.ts';
+import { alternateMovement, movementKeys, openingMovement, directionToGoal, stationaryTravel, describeStall, StallWatch } from './stall.ts';
 import { priorPlays } from './lessons.ts';
 import { familiarMovement, playerStyleFor, remainingReactionMs, sampledSceneChange, timedGameplayClick, timedGameplayKey } from './player-style.ts';
 import { createStartupTracker, isStartupWaitDecision } from './startup.ts';
@@ -86,6 +86,7 @@ export async function playAttempt(
   let movementRecovery = false;
   let goalDirection: string | undefined;
   let guidedSteps = 0;
+  let continuation: ReturnType<typeof repeatedTarget>;
   const requestedKeys = visibleGameKeys([run.input.instructions ?? '']);
   const scoredIds = new Set(run.scenarios.filter(s => s.kind === 'scored').map(s => s.id));
   const previouslyTried = appliedGameplayKeys(run.attempts.filter(a => a.outcome && scoredIds.has(a.scenarioId)));
@@ -187,10 +188,22 @@ export async function playAttempt(
       for (const { key } of bindings) if (!controls.includes(key)) controls.push(key);
       const guideStep = !visibleFailure ? guide?.next(frame, limits.maxDecisionsPerAttempt - attempt.decisions) : undefined;
       const guideAction = guideStep?.action;
-      const travel = goalDirection && frame.markers && attempt.events.at(-1)?.afterObservationId === frame.observation.id && !tryEscape && !correction && !afterDecisionTimeout &&
-        !frame.controlsChanged && gameplayFrame(frame, 'playing') && !run.input.instructions && !run.demonstration &&
-        scenario.kind === 'scored' && scenario.intent !== 'reproduce' &&
-        (!scenario.targetKey || localGameplayKeys.has(scenario.targetKey)) ? goalDirection : undefined;
+      const instructions = playerInstructions(run.input.instructions, run.knowledge);
+      const canGuide = progression && !tryEscape && !correction && !afterDecisionTimeout &&
+        !terminal && !invalidDecisions && gameplayFrame(frame, 'playing') && !instructions && !run.demonstration &&
+        (discovery || scenario.kind === 'scored' && scenario.intent !== 'reproduce') &&
+        (!scenario.targetKey || localGameplayKeys.has(scenario.targetKey));
+      const cue = canGuide && !attempt.decisions && scenario.intent === 'advance' && !scenario.landmarkEvidence
+        ? confirmedColorTask(frame, run.attempts) : undefined;
+      const navigate = canGuide && frame.markers;
+      const repeat = canGuide && (discovery || scenario.intent === 'advance') && !scenario.landmarkEvidence &&
+        attempt.events.at(-1)?.afterObservationId === frame.observation.id ? continuation : undefined;
+      continuation = undefined;
+      const opening = navigate && !attempt.decisions && (discovery || scenario.intent === 'advance')
+        ? openingMovement(frame, bindings) : undefined;
+      const travel = navigate && !frame.controlsChanged && attempt.events.at(-1)?.afterObservationId === frame.observation.id
+        ? goalDirection : undefined;
+      const travelReview = travel && guidedSteps === 2 && openingMovement(frame, bindings);
       goalDirection = undefined;
       const familiarMoves = !correction && !tryEscape && !terminal && !visibleFailure && !afterDecisionTimeout &&
         scenario.intent !== 'reproduce' ? familiarMovement(attempt, frame, recentSceneChanges) : undefined;
@@ -199,7 +212,7 @@ export async function playAttempt(
         route: 'device-preferred',
         allowCloudFrames: run.input.allowCloudFrames,
         input: {
-          instructions: playerInstructions(run.input.instructions, run.knowledge),
+          instructions, ...(cue ? { screenCue: cue } : {}),
           knowledge: run.knowledge, discovery, ...(afterDecisionTimeout ? { afterDecisionTimeout } : {}),
           ...(progression && invalidDecisions ? { afterInvalidDecision: true } : {}),
           visibleControls: guideAction ? frame.visibleControls?.filter(c => guideAction.type === 'click' &&
@@ -211,7 +224,7 @@ export async function playAttempt(
           image: frame.image, correction: visibleFailure ? 'A visible error appeared: ' + visibleFailure + '. Try the visible recovery control once.' : correction ?? (tryEscape
             ? 'Your recent inputs left you stuck. Use a different direction or a control from the instructions to get around the obstacle.' : undefined),
           ...(memory ? { progression: { controls, memory: memory.memory, ...(style ? { style } : {}),
-            ...(familiarMoves ? { familiarMoves } : {}),
+            ...(travelReview ? { travelReview: true } : opening ? { familiarMoves: [opening] } : familiarMoves ? { familiarMoves } : {}),
             best: attempt.checkpoint?.scene ?? memory.best, objective: scenario.description,
             ...(discovery ? { discovery: true } : {}),
             ...(scenario.kind === 'follow-up' ? { followUpTarget: scenario.observableOutcome } : {}) } } : {}),
@@ -243,6 +256,12 @@ export async function playAttempt(
         } else if (guideStep) {
           trace = { source: 'rule', route: 'local', rule: 'guide', durationMs: 0 };
           decision = { type: 'act', action: guideStep.action, expectedChange: guideStep.purpose } as const;
+        } else if (repeat && guidedSteps < 2) {
+          trace = { source: 'rule', route: 'local', rule: 'repeat', durationMs: 0 };
+          guidedSteps++;
+          interaction = true;
+          fromEvent = repeat.eventId;
+          decision = { type: 'act', action: repeat.action, expectedChange: repeat.instruction } as const;
         } else if (travel && guidedSteps < 2) {
           trace = { source: 'rule', route: 'local', rule: 'travel', durationMs: 0 };
           guidedSteps++;
@@ -323,7 +342,7 @@ export async function playAttempt(
                     (scenario.intent === 'explore' || b.key === scenario.targetKey || requestedKeys.includes(b.key)) &&
                     (!reservedKeys.has(b.key) || reservedKeys.get(b.key) === scenario.id) &&
                     ((b.key === scenario.targetKey && !localGameplayKeys.has(b.key)) || !previouslyTried.has(b.key)) &&
-                    (attemptedProbes.get(b.key) ?? 0) < 2 && !/\b(?:quit|pause|restart|reset|main menu|open (?:settings|menu))\b/i.test(b.text));
+                    (attemptedProbes.get(b.key) ?? 0) < 2 && canProbeBinding(b.text));
                   // A newly displayed HUD ability may only be available on this frame.
                   const hud = new Set([...(frame.renderedText ?? []), ...(frame.visibleText ?? [])].flatMap(line => visibleKeyLegend(line).flatMap(entry => entry.keys)));
                   const immediate = eligible.find(b => b.observationId === frame.observation.id && hud.has(b.key));
@@ -476,15 +495,14 @@ export async function playAttempt(
         if (guideStep && !isStartupWait && event.result === 'applied') guide?.applied(guideStep);
         if (visibleFailure && retry && event.result === 'applied') retriedFailures.add(visibleFailure);
         frame = await capture(event, beforeFrame);
-        if (interaction) {
-          const effect = interactionEffect(beforeFrame, frame, event);
-          if (effect) {
-            Object.assign(event, effect, { playState: 'gameplay' });
-            if (!frame.observation.visibleFailure && !frame.observation.result) {
-              const milestone = { eventId, observationId: frame.observation.id, scene: effect.observedChange, route: compactRoute(attempt.events) };
-              (attempt.milestones ??= []).push(milestone);
-              attempt.checkpoint = milestone;
-            }
+        const effect = interaction && interactionEffect(beforeFrame, frame, event);
+        if (effect) {
+          Object.assign(event, effect, { playState: 'gameplay' });
+          if (!frame.observation.visibleFailure && !frame.observation.result) {
+            continuation = repeatedTarget(beforeFrame, frame, event);
+            const milestone = { eventId, observationId: frame.observation.id, scene: effect.observedChange, route: compactRoute(attempt.events) };
+            (attempt.milestones ??= []).push(milestone);
+            attempt.checkpoint = milestone;
           }
         }
         if (event.playState === 'gameplay' && event.result === 'applied' && action.type === 'key' &&
@@ -528,7 +546,8 @@ export async function playAttempt(
         if (releasedEarly && event.result === 'applied') {
           correction = 'You released the previous key early. Inspect the result. If the intended interaction was interrupted, try to recover using the visible controls.';
         }
-        if (action.type === 'click') {
+        // A new landmark can put a different target near the previous click.
+        if (action.type === 'click' && !(effect && frame.controlsChanged)) {
           const target = beforeFrame.visibleControls?.find(control => Math.abs(action.x - control.x) < 0.01 && Math.abs(action.y - control.y) < 0.01);
           if (target && frame.visibleControls?.some(control => control.label === target.label &&
               Math.abs(control.x - target.x) < 0.01 && Math.abs(control.y - target.y) < 0.01)) {
@@ -546,7 +565,7 @@ export async function playAttempt(
           if (goalDirection && a && b && Math.hypot(a.x - a.goalX, a.y - a.goalY) >
               Math.hypot(b.x - b.goalX, b.y - b.goalY) + b.tolerance) {
             const scene = 'The ' + b.color + ' marker moved closer to the ' + b.goal + ' target.';
-            event.beforeScene ??= 'The ' + a.color + ' marker and the ' + a.goal + ' target are visible.';
+            event.beforeScene ||= 'The ' + a.color + ' marker and the ' + a.goal + ' target are visible.';
             event.observedChange = scene;
             if (!attempt.milestones?.some(p => p.scene === scene)) {
               (attempt.milestones ??= []).push({ eventId, observationId: frame.observation.id, scene, route: compactRoute(attempt.events) });

@@ -56,9 +56,8 @@ for (const selector of [false, true]) test((selector ? 'SDK selector' : 'Pixel p
         async initializeDeviceModel() {},
         async generateContent(parts) {
           const prompt = parts[0]!.text!;
-          const options = JSON.parse(prompt.split('Available answers: ')[1]!.split('\n')[0]!) as string[];
-          const targets = JSON.parse(prompt.split('Control appearance on this frame: ')[1]!.split('\n')[0]!) as { colorAtCenter: string }[];
-          const answer = options[targets.findIndex(c => c.colorAtCenter === 'green')] ?? 'Inspect screen';
+          const rows = JSON.parse(prompt.split('Controls [id,label,color,x,y]: ')[1]!.split('\n')[0]!) as [string, string, string][];
+          const answer = rows.find(([, , color]) => color === 'green')?.[0] ?? '0';
           return { response: { text: () => answer, inferenceSource: 'on_device' } };
         },
       }),
@@ -100,7 +99,15 @@ for (const selector of [false, true]) test((selector ? 'SDK selector' : 'Pixel p
     assert.ok(scored.every(a => a.actionLessons?.some(l => a.events.some(e =>
       e.id === l.eventId && e.afterObservationId === l.afterObservationId && e.beforeObservationId === l.beforeObservationId))));
     assert.ok(scored.every(a => a.events.filter(e => e.recovery).every(e => e.playState === 'other')));
-    if (selector) assert.ok(scored.every(a => a.actionLessons?.some(l => /Relay/.test(l.input) && /Fuel station|Launch deck/.test(l.consequence))));
+    if (selector) {
+      const clicks = scored[0]!.events.filter(e => e.action.type === 'click' && !e.recovery);
+      assert.deepEqual(clicks.map(e => e.inference.source), ['device', 'rule', 'rule']);
+      assert.equal(clicks[1]!.learnedFromEvent, clicks[0]!.id);
+      assert.equal(clicks[2]!.learnedFromEvent, clicks[1]!.id);
+      assert.ok(scored.slice(1).every(a => a.events.every(e => e.inference.source !== 'rule' || e.inference.rule !== 'repeat')),
+        'exploration and reproduction still inspect each layout independently');
+      assert.ok(scored.every(a => a.actionLessons?.some(l => /Relay/.test(l.input) && /Fuel station|Launch deck/.test(l.consequence))));
+    }
     assert.ok(result.scenarios.filter(s => s.kind === 'scored').every(s => s.questionKey));
     assert.equal(new Set(scored.map(a => JSON.stringify(a.events[0]?.action))).size, 3);
     const wins = scored.filter(a => a.outcome?.stopReason === 'completed').length;

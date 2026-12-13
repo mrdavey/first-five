@@ -24,7 +24,8 @@ export function measurePlay(run: RunRecord, elapsedMs = run.metrics?.elapsedMs) 
   const scored = attempts.filter(a => scenarios.get(a.scenarioId)?.kind === 'scored');
   const samples = scored.map(decisionDelays);
   const model = samples.flatMap(s => s.model), rule = samples.flatMap(s => s.rule);
+  const inferenceMs = samples.flatMap(s => s.inferenceMs);
   const stale = scored.reduce((n, a) => n + a.events.filter(e => e.result === 'stale').length, 0);
   return { questions: questions.size, perMinute: elapsedMs && elapsedMs > 0 ? questions.size * 60000 / elapsedMs : null,
-    model, rule, stale, timeouts: run.metrics?.decisionTimeouts ?? null };
+    model, rule, inferenceMs, stale, timeouts: run.metrics?.decisionTimeouts ?? null };
 }

@@ -176,7 +176,10 @@ export type InferenceRequest =
         /** A rejected full decision is being retried on a fresh frame. */
         afterInvalidDecision?: boolean;
         image: ModelImage; discovery?: boolean; visibleText?: string[]; visibleControls?: VisibleControl[]; controlsChanged?: boolean; beforeFixedMove?: ModelImage; history: AttemptSummary['events']; correction?: string;
-        progression?: { style?: PlayerStyle; familiarMoves?: LearnedMove[]; objective: string; discovery?: boolean; followUpTarget?: string; memory: string; best: string; controls: string[] } } }
+        /** A repeated instruction previously observed in play. Its target is from this frame only. */
+        screenCue?: { instruction: string; target: VisibleControl };
+        progression?: { style?: PlayerStyle; familiarMoves?: LearnedMove[]; objective: string; discovery?: boolean;
+          travelReview?: boolean; followUpTarget?: string; memory: string; best: string; controls: string[] } } }
   | { purpose: 'follow-up' | 'report'; route: 'cloud-only'; allowCloudFrames: boolean;
       input: InvestigationInput };
 

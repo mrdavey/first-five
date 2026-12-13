@@ -1,4 +1,4 @@
-import { progressionSchema } from '../../src/campaign/progression.ts';
+import { parseProgression, progressionSchema } from '../../src/campaign/progression.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { describeChangedPixels } from '../../src/inference/frame-change.ts';
@@ -551,6 +551,26 @@ test('private progression decisions use the constrained on-device model and incl
   assert.match(onDevice.calls.at(-1)!.parts[0]?.text ?? '', /single most useful next move/);
 });
 
+test('a tracked route review can change to a menu action and leaves normal multi-key play available', async () => {
+  const log = newLog();
+  const player = fakeModel({ source: 'on_device', reply: { state: 'menu', seen: 'Continue', advance: false, move: 'click', x: 0.45, y: 0.65 } });
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer: fakeModel(), selector: player }, log) });
+  await adapter.prepareDevice(() => {});
+  const request = playRequest(false);
+  const controls = ['ArrowRight', 'ArrowUp'];
+  request.input.progression = { controls, objective: 'Reach the bridge', memory: '', best: '', travelReview: true };
+  const decision = parseProgression((await adapter.generate(request)).output, controls);
+  assert.equal(decision.state, 'menu');
+  assert.deepEqual(decision.actions, [{ type: 'click', x: 0.45, y: 0.65 }]);
+  assert.ok(player.calls[0]!.parts.some(p => p.inlineData?.data === request.input.image.base64));
+  const review = log.modelParams.at(-1)!.onDeviceParams!.promptOptions!.responseConstraint;
+  assert.ok(review && typeof review === 'object' && 'properties' in review);
+  assert.ok(!Object.hasOwn(review.properties as object, 'then'));
+  delete request.input.progression.travelReview;
+  await adapter.generate(request);
+  assert.deepEqual(log.modelParams.at(-1)?.onDeviceParams?.promptOptions?.responseConstraint, progressionSchema(controls));
+});
+
 test('a remapped rhythm game keeps its discovered keys and filters unsupported inputs', () => {
   const observed = { type: 'key', key: 'j', holdMs: 180 } as const;
   const candidates = moveCandidates({
@@ -630,7 +650,7 @@ test('demonstration motion measures a compact translated region and ignores unch
 });
 
 test('a menu decision follows the final player notes and clicks the selected caption on this frame', async () => {
-  const selector = fakeModel({ text: '"Click 2 Controls"', source: 'on_device' });
+  const selector = fakeModel({ text: '"2"', source: 'on_device' });
   const log = newLog();
   const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer: fakeModel(), selector }, log) });
   await adapter.prepareDevice(() => {});
@@ -652,8 +672,60 @@ test('a menu decision follows the final player notes and clicks the selected cap
   assert.deepEqual(next.output, { state: 'menu', seen: 'Controls', advance: false, move: 'click', then: 'observe', x: .64, y: .21 });
 });
 
+test('numbered choices resolve against the current screenshot and reject out-of-range or partial replies', async () => {
+  for (const answer of ['1', '2', '1 extra', '01', '0']) {
+    const selector = fakeModel({ text: answer, source: 'on_device' });
+    const fallback = { state: 'playing', move: 'wait', then: 'observe', seen: 'Moving target', advance: false };
+    const model = fakeModel({ reply: fallback, source: 'on_device' });
+    const binding = fakeBinding({ prefer: model, selector }, newLog());
+    const adapter = new FirebaseInferenceAdapter({ config, binding });
+    await adapter.prepareDevice(() => {});
+    const request = playRequest(true);
+    request.input.progression = { objective: 'Choose the moving beacon.', controls: [], best: '', memory: '' };
+    request.input.visibleControls = [{ label: 'Beacon', x: .3, y: .7 }];
+    const create = binding.createModel;
+    binding.createModel = (ai, params) => {
+      const schema = params.onDeviceParams?.promptOptions?.responseConstraint as { type?: string } | undefined;
+      return schema?.type === 'string' ? selector : create(ai, params);
+    };
+    const first = await adapter.generate(request);
+    request.input.visibleControls = [{ label: 'Gem', x: .6, y: .2 }];
+    const second = await adapter.generate(request);
+    if (answer === '1') {
+      assert.equal((first.output as { x: number }).x, .3);
+      assert.deepEqual(second.output, { state: 'interaction', seen: 'Gem', move: 'click', advance: false, then: 'observe', x: .6, y: .2 });
+    } else {
+      assert.deepEqual(first.output, fallback);
+      assert.deepEqual(second.output, fallback);
+    }
+  }
+});
+
+test('an ambiguous compact choice falls back to the full screenshot before applying a conflicting click', async () => {
+  const selected = fakeModel({ reply: '2', source: 'on_device' });
+  const full = fakeModel({ reply: { state: 'menu', seen: 'Overlapping controls', move: 'wait', then: 'observe', advance: false }, source: 'on_device' });
+  const binding = fakeBinding({ prefer: full }, newLog());
+  const create = binding.createModel;
+  binding.createModel = (ai, params) => {
+    const schema = params.onDeviceParams?.promptOptions?.responseConstraint as { type?: string } | undefined;
+    return schema?.type === 'string' ? selected : create(ai, params);
+  };
+  const adapter = new FirebaseInferenceAdapter({ config, binding });
+  await adapter.prepareDevice(() => {});
+  const request = playRequest(true);
+  request.input.instructions = undefined;
+  request.input.progression = { objective: 'Light the lamp', memory: '', best: '', controls: [] };
+  const target = { label: 'Lamp A', color: 'blue', x: .2, y: .5 };
+  request.input.visibleControls = [target, { label: 'Lamp B', color: 'gray', x: .6, y: .5 }];
+  request.input.screenCue = { instruction: 'Tap the blue lamp on each path.', target };
+  const answer = await adapter.generate(request);
+  assert.equal((answer.output as { move: string }).move, 'wait');
+  assert.ok(selected.calls[0]?.parts.every(p => !p.inlineData));
+  assert.ok(full.calls[0]?.parts.some(p => p.inlineData?.data === request.input.image.base64));
+});
+
 test('discovery proposes the visible entry first and permits keyboard play or a completed goal', async () => {
-  const selector = fakeModel({ text: '"Inspect screen"', source: 'on_device' });
+  const selector = fakeModel({ text: '"0"', source: 'on_device' });
   const reply = { type: 'act', action: { type: 'key', key: 'Enter' }, expectedChange: 'Enter the selected level.' };
   const reviewer = fakeModel({ reply, source: 'on_device' });
   const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer: fakeModel(), selector, reviewer, onDevice: reviewer }, newLog()) });
@@ -664,7 +736,7 @@ test('discovery proposes the visible entry first and permits keyboard play or a 
   const answer = await adapter.generate(req);
   assert.deepEqual(answer.output, reply);
   const prompt = selector.calls[0]?.parts[0];
-  assert.ok(prompt?.text?.includes('Click 1 Play now') && !prompt.text.includes('Click 1 Options'));
+  assert.ok(prompt?.text?.includes('Play now') && !prompt.text.includes('Options'));
   assert.equal(reviewer.calls.length, 1);
 });
 
@@ -685,7 +757,7 @@ test('control review keeps credible unusual bindings and asks about incidental m
 });
 
 test('a HUD clock, loading message and pause button cannot preempt an ordinary gameplay decision', async () => {
-  const selector = fakeModel({ text: '"Click 1 00:07"', source: 'on_device' });
+  const selector = fakeModel({ text: '"1"', source: 'on_device' });
   const move = { type: 'act', action: { type: 'key', key: 'j' }, expectedChange: 'Avatar jumps.' };
   const player = fakeModel({ reply: move, source: 'on_device' });
   const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer: player, selector, onDevice: player, reviewer: player }, newLog()) });
@@ -705,7 +777,7 @@ test('a HUD clock, loading message and pause button cannot preempt an ordinary g
 });
 
 test('discovery leaves the current board running and an assigned reset can still target its visible control', async () => {
-  const selector = fakeModel({ reply: 'Click 1 Reset', source: 'on_device' });
+  const selector = fakeModel({ reply: '1', source: 'on_device' });
   const playing = { state: 'playing', move: 'j', then: 'observe', seen: 'Lit pad', advance: false };
   const full = fakeModel({ reply: playing, source: 'on_device' });
   const binding = fakeBinding({ prefer: full }, newLog());

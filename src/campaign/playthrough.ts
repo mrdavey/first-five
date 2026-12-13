@@ -118,6 +118,10 @@ export function readBindings(attempt: AttemptRecord, frame: CapturedObservation)
   return bindings;
 }
 
+export function canProbeBinding(text: string) {
+  return !/\b(?:quit|pause|restart|reset|main menu|open (?:settings|menu))\b/i.test(text);
+}
+
 export function appliedGameplayKeys(attempts: AttemptRecord[]) {
   const keys = new Set<string>();
   for (const attempt of attempts) {
@@ -199,12 +203,15 @@ export function planContext(run: RunRecord, count: number) {
   }));
   const lead = finished.findLast(a => scenarios.get(a.scenarioId)?.kind === 'scored' &&
     outcomeSignature(a) && !revisited.has(outcomeSignature(a)));
+  const lastBranch = finished.findLast(a => scenarios.get(a.scenarioId)?.landmarkEvidence);
+  const missedBranch = lastBranch && !answered.has(lastBranch.scenarioId);
   const cycle: PlayIntent[] = ['advance', 'explore', 'vary', 'advance', 'recover'];
   const slots = Array.from({ length: count }, (_, index) => {
     const retry = index === 0 ? lead : undefined;
     const intent = retry ? 'reproduce' : cycle[(assigned.length + index) % cycle.length]!;
     const focus = strategies[intent] + (retry ? ' Prior observation: ' + bounded(outcomeSignature(retry)!) : '');
-    return { intent, focus, ...(retry ? { revisitOf: retry.id } : {}) };
+    return { intent, focus, ...(retry ? { revisitOf: retry.id } : {}),
+      ...(missedBranch && !retry && intent !== 'advance' ? { preferControls: true } : {}) };
   });
   const context: Context = {
     completed: finished.filter(a => scenarios.get(a.scenarioId)?.kind === 'scored').length,
@@ -282,6 +289,7 @@ export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof pla
     return [{ observationId: frame.id, ...frame.result }];
   }).sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity));
   const assigned = run.scenarios.filter(s => s.kind === 'scored');
+  const assignedKeys = new Set(assigned.map(s => s.targetKey));
   const used = (text: string) => assigned.filter(s => s.goalEvidence?.text === text).length;
   objectives.sort((a, b) => used(a.text) - used(b.text));
   bindings.sort((a, b) => Number(tried.has(a.key)) - Number(tried.has(b.key)) || used(a.text) - used(b.text));
@@ -339,6 +347,14 @@ export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof pla
     const progressGoals = [...fromObjectives, ...fromEnding];
     const alternatives = [...untried, ...fromBranches, ...fromObjectives, ...fromBindings.filter(option => tried.has(option.targetKey!))];
     alternativesBySlot[index] = [...alternatives, ...fromEnding];
+    // An incidental keypress does not answer a dedicated control trial.
+    // After a missed landmark, use the next alternative slots for visible
+    // controls before spending more plays searching for a described scene.
+    if (slot.preferControls) {
+      const pending = fromBindings.filter(option => !assignedKeys.has(option.targetKey) &&
+        canProbeBinding(option.goalEvidence!.text));
+      if (pending.length) return pending;
+    }
     const choices = slot.intent === 'advance' && (progressGoals.length || assigned.length + index === 0) ? progressGoals : alternatives;
     if (!choices.length) return [currentScreenGoal(slot.intent)];
     const fresh = choices.filter(choice => !repeatsObjective(choice, assigned));
@@ -363,4 +379,51 @@ export function interactionEffect(before: CapturedObservation, after: CapturedOb
     current.find(line => !prior.includes(line) && !isCanvasMenuCaption(line));
   if (!effect || after.startControl && !after.observation.result) return;
   return { beforeScene: landmark.slice(0, 130), observedChange: effect.slice(0, 160) };
+}
+
+/** Only a simple repeated instruction with a unique target and a measured
+ * color for every option is eligible. Ambiguity returns to visual review. */
+function colorTask(frame: CapturedObservation) {
+  if (!gameplayFrame(frame, 'playing')) return;
+  const command = /^(?:activate|tap|press|click|choose|select|touch|hit) (?:the )?([a-z]+) ([a-z]+)\b.*\b(?:each|every|repeatedly)\b/i;
+  const [instruction, extra] = frame.visibleText?.filter(line => command.test(line)) ?? [];
+  if (!instruction || extra ||
+      /\b(?:if|when|unless|except|until|before|after|avoid|not|never|then|or|and|hold|double)\b/i.test(instruction)) return;
+  const [, color, noun] = instruction.toLowerCase().match(command)!;
+  const options = frame.visibleControls ?? [];
+  if (!color || !noun || options.length < 2 || options.some(c => !c.color || c.source === 'image' ||
+      isCanvasMenuCaption(c.label) || !c.label.toLowerCase().split(/\W+/).includes(noun))) return;
+  const matches = options.filter(c => c.color === color);
+  if (matches.length === 1) return { target: matches[0]!, instruction };
+}
+
+// Only a completed play with a successful repeat can reduce the next opening
+// to visible labels and sampled colors. Never use a previous target position.
+export function confirmedColorTask(frame: CapturedObservation, attempts: AttemptRecord[]) {
+  const task = colorTask(frame);
+  if (!task) return;
+  for (const attempt of attempts) {
+    if (!attempt.outcome || !attempt.actionLessons?.length) continue;
+    for (const lesson of attempt.actionLessons) {
+      if (lesson.kind !== 'observed') continue;
+      const event = attempt.events.find(e => e.id === lesson.eventId);
+      if (event?.inference.source !== 'rule' || event.inference.rule !== 'repeat' ||
+          event.action.type !== 'click' || event.result !== 'applied' || event.expectedChange !== task.instruction ||
+          event.beforeObservationId !== lesson.beforeObservationId || event.afterObservationId !== lesson.afterObservationId) continue;
+      const frames = ownedObservations(attempt);
+      if (frames.has(event.beforeObservationId) && frames.has(event.afterObservationId)) return task;
+    }
+  }
+}
+
+export function repeatedTarget(before: CapturedObservation, after: CapturedObservation, event: ActionEvent) {
+  const action = event.action;
+  if (event.playState !== 'gameplay' || event.result !== 'applied' || action.type !== 'click' ||
+      action.button && action.button !== 'left' || action.holdMs || !after.controlsChanged ||
+      event.afterObservationId !== after.observation.id) return;
+  const prior = colorTask(before);
+  if (!prior || prior.target.x !== action.x || prior.target.y !== action.y) return;
+  const next = colorTask(after);
+  if (!next || next.instruction !== prior.instruction) return;
+  return { action: { type: 'click' as const, x: next.target.x, y: next.target.y }, instruction: next.instruction, eventId: event.id };
 }

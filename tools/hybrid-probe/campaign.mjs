@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { arch, cpus, loadavg, platform, release } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
@@ -14,6 +15,8 @@ import { probeLaunchOptions } from './launch.ts';
 
 const profile = resolve(process.env.PROBE_PROFILE || '.first-five/benchmark-profile');
 const trials = Number(process.env.TRIALS ?? 1);
+const firstTrial = Number(process.env.FIRST_TRIAL ?? 0);
+if (!Number.isSafeInteger(firstTrial) || firstTrial < 0) throw Error('FIRST_TRIAL must be a nonnegative integer');
 const scoredAttempts = Number(process.env.ROUNDS ?? 3);
 const variants = (process.env.GAMES ?? 'relay-a,relay-b,keyboard').split(',');
 if (new Set(variants).size !== variants.length) throw Error('Select each benchmark game once');
@@ -23,12 +26,17 @@ const concurrency = players === 'auto' ? players : Number(players);
 if (![trials, scoredAttempts, ...(players === 'auto' ? [] : [concurrency])].every(n => Number.isSafeInteger(n) && n > 0)) {
   throw Error('Provide positive integer trial, round and player counts or PLAYERS=auto');
 }
+if (!Number.isSafeInteger((firstTrial + trials) * (scoredAttempts + 2) * 76753)) throw Error('Trial range exceeds safe seed precision');
 const limits = { concurrency, scoredAttempts, maxDecisionsPerAttempt: 14, maxAttemptMs: 60000, maxFollowUps: 0 };
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+// Include local edits to playable fixtures and ignore unrelated documentation changes.
+const sources = await Promise.all(['seeded.ts', 'keyboard/index.html', 'relay/index.html'].map(path =>
+  readFile(new URL('../../tests/fixtures/' + path, import.meta.url), 'utf8')));
+const fixtures = createHash('sha256').update(JSON.stringify(sources)).digest('hex');
 await mkdir('.first-five/benchmarks', { recursive: true });
 const root = await mkdtemp(resolve('.first-five/benchmarks/device-'));
 console.log(root);
-const server = await createServer({ server: { host: '127.0.0.1', port: 5201, hmr: false } });
+const server = await createServer({ cacheDir: join(root, '.vite'), server: { host: '127.0.0.1', port: 5201, hmr: false } });
 let controller, browser;
 try {
   await server.listen();
@@ -36,10 +44,10 @@ try {
   controller = await chromium.launchPersistentContext(profile, probeLaunchOptions());
   browser = await chromium.launch({ channel: 'chrome' });
   const metadata = { revision: git('rev-parse', 'HEAD'), changes: git('status', '--short'),
-    fixtures: git('rev-parse', 'HEAD:tests/fixtures'), chrome: browser.version(),
+    fixtures, chrome: browser.version(),
     machine: [platform(), release(), arch(), cpus()[0].model], limits, endpoint: 'local audit after play' };
-  await writeFile(join(root, 'manifest.json'), JSON.stringify({ ...metadata, trials, variants }, null, 2));
-  for (let trial = 0; trial < trials; trial++) {
+  await writeFile(join(root, 'manifest.json'), JSON.stringify({ ...metadata, firstTrial, trials, variants }, null, 2));
+  for (let trial = firstTrial; trial < firstTrial + trials; trial++) {
     const games = await seededGames(trial * (scoredAttempts + 2));
     try {
       for (const game of variants) {
@@ -73,7 +81,7 @@ try {
           const model = await readdir(join(profile, 'OptGuideOnDeviceModel')).catch(() => []);
           const summary = { ...metadata, model, initialLoad, finalLoad: loadavg(), game, trial, seeds: games.seeds.get('/' + game), id: run.id,
             phase: run.phase, failure: run.failure, scored, reached, detected, falseFindings, coverage, report,
-            metrics: run.metrics, attempts: attempts.map(a => ({ id: a.id, stop: a.outcome, events: a.events })) };
+            metrics: run.metrics, calls: result.calls, attempts: attempts.map(a => ({ id: a.id, stop: a.outcome, events: a.events })) };
           await writeFile(join(folder, 'result.json'), JSON.stringify(summary, null, 2));
           console.log(game, run.id, run.phase, scored, reached, detected, falseFindings, run.failure ?? '');
           if (!run.attempts.some(a => a.events.some(e => e.inference.source === 'device'))) throw Error('No device actions recorded');
@@ -89,4 +97,5 @@ try {
   await browser?.close();
   await controller?.close();
   await server.close();
+  await rm(join(root, '.vite'), { recursive: true, force: true });
 }

@@ -237,6 +237,15 @@ export const DEMONSTRATION_EXAMPLE: NonNullable<RunRecord['demonstration']> = {
   inference: { route: 'device-preferred', source: 'device', durationMs: 110 },
 };
 
+// The second click is grounded in the first event, with a new point on the new frame.
+export const REPEATED_CONTROL_EXAMPLE = {
+  learnedFromEvent: 'event_first_lamp',
+  targetCaption: 'Lamp B',
+  action: { type: 'click', x: .7, y: .4 },
+  expectedChange: 'Tap the blue lamp on each path.',
+  inference: { source: 'rule', route: 'local', rule: 'repeat', durationMs: 0 },
+} as const satisfies Pick<AttemptRecord['events'][number], 'learnedFromEvent' | 'targetCaption' | 'action' | 'expectedChange' | 'inference'>;
+
 /** Two taught keys may be held together for one bounded gameplay action. */
 export const COMBINED_INPUT_EXAMPLE = { type: 'key', key: 'ArrowRight', withKey: 'Shift', holdMs: 320 } as const;
 

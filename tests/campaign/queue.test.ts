@@ -58,9 +58,9 @@ test('a failed checkpoint stops admissions and drains siblings before returning 
   assert.deepEqual(flushed, started.slice(1));
 });
 
-test('Auto waits for progressively more healthy groups before probing a repeatedly failing width', async t => {
+for (const failure of ['model error', 'high median latency']) test('Auto probes less often after repeated ' + failure, async t => {
   t.mock.method(performance, 'now', () => 0);
-  const active = new Set<{ overlapped: boolean; modelError: boolean }>();
+  const active = new Set<{ overlapped: boolean; unhealthy: boolean }>();
   const healthySoloGroups: number[] = [];
   let solo = 0, peak = 0, planned = 0;
   await playScoredQueue({
@@ -69,7 +69,7 @@ test('Auto waits for progressively more healthy groups before probing a repeated
       return Array.from({ length: count }, () => ({ ...example.scenarios[2]!, id: `scenario_probe_${++planned}` as const }));
     },
   }, 'auto', new AbortController().signal, async scenario => {
-    const worker = { overlapped: false, modelError: false };
+    const worker = { overlapped: false, unhealthy: false };
     active.add(worker);
     peak = Math.max(peak, active.size);
     if (active.size >= 2) {
@@ -77,16 +77,18 @@ test('Auto waits for progressively more healthy groups before probing a repeated
       solo = 0;
       for (const other of active) {
         other.overlapped = true;
-        other.modelError = healthySoloGroups.length <= 5;
+        other.unhealthy = healthySoloGroups.length <= 5;
       }
     }
     await setImmediate();
     active.delete(worker);
     if (!worker.overlapped) solo++;
-    return { ...source, scenarioId: scenario.id, outcome: worker.modelError
+    return { ...source, scenarioId: scenario.id,
+      events: [{ ...source.events[0]!, observationToInputMs: worker.unhealthy && failure === 'high median latency' ? 5000 : 2000 }],
+      outcome: worker.unhealthy && failure === 'model error'
       ? { ...source.outcome!, stopReason: 'model-error' } : source.outcome };
   }, async () => true);
-  // The baseline probes two workers after one solo. Persistent model failures
+  // The baseline probes two workers after one solo. Persistent problems
   // at width two require 2, 4, then at most 8 good solo plays per retry.
   assert.deepEqual(healthySoloGroups.slice(0, 6), [1, 2, 4, 8, 8, 8]);
   assert.ok(peak >= 3, 'a successful retry allows wider gameplay again');

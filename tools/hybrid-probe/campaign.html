@@ -8,13 +8,33 @@ import { withRunMetrics } from '/src/controller/metrics.ts';
 import { FirebaseInferenceAdapter, firebaseAIBinding } from '/src/inference/index.ts';
 
 const bridge = createBridgeClient(window.__firstFiveBridge);
+const calls = [];
 const binding = {
   ...firebaseAIBinding,
   createModel(ai, params) {
     if (params.mode === firebaseAIBinding.modes.ONLY_IN_CLOUD) throw Error('Cloud disabled for benchmark');
-    return firebaseAIBinding.createModel(ai, {
+    const model = firebaseAIBinding.createModel(ai, {
       mode: firebaseAIBinding.modes.ONLY_ON_DEVICE, onDeviceParams: params.onDeviceParams,
     });
+    const schema = params.onDeviceParams?.promptOptions?.responseConstraint;
+    return {
+      initializeDeviceModel: notify => model.initializeDeviceModel(notify),
+      async generateContent(parts, options) {
+        const kind = schema?.enum ? 'selector' : schema?.properties?.move ? 'progression' : schema?.type ?? 'free';
+        const entry = { kind, images: parts.filter(p => p.inlineData).length,
+          inputChars: parts.reduce((n, p) => n + (p.text?.length ?? 0), 0) };
+        calls.push(entry);
+        const start = performance.now();
+        try {
+          const reply = await model.generateContent(parts, options);
+          entry.outputChars = reply.response.text().length;
+          return reply;
+        } finally {
+          entry.ms = Math.round(performance.now() - start);
+          if (options?.signal?.aborted) entry.aborted = true;
+        }
+      },
+    };
   },
 };
 const config = { apiKey: 'local-device-only-probe-key', authDomain: 'local-device-only.firebaseapp.com',
@@ -26,7 +46,7 @@ document.querySelector('button').onclick = async () => {
     const run = await withRunMetrics(bridge, inference, { signal: AbortSignal.timeout(window.job.timeout) },
       (runner, model, options) => createCampaign({ runner, store: runner, inference: model,
         hasComputeHeadroom: runner.hasComputeHeadroom }).start(window.job.input, options), 'start');
-    window.result = { id: run.id };
+    window.result = { id: run.id, calls };
   } catch (error) {
     window.result = { error: String(error) };
   }

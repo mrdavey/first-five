@@ -34,6 +34,7 @@ function createHarness(
     reviewProgress?: (request: Extract<InferenceRequest, { purpose: 'review-progress' }>) => Promise<InferenceReply>;
     failureScreen?: () => string | undefined;
     sample?: () => string;
+    controlsChanged?: boolean;
     markers?: () => import('../../src/contracts/index.ts').CapturedObservation['markers'];
     visibleText?: string[] | (() => string[]);
     controls?: import('../../src/contracts/index.ts').VisibleControl[] | (() => import('../../src/contracts/index.ts').VisibleControl[]);
@@ -77,6 +78,7 @@ function createHarness(
         evidence,
         ...(hooks.sample ? { sceneSample: hooks.sample() } : {}),
         ...(hooks.markers ? { markers: hooks.markers() } : {}),
+        controlsChanged: hooks.controlsChanged,
         startControl: hooks.startControl, visibleControls: typeof hooks.controls === 'function' ? hooks.controls() : hooks.controls,
         visibleText: (typeof hooks.visibleText === 'function' ? hooks.visibleText() : hooks.visibleText) ?? ['Press ArrowLeft to move left. Press ArrowRight to move right. Press Space to jump.'],
         image: { mimeType: 'image/png', base64: Buffer.from(boardState).toString('base64') },
@@ -1542,10 +1544,77 @@ test('two ineffective travel inputs force a full review and another direction wi
   assert.equal(attempt.stallEvidence, undefined);
 });
 
-test('confirmed travel rechecks the target after each local step and returns to the player after two', async () => {
-  let x = 20, requests = 0;
+test('a new landmark at the same click position keeps the selector active without learning a fixed coordinate', async () => {
+  let step = 0;
+  const reviewed: string[] = [];
   const { campaign } = createHarness(({ input }) => {
-    if (!input.discovery) requests++;
+    if (step) assert.equal(input.correction, undefined, 'the new landmark confirms the effect of the previous click');
+    return reply({ state: 'interaction', move: 'click', then: 'observe', x: .4, y: .3, seen: 'Beacon', advance: false });
+  }, {
+    controlsChanged: true,
+    controls: () => [{ label: 'Beacon', x: .4, y: .3, color: step ? 'red' : 'blue' }],
+    visibleText: () => [['Shore', 'Garden', 'Cavern'][step]!],
+    onOpen() { step = 0; },
+    onExecute(_, execution) { step++; return execution; },
+    reviewControls(request) { reviewed.push(...request.input.observations); return undefined; },
+  });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1, maxDecisionsPerAttempt: 2 } },
+    { signal: new AbortController().signal });
+  const attempt = scoredAttempt(run);
+  assert.deepEqual(attempt.actionLessons?.map(l => l.consequence), ['Cavern', 'Garden']);
+  assert.deepEqual(reviewed, []);
+  assert.equal(run.knowledge?.controls.some(line => line.includes('40%')), false);
+});
+
+test('repeated colored controls require the same instruction, a unique match and a fresh model check after two clicks', async () => {
+  for (const mode of ['repeat', 'ambiguous', 'changed', 'notes', 'conditional']) {
+    let step = 0;
+    let openingCue: string | undefined;
+    const { campaign } = createHarness(({ input }) => {
+      if (!input.discovery && !step) openingCue = input.screenCue?.instruction;
+      return reply({ state: 'interaction', move: 'click', x: step % 2 ? .8 : .2, y: .3, seen: 'Bell', then: 'observe', advance: false });
+    }, {
+      controlsChanged: true,
+      controls: () => [
+        { label: 'Bell 1', x: .2, y: .3, color: step % 2 && mode !== 'ambiguous' ? 'gray' : 'red' },
+        { label: 'Bell 2', x: .8, y: .3, color: step % 2 ? 'red' : 'gray' },
+      ],
+      visibleText: () => [mode === 'conditional' ? 'Tap the red bell each time unless a gate opens.' :
+        mode === 'changed' && step ? 'Choose the other bell.' : 'Tap the red bell on every floor.',
+        ['Garden', 'Tower', 'Shore', 'Forest', 'Market'][step]!],
+      onOpen() { step = 0; },
+      onExecute(_, execution) { step++; return execution; },
+    });
+    const run = await campaign.start({ gameUrl: game.gameUrl, instructions: mode === 'notes' ? 'Inspect the bells.' : undefined,
+      limits: { scoredAttempts: 1, maxDecisionsPerAttempt: 4 } }, { signal: new AbortController().signal });
+    const events = scoredAttempt(run).events;
+    assert.equal(openingCue, mode === 'repeat' ? 'Tap the red bell on every floor.' : undefined);
+    assert.deepEqual(events.map(e => e.inference.source), mode === 'repeat'
+      ? ['device', 'rule', 'rule', 'device'] : ['device', 'device', 'device', 'device'], mode);
+    assert.deepEqual(events.map(e => e.action.type === 'click' && e.action.x), [.2, .8, .2, .8]);
+  }
+});
+
+test('a movement suggestion needs the model on the first frame and stops when the marker stays put', async () => {
+  const suggestions: (string | undefined)[] = [];
+  const { campaign } = createHarness(({ input }) => {
+    if (!input.discovery) suggestions.push(input.progression?.familiarMoves?.[0]?.label);
+    return reply({ state: 'playing', move: 'ArrowRight', then: 'observe', seen: '', advance: false });
+  }, {
+    visibleText: ['Move with the arrow keys.', 'Reach the red flag.'],
+    markers: () => ({ x: 10, y: 15, goalX: 90, goalY: 15, color: 'blue', goal: 'red', tolerance: 2 }),
+  });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1, maxDecisionsPerAttempt: 2 } },
+    { signal: new AbortController().signal });
+  assert.deepEqual(suggestions, ['ArrowRight', undefined]);
+  assert.ok(scoredAttempt(run).events.every(event => event.inference.source === 'device'));
+});
+
+test('confirmed travel rechecks the target after each local step and returns to the player after two', async () => {
+  let x = 20;
+  const reviews: boolean[] = [];
+  const { campaign } = createHarness(({ input }) => {
+    if (!input.discovery) reviews.push(!!input.progression?.travelReview);
     return reply({ state: 'playing', move: 'ArrowRight', then: 'observe', seen: 'Garden', advance: true });
   }, {
     visibleText: ['Move with the arrow keys.', 'Goal: Reach the red flag.'],
@@ -1556,7 +1625,8 @@ test('confirmed travel rechecks the target after each local step and returns to 
   const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1, maxDecisionsPerAttempt: 4 } },
     { signal: new AbortController().signal });
   const attempt = scoredAttempt(run);
-  assert.equal(requests, 2);
+  assert.deepEqual(reviews, [false, true]);
+  assert.deepEqual(run.attempts[0]!.events.map(e => e.inference.source), ['device', 'rule', 'rule', 'device']);
   assert.deepEqual(attempt.events.map(e => e.inference.source), ['device', 'rule', 'rule', 'device']);
   assert.ok(attempt.events.every(e => e.beforeObservationId !== e.afterObservationId && e.afterObservationId));
   assert.equal(attempt.milestones?.[0]?.eventId, attempt.events[0]!.id);

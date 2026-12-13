@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   CONTROLLER_BRIDGE_VERSION, DEFAULT_RUN_LIMITS, INPUT_LIMITS, assertCloudFramePolicy, createId,
-  gameActionSchema, getFollowUpBudget, getFollowUpRequests, getReportCoverage, getReportNextStep, isRecordId, modelOutputSchemas, normalizeRunInput,
+  decisionDelays, gameActionSchema, getFollowUpBudget, getFollowUpRequests, getReportCoverage, getReportNextStep, isRecordId, modelOutputSchemas, normalizeRunInput,
   parseModelOutput, parseReportCorrection, requiresDeviceOnly, resolveReplayEvidence, validateReportDraft,
   validateScenarioBatch,
 } from '../../src/contracts/index.ts';
 import type { BridgeRequest, EventId, InferenceRequest, ReportCorrectionFeedback } from '../../src/contracts/index.ts';
-import { PROGRESSION_EXAMPLE, COMBINED_INPUT_EXAMPLE, RUN_EXAMPLES, SECOND_FOLLOW_UP_EXAMPLE } from '../../src/contracts/examples.ts';
+import { PROGRESSION_EXAMPLE, COMBINED_INPUT_EXAMPLE, REPEATED_CONTROL_EXAMPLE, RUN_EXAMPLES, SECOND_FOLLOW_UP_EXAMPLE } from '../../src/contracts/examples.ts';
 import { z } from 'zod';
 
 test('accepts URL-only localhost and public games, with configurable attempt budgets', () => {
@@ -350,6 +350,22 @@ test('conditional action lessons point to both playable frames of their original
   assert.equal(replay?.event.afterObservationId, lesson.afterObservationId);
   assert.equal(replay?.before.attemptId, attempt.id);
   assert.equal(replay?.after.attemptId, attempt.id);
+});
+
+test('a saved repeated click keeps its own measured delay without counting another model generation', () => {
+  const attempt = structuredClone(PROGRESSION_EXAMPLE);
+  const first = attempt.events[0]!;
+  first.id = 'event_first_lamp';
+  first.decisionNumber = 1;
+  first.targetCaption = 'Lamp A';
+  first.action = { type: 'click', x: .3, y: .2 };
+  attempt.events.push({ ...first, ...REPEATED_CONTROL_EXAMPLE, id: 'event_second_lamp', actionId: 'action_second_lamp',
+    beforeObservationId: first.afterObservationId!, afterObservationId: 'observation_next_path', decisionNumber: 2, observationToInputMs: 87 });
+  const saved = JSON.parse(JSON.stringify(attempt)) as typeof attempt;
+  const delays = decisionDelays(saved);
+  assert.deepEqual(delays.inferenceMs, [first.inference.durationMs]);
+  assert.deepEqual(delays.rule, [87]);
+  assert.equal(saved.events[1]!.learnedFromEvent, saved.events[0]!.id);
 });
 
 test('frame comparisons keep an explicit inconclusive outcome and reuse the saved trial assignment', async () => {

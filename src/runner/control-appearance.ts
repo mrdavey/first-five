@@ -45,11 +45,22 @@ export function locateMarkers(pixels: PNG, lines: string[]) {
   const { width, height, data } = pixels;
   const groups = new Map<string, { x: number; y: number; count: number; left: number; right: number; top: number; bottom: number }>();
   const step = Math.max(2, Math.floor(Math.min(width, height) / 120));
+  // A lone antialiased edge pixel can otherwise stretch another marker's
+  // bounding box across the screen. Padding keeps neighbors in their row.
+  const stride = Math.ceil(width / step) + 2;
+  const samples = new Array<string | undefined>(stride * (Math.ceil(height / step) + 2));
   for (let y = 0; y < height; y += step) for (let x = 0; x < width; x += step) {
     const i = (y * width + x) * 4;
     const r = data[i]!, g = data[i + 1]!, b = data[i + 2]!;
     if (Math.max(r, g, b) - Math.min(r, g, b) < 85) continue;
-    const color = colorName(r, g, b);
+    samples[(y / step + 1) * stride + x / step + 1] = colorName(r, g, b);
+  }
+  for (let index = stride + 1; index < samples.length - stride; index++) {
+    const color = samples[index];
+    if (!color || samples[index - 1] !== color && samples[index + 1] !== color &&
+        samples[index - stride] !== color && samples[index + stride] !== color) continue;
+    const x = (index % stride - 1) * step;
+    const y = (Math.floor(index / stride) - 1) * step;
     const group = groups.get(color) ?? { x: 0, y: 0, count: 0, left: x, right: x, top: y, bottom: y };
     group.x += x; group.y += y; group.count++;
     group.left = Math.min(x, group.left); group.right = Math.max(x, group.right);

@@ -51,11 +51,11 @@ class AutoConcurrency {
       if (failed || reason === 'model-error' || attempt.decisionTimeouts) this.resize(1, true);
       return;
     }
-    if (reason === 'model-error' || attempt.decisionTimeouts) {
+    if (reason === 'model-error' || attempt.decisionTimeouts || slow) {
       this.backOffInput();
       return;
     }
-    if (!headroom || slow || failed) {
+    if (!headroom || failed) {
       this.resize(Math.max(1, Math.floor(this.limit / 2)), true);
       return;
     }
