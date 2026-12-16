@@ -6,7 +6,7 @@ import { installControllerBinding } from './bridge.ts';
 import { createDecisionTransport } from './decisions.ts';
 import { createDemoRunner } from './demonstration.ts';
 import { loadGameAudio } from './game-audio.ts';
-import type { GamePolicy } from './game-page.ts';
+import { gameExecutable, type GamePolicy } from './game-page.ts';
 import { ChromeRunner } from './browser.ts';
 import { chromeLaunchEnv, chromeModelLaunchArgs } from './chrome-args.ts';
 import { installEvidenceRoute, LocalRunStore } from './storage.ts';
@@ -27,9 +27,9 @@ export interface ControllerOptions {
   gamePolicy?: GamePolicy;
 }
 
-export function gameBrowserLaunchOptions(headless = false, env?: NodeJS.ProcessEnv): LaunchOptions {
+export function gameBrowserLaunchOptions(headless = false, env?: NodeJS.ProcessEnv, policy?: GamePolicy): LaunchOptions {
   return {
-    channel: 'chrome', headless, chromiumSandbox: true, env: chromeLaunchEnv(env),
+    ...gameExecutable(policy), headless, chromiumSandbox: true, env: chromeLaunchEnv(env),
     handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
   };
 }
@@ -82,7 +82,7 @@ export async function launchController({
     );
     // A native context menu in a headed game window can hold Chrome's event loop
     // during teardown. The controller shows live frames, so only it needs a window.
-    games = await chromium.launch({ ...gameBrowserLaunchOptions(true, chromeEnv),
+    games = await chromium.launch({ ...gameBrowserLaunchOptions(true, chromeEnv, gamePolicy),
       ignoreDefaultArgs: ['--disable-extensions', '--mute-audio'],
       args: ['--enable-unsafe-extension-debugging', ...(gamePolicy?.args ?? [])],
     });

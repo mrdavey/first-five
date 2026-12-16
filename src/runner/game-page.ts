@@ -1,9 +1,19 @@
+import { isAbsolute } from 'node:path';
 import type { BrowserContext, Page } from 'playwright';
 
 /** Trusted launcher extensions. Never take switches or routes from game inputs. */
 export interface GamePolicy {
   args?: readonly string[];
+  /** Absolute path to a trusted local Chrome executable or wrapper. */
+  executablePath?: string;
   install(context: BrowserContext, gameUrl: string): Promise<void>;
+}
+
+export function gameExecutable(policy?: GamePolicy) {
+  const path = policy?.executablePath;
+  if (path === undefined) return { channel: 'chrome' };
+  if (!isAbsolute(path)) throw Error('The game browser executable must have an absolute path.');
+  return { executablePath: path };
 }
 
 export const gameViewport = { width: 960, height: 640 };

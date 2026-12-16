@@ -1133,22 +1133,31 @@ test('a context policy can supply an offline game to attempts and demonstrations
     finally { await rm(root, { recursive: true, force: true }); }
   });
   const gameUrl = 'https://offline.invalid/';
+  // A temporary POSIX wrapper marks only browsers it actually launches.
+  const executablePath = process.platform === 'win32' ? undefined : join(root, 'game-chrome');
+  if (executablePath) {
+    const chrome = process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome';
+    await writeFile(executablePath, `#!/bin/sh\nexec "${chrome}" "$@" --user-agent=GameWrapperTest\n`, { mode: 0o700 });
+  }
   session = await launchController({
     controllerUrl, root, headless: true,
     gamePolicy: {
+      executablePath,
       args: ['--host-resolver-rules=MAP * ~NOTFOUND'],
       async install(context, url) {
         if (url !== gameUrl) throw Error('Game unavailable');
         await context.setOffline(true);
         await context.route('**/*', route => route.request().url() === gameUrl
           ? route.fulfill({ contentType: 'text/html', body: '<script src="/paint.js"></script>' })
-          : route.fulfill({ contentType: 'text/javascript', body: "document.documentElement.style.background = 'rgb(224,16,16)'" }));
+          : route.fulfill({ contentType: 'text/javascript', body:
+            `if (${!executablePath} || navigator.userAgent === 'GameWrapperTest') document.documentElement.style.background = 'rgb(224,16,16)'` }));
       },
     },
   });
   const runId = createId('run');
   const attemptId = createId('attempt');
   const { page } = session;
+  assert.notEqual(await page.evaluate(() => navigator.userAgent), 'GameWrapperTest');
   await assert.rejects(call(page, 'openAttempt', { runId, attemptId: createId('attempt'), gameUrl: controllerUrl }), /Game unavailable/);
   await call(page, 'openAttempt', { runId, attemptId, gameUrl });
   const capture = await call(page, 'capture', attemptId);

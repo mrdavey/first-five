@@ -4,12 +4,12 @@ import type { Page } from 'playwright';
 import type { DemoCapture, DemoInput, DemoRunner, GameAction, ModelImage } from '../contracts/index.ts';
 
 import { chromeLaunchEnv } from './chrome-args.ts';
-import { gameViewport as viewport, restrictGamePage, type GamePolicy } from './game-page.ts';
+import { gameExecutable, gameViewport as viewport, restrictGamePage, type GamePolicy } from './game-page.ts';
 const jpeg = (base64: string): ModelImage => ({ mimeType: 'image/jpeg', base64 });
 
 async function openGame(gameUrl: string, sound = true, env?: NodeJS.ProcessEnv, policy?: GamePolicy) {
   const browser = await chromium.launch({
-    channel: 'chrome', headless: true, chromiumSandbox: true, env: chromeLaunchEnv(env),
+    ...gameExecutable(policy), headless: true, chromiumSandbox: true, env: chromeLaunchEnv(env),
     // The player hears the game directly through the local Chrome audio output.
     ignoreDefaultArgs: sound ? ['--mute-audio'] : [],
     args: [...(policy?.args ?? [])],
