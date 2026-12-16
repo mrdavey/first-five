@@ -28,6 +28,9 @@
 - Keep progression memory tied to a visible observation and applied inputs. Preserve the per-action evidence when multiple inputs share a decision.
 - Keep local profiles (`.first-five/`), run media (`runs/`), demo video renders, and live configuration (`.env`) out of Git. Use the SDK-reported `response.inferenceSource` for Firebase provenance and verified event references for report citations.
 
+- Apply the discovery and shared lesson rules above to adaptive play. [Portable trials](docs/independent-play.md) start independently. Keep the evaluator and undelivered hints out of every player prompt. Test serial and concurrent execution, cancelled input release and evidence ownership. Keep CLI and controller behaviour aligned through the [portable contract](docs/portable.md).
+- Check both frame and text permission on every remote route, including resumed work. Follow [the benchmark protocol](docs/model-routing.md) for live comparisons. Follow the [source release checks](docs/source-releases.md) before publishing.
+
 ## Engineering and documentation
 
 Include meaningful regression tests with every feature and run the affected checks. Maintain CI (`.github/workflows/ci.yml`) for relevant tests, linting, type checks, and builds using verified project commands; prefer existing CI, or GitHub Actions for new GitHub projects.

@@ -6,6 +6,12 @@ Use it on a local build before you hand it to players. Can a newcomer get from t
 
 [Set up First Five](docs/setup.md) · [Try a sample game](docs/setup.md#try-a-sample-game) · [Set up with a coding agent](docs/agent-setup.md)
 
+## Run a repeatable test
+
+Open [Portable test](docs/controller.md) to test an observable milestone. Choose [independent play](docs/independent-play.md) for fresh attempts, alternate a hint with unaided play, or give the player a specific reproduction task. Review counts and cited actions, then repeat the same test on a new build. The [CLI and bundle guide](docs/portable.md) covers headless execution and offline inspection.
+
+[Input and drag controls](docs/input.md) · [Model consent and benchmarks](docs/model-routing.md) · [Source releases](docs/source-releases.md)
+
 ## Where the player got stuck in *Excuse Me*
 
 *Excuse Me* is a web game in development. In three separate sessions, the AI player got stuck between a café table and a striped wall. Look for the orange backpack in each screenshot. The chair can be empty, a traveler can pass, or a pedestrian can stop to talk. The player keeps trying to move past the same table.
@@ -34,7 +40,7 @@ The report shows where play ended, which controls went untried, and which observ
 
 With an [optional Gemini API key](docs/setup.md#use-gemini-decision-2), Gemini Decision 2 chooses the next action from each fresh screenshot, learned keys and current targets. The default target is one decision every half second per player. Gemini Nano 4 in Chrome handles uncertain frames and remains the default player without a key. Cloud Gemini investigates and writes the report through Firebase AI Logic.
 
-**Frame sharing** is on by default for play and analysis. Turn it off before starting to keep screenshots on your machine. If the device is unavailable, private play stays in setup. Start again when Chrome is ready. Cloud Gemini still receives text summaries. Videos always stay local.
+**Frame sharing** is on by default for play and analysis. Turn it off before starting to keep screenshots on your machine. If the device is unavailable, private play stays in setup. Start again when Chrome is ready. Text sharing has a separate control. Turn both off to keep model requests on the device and finish from recorded evidence. The controller keeps videos local. Review any files you choose to export.
 
 ## Run your first playtest
 
