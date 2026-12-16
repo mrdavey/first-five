@@ -10,8 +10,11 @@ export function terminalAttempts(run: RunRecord) {
   const kinds = new Map(run.scenarios.map(s => [s.id, s.kind]));
   const followUps = new Map(getFollowUpRequests(run).map(request => [request.attemptId, request.scenario.id]));
   const seen = new Set<AttemptId>();
+  const assigned = new Set<string>();
   return run.attempts.filter(attempt => {
     const kind = kinds.get(attempt.scenarioId);
+    if (run.input.portable && assigned.has(attempt.scenarioId)) return false;
+    assigned.add(attempt.scenarioId);
     if (!attempt.outcome || !kind || seen.has(attempt.id)) return false;
     seen.add(attempt.id);
     if (kind === 'follow-up') return followUps.get(attempt.id) === attempt.scenarioId;
@@ -72,9 +75,10 @@ export function describePlayCoverage(run: RunRecord): PlayCoverage {
     const pairedEffect = applied.some(e => e.afterObservationId && observations.has(e.beforeObservationId) &&
       observations.has(e.afterObservationId) && !isGenericChange(e.observedChange));
     if (ending || (stopReason === 'completed' && pairedEffect)) observedOutcomes++;
-    if (stopReason === 'time-limit' || stopReason === 'decision-limit') limitStops++;
+    if (['time-limit', 'decision-limit', 'input-limit', 'startup-limit'].includes(stopReason)) limitStops++;
   }
-  const unverifiedObjectives = answers.filter(a => a.status !== 'answered').map(a => scenarios.get(a.scenarioId)!.observableOutcome);
+  const unverifiedObjectives = answers.filter(a => a.status !== 'answered')
+    .map(a => run.input.portable?.test.question ?? scenarios.get(a.scenarioId)!.observableOutcome);
   return { attempts: attempts.length, observedOutcomes, visibleEndings, limitStops, answers,
     checkpoints: [...checkpoints], longestRoute, untriedKeys: [...advertised].filter(k => !triedKeys.has(k)), inputs: [...inputs], unverifiedObjectives, hudClicks };
 }

@@ -26,7 +26,7 @@ export function scoredRoundResults(run: RunRecord) {
   for (const attempt of run.attempts) {
     if (!attempt.outcome || !numbers.has(attempt.scenarioId)) continue;
     const prior = finished.get(attempt.scenarioId);
-    if (!prior || prior.outcome!.endedAt <= attempt.outcome.endedAt) finished.set(attempt.scenarioId, attempt);
+    if (!prior || (!run.input.portable && prior.outcome!.endedAt <= attempt.outcome.endedAt)) finished.set(attempt.scenarioId, attempt);
   }
   for (const attempt of finished.values()) {
     const round = numbers.get(attempt.scenarioId);
@@ -49,7 +49,7 @@ export function scoredRoundResults(run: RunRecord) {
     const confirmedScore = checkpoint ? saved?.score !== undefined && saved.score === result?.score : matchingFrames;
     const score = result && !hasAmbiguousPoints(result.summary) &&
       (confirmedScore || awardedScore(result.summary) === result.score) ? result.score : undefined;
-    const testerStop = ['model-error', 'browser-error'].includes(attempt.outcome!.stopReason);
+    const testerStop = ['model-error', 'browser-error', 'startup-limit', 'cancelled'].includes(attempt.outcome!.stopReason);
     rows.push({ round, testerStop, style: attempt.playerStyle, version: attempt.observations[0]?.gameVersion, outcome, ...(frame ? { frameId: frame.frameId } : {}), ...(Number.isFinite(score) ? { score } : {}) });
   }
   rows.sort((a, b) => a.round - b.round);
