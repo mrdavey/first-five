@@ -116,6 +116,7 @@ export interface ControlEffect {
 export interface DiscoveryVideoLesson {
   attemptId: AttemptId;
   objective: 'reach-target' | 'avoid-obstacles' | 'collect' | 'solve' | 'survive' | 'unclear';
+  experiments?: ('steering' | 'sprint')[];
   perspective: 'auto-run' | 'direct' | 'pointer' | 'unclear';
   atMs: number;
   instructions: { key: string; effect: Exclude<ControlEffect['effect'], 'automatic' | 'unclear'>; atMs: number }[];
@@ -224,6 +225,8 @@ export interface ActionEvent extends ActionExecution {
   playState?: 'gameplay' | 'other';
   /** A scheduled trial of a binding shown in this game. */
   controlProbe?: boolean;
+  /** Candidate tested in discovery only, never evidence of a binding by itself. */
+  experimentalKey?: true;
   learnedFromEvent?: EventId;
   recovery?: 'visible-start-control' | 'visible-retry-control';
   observedChange?: string;

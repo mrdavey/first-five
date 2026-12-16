@@ -4,7 +4,10 @@ import { RUN_EXAMPLES, VIDEO_DISCOVERY_EXAMPLE } from '../../src/contracts/examp
 import { mergeKnowledge, readDiscoveryVideo } from '../../src/contracts/index.ts';
 import type { AttemptRecord, ActionEvent, RunRecord } from '../../src/contracts/index.ts';
 import { discoveryKnowledge } from '../../src/campaign/discovery-review.ts';
-import { controlList } from '../../src/campaign/progression.ts';
+import { ControlStudy } from '../../src/campaign/control-study.ts';
+import { readBindings } from '../../src/campaign/playthrough.ts';
+import type { CapturedObservation } from '../../src/contracts/index.ts';
+import { controlList, lessons } from '../../src/campaign/progression.ts';
 
 function campaign() {
   const id = 'attempt_controls';
@@ -71,4 +74,36 @@ test('no review without both permissions, never loses local evidence and Stop ca
   });
   controller.abort();
   await assert.rejects(job, { name: 'AbortError' });
+});
+
+test('movement experiments stay outside available keys until paired evidence supports them', async () => {
+  const { run, attempt } = campaign();
+  const lesson = { ...VIDEO_DISCOVERY_EXAMPLE, instructions: [], effects: [], experiments: ['steering', 'sprint'] };
+  const options = { signal: new AbortController().signal, reviewDiscovery: async () => lesson };
+  attempt.events[1]!.experimentalKey = true;
+  run.knowledge = await discoveryKnowledge(run, [attempt], undefined, options);
+  assert.deepEqual(controlList(run), []);
+  assert.match(lessons(run).memory, /reach target/);
+  assert.equal(readDiscoveryVideo({ ...lesson, experiments: ['Enter'] }, attempt), undefined);
+  assert.equal(readDiscoveryVideo({ ...lesson, perspective: 'pointer' }, attempt), undefined);
+  const next: AttemptRecord = { ...attempt, id: 'attempt_second', events: [attempt.events[0]!], outcome: undefined };
+  const frame: CapturedObservation = {
+    image: { mimeType: 'image/png', base64: 'AA==' }, observation: attempt.observations[1]!,
+    visibleText: ['L— Bakery. How hard can it be?'], sceneSample: 'sample',
+    evidence: { id: 'evidence_1', kind: 'frame', attemptId: next.id, mimeType: 'image/png' },
+  };
+  assert.deepEqual(readBindings(next, frame), []);
+  const study = new ControlStudy();
+  const baseline = study.next(run, next, frame, [], 5)!;
+  assert.equal(baseline.action.type, 'wait');
+  study.observe(next, next.events[0]!, frame, frame, baseline);
+  frame.controlsChanged = true;
+  frame.visibleControls = [{ label: '00:02', x: 0.5, y: 0.1 }];
+  const candidate = study.next(run, next, frame, [], 4, new Set(['ArrowLeft']));
+  assert.equal(candidate?.binding?.key, 'ArrowRight');
+  assert.equal(candidate?.binding?.experiment, true);
+  frame.visibleControls.push({ label: 'Open map', x: 0.5, y: 0.2 });
+  assert.equal(study.next(run, next, frame, [], 4), undefined);
+  frame.controlsChanged = false;
+  assert.equal(study.next({ ...run, input: { ...run.input, allowCloudText: false } }, next, frame, [], 4), undefined);
 });

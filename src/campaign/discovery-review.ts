@@ -58,7 +58,13 @@ export async function discoveryKnowledge(run: RunRecord, attempts: AttemptRecord
     ...(videos.length ? { videoLessons: videos } : {}),
     controls: [...new Set(controls)],
     keys: [...new Set([...visibleGameKeys(taughtControls), ...hints.map(i => i.key), ...attempts.flatMap(a =>
-      a.events.flatMap(e => e.result === 'applied' && e.action.type === 'key' ? [e.action.key] : []))])],
+      a.events.flatMap(e => {
+        const action = e.action;
+        if (e.result !== 'applied' || action.type !== 'key') return [];
+        if (e.experimentalKey &&
+            !effects.some(t => t.key === action.key && t.effect !== 'unclear')) return [];
+        return [action.key];
+      }))])],
     objectives: [...new Set([...attempts.flatMap(a => a.observedObjectives?.map(q => q.text) ?? []),
       ...videos.flatMap(v => v.objective === 'unclear' ? [] : ['Possible objective from video — ' + v.objective.replaceAll('-', ' ')])])],
     triedPaths: attempts.flatMap(a => a.checkpoint ? [a.checkpoint.scene] : []),

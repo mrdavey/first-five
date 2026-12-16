@@ -146,6 +146,13 @@ export function lessons(run: RunRecord, target?: Scenario) {
     completed.findLast(a => a.milestones?.length) ?? completed.findLast(a => a.checkpoint);
   const latestReview = completed.findLast(a => a.progressReview);
   const learned = relevantLessons(completed, target);
+  const video = run.knowledge?.videoLessons?.findLast(v => completed.some(a => a.id === v.attemptId));
+  const hints = video && [
+    video.perspective !== 'unclear' && video.perspective,
+    video.objective !== 'unclear' && video.objective.replaceAll('-', ' '),
+    ...video.instructions.filter(i => !run.knowledge?.effects?.some(e => e.key === i.key))
+      .map(i => i.key + ' may mean ' + i.effect),
+  ].filter(Boolean).join(', ');
   const selected = [...new Set([latestReview, best, ...completed.slice(-2), ...learned.map(item => item.attempt)])].filter((a): a is AttemptRecord => !!a);
   return {
     ids: selected.map(a => a.id),
@@ -153,6 +160,7 @@ export function lessons(run: RunRecord, target?: Scenario) {
     memory: [
       run.knowledge?.effects?.length && 'Compared with no input: ' + run.knowledge.effects.slice(0, 8)
         .map(e => e.key + ' → ' + (e.effect === 'automatic' ? 'motion continued without this key' : e.effect)).join(', '),
+      hints && 'Possible game rules from the recording: ' + hints + '. Check against the current screen.',
       latestReview?.progressReview && 'Frame review (' + latestReview.progressReview.state + '): ' +
         latestReview.progressReview.observation.slice(0, 110) + ' Try: ' + latestReview.progressReview.nextExperiment.slice(0, 140),
       ...learned.map(({ lesson }) => 'If you find ' + lesson.landmark.slice(0, 70) + ' here: ' +

@@ -12,6 +12,7 @@ const marked = z.strictObject({
 export const discoveryVideoSchema = z.strictObject({
   attemptId: z.string().refine(id => isRecordId('attempt', id)),
   objective: z.enum(['reach-target', 'avoid-obstacles', 'collect', 'solve', 'survive', 'unclear']),
+  experiments: z.array(z.enum(['steering', 'sprint'])).max(2).optional(),
   perspective: z.enum(['auto-run', 'direct', 'pointer', 'unclear']),
   atMs: offset,
   instructions: z.array(marked).max(8),
@@ -43,6 +44,8 @@ export function readDiscoveryVideo(value: unknown, attempt: AttemptRecord): Disc
   const data = parsed.data;
   if (data.attemptId !== attempt.id || new Set(data.instructions.map(i => i.key)).size !== data.instructions.length ||
       new Set(data.effects.map(i => i.eventId)).size !== data.effects.length) return;
+  if (data.experiments?.length && (!['direct', 'auto-run'].includes(data.perspective) ||
+      new Set(data.experiments).size !== data.experiments.length)) return;
   const effects: ControlEffect[] = [];
   for (const item of data.effects) {
     if (!isRecordId('event', item.baselineId) || !isRecordId('event', item.eventId)) return;

@@ -219,7 +219,7 @@ export async function playAttempt(
         !terminal && !invalidDecisions && gameplayFrame(frame, 'playing') && !instructions && !run.demonstration &&
         (discovery || scenario.kind === 'scored' && scenario.intent !== 'reproduce') &&
         (!scenario.targetKey || localGameplayKeys.has(scenario.targetKey));
-      const trial = canAct && !guideStep ? study?.next(run, attempt, frame, controls, limits.maxDecisionsPerAttempt - attempt.decisions) : undefined;
+      const trial = canAct && !guideStep ? study?.next(run, attempt, frame, controls, limits.maxDecisionsPerAttempt - attempt.decisions, warned) : undefined;
       const reflex = canAct && !discovery && guidedSteps < 2 && !scenario.landmarkEvidence
         ? learnedCue(run, attempt, frame, controls, previousMarker) : undefined;
       previousMarker = reflex ? frame.markers : undefined;
@@ -511,9 +511,11 @@ export async function playAttempt(
       const batch = isStartupWait ? [actionToRun] : [actionToRun, ...extraActions];
       for (const action of batch) {
         signal.throwIfAborted();
+        const experimentalKey = trial?.binding?.experiment && action === trial.action;
         // Timing variations and holds can add a second key after the model's selection.
         if (progression && playState === 'gameplay' && action.type === 'key' &&
-            (!controls.includes(action.key) || action.withKey && !controls.includes(action.withKey))) {
+            (!experimentalKey && !controls.includes(action.key) ||
+             action.withKey && !controls.includes(action.withKey))) {
           correction = 'Choose an available binding on the current frame.';
           break;
         }
@@ -537,6 +539,7 @@ export async function playAttempt(
             action, decisionNumber: attempt.decisions, ...(fromEvent ? { learnedFromEvent: fromEvent } : {}),
             beforeObservationId, ...(playState ? { playState: isStartupWait ? 'other' as const : playState } : {}),
             ...(controlProbe && !isStartupWait ? { controlProbe: true } : {}),
+            ...(experimentalKey ? { experimentalKey: true as const } : {}),
             ...(visibleFailure && retry ? { recovery: 'visible-retry-control' as const } :
               recoveredStart ? { recovery: 'visible-start-control' as const } : {}),
             expectedChange,

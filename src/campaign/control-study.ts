@@ -1,6 +1,6 @@
 import { discoveryKey, ownedObservations, pairedEffect } from '../contracts/index.ts';
 import type { ActionEvent, AttemptRecord, CapturedObservation, ControlEffect, GameAction, RunRecord } from '../contracts/index.ts';
-import { START_CAPTION, isCanvasMenuCaption, safeTimedAction, timedKeyPrompt, visibleKeyLegend } from '../game-controls.ts';
+import { START_CAPTION, isCanvasMenuCaption, isClockCaption, safeTimedAction, timedKeyPrompt, visibleKeyLegend } from '../game-controls.ts';
 import { GRID_HEIGHT, GRID_WIDTH } from '../scene-sample.ts';
 import { taughtHolds } from './key-holds.ts';
 import { canProbeBinding, gameplayFrame } from './playthrough.ts';
@@ -10,7 +10,25 @@ const MAX_TRIALS = 4;
 const travel = /\b(?:steer|turn|move|movement|walk|strafe|run|drive|fly|swim|left|right|forward|navigate)\b/i;
 const ability = /\b(?:sprint|boost|dash|jump|leap|interact|inspect|collect|grab|pick up|activate|dodge|slide)\b/i;
 
-type Binding = { key: string; text: string };
+type Binding = { key: string; text: string; experiment?: true };
+
+// A visible lane or sprint meter can suggest an experiment when a game hides
+// its legend. Keep this small set out of the general player's available keys.
+function videoExperiments(run: RunRecord, known: Binding[]): Binding[] {
+  if (!run.input.allowCloudFrames || !run.input.allowCloudText) return [];
+  const lesson = run.knowledge?.videoLessons?.[0];
+  if (!lesson || !run.attempts.some(a => a.id === lesson.attemptId && a.outcome)) return [];
+  const tests = lesson.experiments ?? [];
+  const candidates: Binding[] = [];
+  if (tests.includes('steering') && !known.some(b => travel.test(b.text))) {
+    candidates.push({ key: 'ArrowLeft', text: 'left', experiment: true },
+      { key: 'ArrowRight', text: 'right', experiment: true });
+  }
+  if (tests.includes('sprint') && !known.some(b => /\b(?:sprint|boost|dash)\b/i.test(b.text))) {
+    candidates.push({ key: 'Shift', text: 'sprint', experiment: true });
+  }
+  return candidates.filter(c => !known.some(b => b.key === c.key));
+}
 type Trial = { action: GameAction; expectedChange: string; binding?: Binding };
 type Motion = { source: 'marker' | 'distance' | 'scene'; dx: number; dy: number; tolerance: number; elapsed: number };
 
@@ -98,14 +116,15 @@ export class ControlStudy {
   private finished = false;
   private tried = new Set<string>();
 
-  next(run: RunRecord, attempt: AttemptRecord, frame: CapturedObservation, controls: string[], remaining: number): Trial | undefined {
+  next(run: RunRecord, attempt: AttemptRecord, frame: CapturedObservation, controls: string[], remaining: number, warned = new Set<string>()): Trial | undefined {
     if (this.finished || !activeField(frame) || !frame.sceneSample || remaining < 1) return;
     const previous = attempt.events.at(-1);
     const taught = run.knowledge?.videoLessons?.flatMap(lesson =>
       lesson.instructions.map(i => ({ key: i.key, text: i.effect }))) ?? [];
     const earlier = run.attempts.flatMap(a => a.outcome ? a.observedBindings ?? [] : []);
-    const candidates = [...(attempt.observedBindings ?? []), ...earlier, ...taught]
-      .filter(b => controls.includes(b.key) && eligible(b) && !this.tried.has(b.key));
+    const known = [...(attempt.observedBindings ?? []), ...earlier, ...taught];
+    const candidates = [...known.filter(b => controls.includes(b.key)), ...videoExperiments(run, known)]
+      .filter(b => !warned.has(b.key) && eligible(b) && !this.tried.has(b.key));
     const prior = new Set(run.knowledge?.effects?.map(e => e.key));
     candidates.sort((a, b) => Number(prior.has(a.key)) - Number(prior.has(b.key)));
     const binding = candidates[0];
@@ -118,7 +137,8 @@ export class ControlStudy {
       return { action: { type: 'wait', durationMs: TRIAL_MS }, expectedChange: 'Observe motion without pressing a key.' };
     }
     if (this.tried.size >= MAX_TRIALS || previous?.afterObservationId !== frame.observation.id ||
-        previous.inference.source !== 'rule' || previous.inference.rule !== 'probe' || frame.controlsChanged ||
+        previous.inference.source !== 'rule' || previous.inference.rule !== 'probe' ||
+        (frame.controlsChanged && !frame.visibleControls?.every(c => isClockCaption(c.label))) ||
         previous.videoOffsetMs - this.baseline.event.videoOffsetMs > 5_000) return;
     const hold = [...taughtHolds([binding.text], controls).values()].find(a => !a.withKey && a.key === binding.key);
     return { binding, action: hold ?? { type: 'key', key: binding.key, holdMs: TRIAL_MS },
@@ -143,7 +163,7 @@ export class ControlStudy {
     this.tried.add(key);
     if (!this.baseline) return;
     const observed = classify(this.baseline.motion, motion, text);
-    const effect: ControlEffect = { key, ...(observed !== 'unclear' ? { cue: text.slice(0, 120) } : {}), source: 'local',
+    const effect: ControlEffect = { key, ...(!trial.binding.experiment && observed !== 'unclear' ? { cue: text.slice(0, 120) } : {}), source: 'local',
       effect: observed, eventId: event.id, baselineId: this.baseline.event.id };
     if (pairedEffect(attempt, effect)) (attempt.controlEffects ??= []).push(effect);
   }

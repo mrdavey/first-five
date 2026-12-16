@@ -105,7 +105,10 @@ export function discoveryGuide() {
 export function readBindings(attempt: AttemptRecord, frame: CapturedObservation) {
   const rendered = frame.renderedText ?? [];
   const renderedKeys = new Set(visibleGameKeys(rendered));
-  const additional = (frame.visibleText ?? []).filter(line => visibleGameKeys([line]).some(key => !renderedKeys.has(key)));
+  const additional = (frame.visibleText ?? []).filter(line =>
+    // A stray glyph before dialogue punctuation is not a control legend.
+    !/^[A-Z]\s*[–—]\s*\p{L}[^.!?]*[.!?]\s+\p{L}/u.test(line.trim()) &&
+    visibleGameKeys([line]).some(key => !renderedKeys.has(key)));
   const lines = [...rendered, ...additional];
   const controls = attempt.taughtControls ??= [];
   const bindings = attempt.observedBindings ??= [];

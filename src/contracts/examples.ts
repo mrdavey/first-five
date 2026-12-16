@@ -38,7 +38,7 @@ const followUp: FollowUpRequest = {
 };
 
 export const VIDEO_DISCOVERY_EXAMPLE = {
-  attemptId: 'attempt_controls', perspective: 'direct', objective: 'reach-target', atMs: 250,
+  attemptId: 'attempt_controls', perspective: 'direct', objective: 'reach-target', atMs: 250, experiments: [],
   instructions: [{ key: 'ArrowRight', effect: 'right', atMs: 250 }],
   effects: [{ key: 'ArrowRight', effect: 'right', baselineId: 'event_idle', eventId: 'event_right', source: 'video' }],
 } satisfies import('./records.ts').DiscoveryVideoLesson;
