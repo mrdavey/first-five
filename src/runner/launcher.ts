@@ -22,6 +22,7 @@ export interface ControllerOptions {
   root: string;
   headless?: boolean;
   decisionsApiKey?: string;
+  decisionTimeoutMs?: number;
   chromeEnv?: NodeJS.ProcessEnv;
   gamePolicy?: GamePolicy;
 }
@@ -43,10 +44,13 @@ export function controllerLaunchOptions(headless = false, env?: NodeJS.ProcessEn
   };
 }
 
-export async function launchController({ controllerUrl, root, headless = false, decisionsApiKey, chromeEnv, gamePolicy }: ControllerOptions) {
+export async function launchController({
+  controllerUrl, root, headless = false, decisionsApiKey, decisionTimeoutMs, chromeEnv, gamePolicy,
+}: ControllerOptions) {
   const url = new URL(controllerUrl);
   if (!['http:', 'https:'].includes(url.protocol) || !['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname) ||
       url.username || url.password) throw new Error('Serve the trusted controller on a loopback HTTP(S) address.');
+  const decisions = createDecisionTransport(decisionsApiKey, fetch, decisionTimeoutMs);
   await mkdir(root, { recursive: true, mode: 0o700 });
   const runs = join(root, 'runs');
   const store = new LocalRunStore(runs);
@@ -54,7 +58,6 @@ export async function launchController({ controllerUrl, root, headless = false, 
   let games: Browser | undefined;
   let runner: ChromeRunner | undefined;
   const demo = createDemoRunner(chromeEnv, gamePolicy);
-  const decisions = createDecisionTransport(decisionsApiKey);
   let cleanup = Promise.resolve();
   let closing: Promise<void> | undefined;
   function close() {

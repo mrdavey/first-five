@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { DecisionAnswer, DecisionRequest } from '../contracts/index.ts';
 
 const DECISIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/decisions';
-const TIMEOUT_MS = 1_200;
+const DEFAULT_TIMEOUT_MS = 1_200;
 const MAX_BASE64_LENGTH = 4 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 32 * 1024;
 
@@ -57,7 +57,10 @@ async function readAnswer(response: Response, abort: AbortController): Promise<u
   }
 }
 
-export function createDecisionTransport(apiKey?: string, fetchDecision = fetch) {
+export function createDecisionTransport(apiKey?: string, fetchDecision = fetch, timeoutMs = DEFAULT_TIMEOUT_MS) {
+  if (!Number.isInteger(timeoutMs) || timeoutMs < DEFAULT_TIMEOUT_MS || timeoutMs > 5_000) {
+    throw new RangeError('decisionTimeoutMs must be an integer from 1200 to 5000.');
+  }
   const pending = new Map<string, AbortController>();
   return {
     async decideMove(raw: unknown): Promise<DecisionAnswer | null> {
@@ -69,7 +72,7 @@ export function createDecisionTransport(apiKey?: string, fetchDecision = fetch) 
 
       const abort = new AbortController();
       pending.set(id, abort);
-      const timeout = setTimeout(() => abort.abort(), TIMEOUT_MS);
+      const timeout = setTimeout(() => abort.abort(), timeoutMs);
       try {
         const response = await fetchDecision(DECISIONS_URL, {
           method: 'POST',

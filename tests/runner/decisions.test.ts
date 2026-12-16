@@ -119,3 +119,26 @@ test('Decisions aborts a stalled response after its 1,200 ms deadline', { timeou
   assert.equal(await pending, null);
   assert.equal(signal?.aborted, true);
 });
+
+test('a longer deadline admits a slow answer and still cancels an outstanding fetch at the limit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const reply = Promise.withResolvers<Response>();
+  const signals: AbortSignal[] = [];
+  const transport = createDecisionTransport('test-key', async (_url, init) => {
+    const signal = init!.signal!;
+    signals.push(signal);
+    if (signals.length === 1) return reply.promise;
+    return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  }, 5_000);
+  const slow = transport.decideMove(decision());
+  const stalled = transport.decideMove(decision());
+  t.mock.timers.tick(3_600);
+  assert.equal(signals[0]!.aborted, false);
+  reply.resolve(Response.json({ answers: { next_action: nextAction, scene } }));
+  assert.equal((await slow)?.choice, 'move_right');
+  t.mock.timers.tick(1_399);
+  assert.equal(signals[1]!.aborted, false);
+  t.mock.timers.tick(1);
+  assert.equal(signals[1]!.aborted, true);
+  assert.equal(await stalled, null);
+});

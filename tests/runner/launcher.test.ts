@@ -100,3 +100,17 @@ test('controller launcher and standalone hybrid probe share the model-startup fl
   assert.equal(existsSync(tempCheck), true);
   rmSync(tempCheck, { recursive: true, force: true });
 });
+
+test('the launcher rejects unsafe Decision 2 deadlines before creating a profile', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'first-five-deadline-'));
+  const root = join(directory, 'session');
+  try {
+    for (const decisionTimeoutMs of [1_199, 1_200.5, 5_001, NaN, Infinity]) {
+      await assert.rejects(launchController({ controllerUrl: 'http://127.0.0.1/', root, decisionTimeoutMs }),
+        { name: 'RangeError', message: /decisionTimeoutMs/ });
+    }
+    assert.equal(existsSync(root), false);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
