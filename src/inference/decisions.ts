@@ -4,6 +4,7 @@ import type {
 } from '../contracts/index.ts';
 import { findStartControl, isCanvasMenuCaption, visibleGameKeys, visibleMotion } from '../game-controls.ts';
 import { styleInstruction } from '../campaign/player-style.ts';
+import { adaptiveHolds } from '../campaign/key-holds.ts';
 import { untilAborted } from '../campaign/model.ts';
 
 type Play = Extract<InferenceRequest, { purpose: 'play' }>;
@@ -57,6 +58,7 @@ function candidates(input: Play['input'], targets: VisibleControl[]) {
     visibleGameKeys([input.instructions ?? '', ...(input.visibleText ?? []), ...(input.knowledge?.controls ?? [])]);
   const offered = new Set<string>();
   if (!entry) {
+    for (const [description, action] of adaptiveHolds(input)) add({ action, description });
     for (const move of input.progression ? [] : input.moves ?? []) {
       const { action } = move;
       if (action.type !== 'key' || (input.knowledge?.keys && (!known.includes(action.key) || (action.withKey && !known.includes(action.withKey))))) continue;
@@ -91,7 +93,7 @@ export async function selectDecision(
 ) {
   const { input } = request;
   const last = input.history.at(-1);
-  if (request.allowCloudFrames !== true || request.route !== 'decision-preferred' || input.correction ||
+  if (request.allowCloudFrames !== true || request.allowCloudText === false || request.route !== 'decision-preferred' || input.correction ||
       input.afterDecisionTimeout || input.afterInvalidDecision || input.progression?.travelReview ||
       (last && last.result !== 'applied') || reviewPreviousMove(input)) return;
   const moves = candidates(input, targets);
@@ -122,10 +124,11 @@ export async function selectDecision(
     return;
   }
   const selected = answer && moves.get(answer.choice);
-  if (!selected || !answer || answer.scene === 'review' ||
+  const menuChord = input.progression && answer?.scene === 'menu' && selected?.action.type === 'key' && selected.action.withKey;
+  if (!selected || !answer || answer.scene === 'review' || menuChord ||
       !(answer.confidence >= MIN_CONFIDENCE && answer.sceneConfidence >= MIN_CONFIDENCE)) {
     const reason = !answer ? 'unavailable' : answer.choice === 'review' || answer.scene === 'review' ? 'requested-review'
-      : !selected ? 'invalid-reply' : 'low-confidence';
+      : !selected || menuChord ? 'invalid-reply' : 'low-confidence';
     observe?.(answer ? 'review' : 'unavailable', answer?.inputTokens, { reason, sent: true });
     return;
   }
@@ -141,6 +144,6 @@ export async function selectDecision(
     ...((action.type === 'move' || action.type === 'drag') && {
       x: action.x, y: action.y, toX: action.toX, toY: action.toY, durationMs: action.durationMs, samples: action.samples,
     }),
-    ...(action.type === 'key' && { holdMs: action.holdMs }),
+    ...(action.type === 'key' && { holdMs: action.holdMs, ...(action.withKey && { withKey: action.withKey }) }),
   };
 }

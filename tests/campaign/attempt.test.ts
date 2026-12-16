@@ -1168,11 +1168,12 @@ test('second discovery reads a moving guide, practices its directions, exits, an
     controls: () => screen === 'title' ? [
       { label: 'Start', x: locations().start, y: 0.5 }, { label: 'Tutorial', x: locations().guide, y: 0.5 },
     ] : screen === 'guide' || screen === 'details' ? [{ label: 'Skip tutorial', x: 0.8, y: 0.8 }] : [],
-    visibleText: () => screen === 'guide' ? ['Press J to turn.'] :
+    visibleText: () => screen === 'guide' ? ['Hold J and K together for 0.45 seconds to turn.'] :
       screen === 'details' ? ['Welcome to the city. ' + goal + ' Good luck!'] : [],
     onExecute({ action }, result) {
       if (screen === 'title' && action.type === 'click') screen = action.x === locations().guide ? 'guide' : 'play';
-      else if (screen === 'guide' && action.type === 'key' && action.key === 'j') screen = 'details';
+      else if (screen === 'guide' && action.type === 'key' && action.key === 'j' &&
+          action.withKey === 'k' && action.holdMs === 450) screen = 'details';
       else if (screen === 'details' && action.type === 'click' && action.x === 0.8) screen = 'play';
       return result;
     },
@@ -1182,7 +1183,7 @@ test('second discovery reads a moving guide, practices its directions, exits, an
   const [first, second] = run.attempts;
   assert.deepEqual(first?.events.map(e => e.action), [{ type: 'click', x: 0.25, y: 0.5 }]);
   assert.deepEqual(second?.events.map(e => e.action), [{ type: 'click', x: 0.3, y: 0.5 },
-    { type: 'key', key: 'j', holdMs: 500 }, { type: 'click', x: 0.8, y: 0.8 }]);
+    { type: 'key', key: 'j', withKey: 'k', holdMs: 450 }, { type: 'click', x: 0.8, y: 0.8 }]);
   assert.ok(second.events.every(e => e.playState === 'other' && e.inference.source === 'rule'));
   assert.equal(second.outcome?.stopReason, 'completed');
   assert.deepEqual(second.observedObjectives, [{ text: goal, observationId: second.events[1]!.afterObservationId }]);
@@ -1289,7 +1290,7 @@ test('retains a terminal HUD binding as advertised without counting an input aga
 });
 
 test('schedules advertised keys in active gameplay even if discovery pressed them on a menu', async () => {
-  const directions = 'Use J to move. Hold Shift to boost. Press K to interact.';
+  const directions = 'Use J to move. Hold Shift for 540 ms to boost. Press K to interact.';
   let step = 0;
   const { campaign } = createHarness(() => {
     if (step === 0) return reply({ state: 'menu', move: 'k', then: 'observe', seen: 'Start screen', advance: false });
@@ -1307,7 +1308,7 @@ test('schedules advertised keys in active gameplay even if discovery pressed the
   for (const s of scored) {
     assert.ok(s.goalEvidence);
     assert.ok(r.attempts.some(a => a.observations.some(o => o.id === s.goalEvidence!.observationId)));
-    assert.match(s.description, /Deliver the parcels|Use J to move|Hold Shift to boost|Press K to interact/);
+    assert.match(s.description, /Deliver the parcels|Use J to move|Hold Shift for 540 ms to boost|Press K to interact/);
     assert.doesNotMatch(s.description, /spaceship|moon/);
   }
   const a = r.attempts.find(a => a.scenarioId === scored[0]!.id)!;
@@ -1320,7 +1321,7 @@ test('schedules advertised keys in active gameplay even if discovery pressed the
     assert.equal(event?.playState, 'gameplay');
     assert.equal(event?.result, 'applied');
     assert.ok(event?.beforeObservationId && event.afterObservationId);
-    if (key === 'Shift') assert.ok(event?.action.type === 'key' && event.action.holdMs! >= 500);
+    if (key === 'Shift') assert.ok(event?.action.type === 'key' && event.action.holdMs === 540);
   }
 });
 

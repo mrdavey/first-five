@@ -1,4 +1,5 @@
 import { actionLessons } from './exploration.ts';
+import { taughtHolds } from './key-holds.ts';
 import { visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
 import { isGenericChange, isRecoveryCaption, playerInstructions } from '../contracts/index.ts';
 import { createId, parseModelOutput } from '../contracts/index.ts';
@@ -359,7 +360,8 @@ export async function playAttempt(
                     const keys = visibleGameKeys([binding.text]);
                     const combo = keys.length === 2 && /\btogether\b|\w\s*\+\s*\w|\b(?:hold|press)\s+\w+\s+and\s+\w+\b/i.test(binding.text)
                       ? keys.find(k => k !== binding.key) : undefined;
-                    first = { type: 'key', key: binding.key, ...(combo ? { withKey: combo } : {}),
+                    const hold = [...taughtHolds([binding.text], controls).values()].find(a => a.key === binding.key || a.withKey === binding.key);
+                    first = hold ?? { type: 'key', key: binding.key, ...(combo ? { withKey: combo } : {}),
                       holdMs: /\bhold\b/i.test(binding.text) ? 600 : 180 };
                     rest = [];
                     reservedKeys.set(binding.key, scenario.id);

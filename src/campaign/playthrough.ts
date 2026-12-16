@@ -1,4 +1,5 @@
 import { branchMap, landmarkKey } from './exploration.ts';
+import { taughtHolds } from './key-holds.ts';
 import { describeStall, reviewForStall } from './stall.ts';
 import { findStartControl, GUIDE_CAPTION, TRAINING_CAPTION, isCanvasMenuCaption, actionHint, visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
 import { evaluateObjectives, ownedObservations, isRecoveryCaption, INPUT_LIMITS } from '../contracts/index.ts';
@@ -53,7 +54,7 @@ export function discoveryGuide() {
   let phase: Phase = 'opening';
   let steps = 0;
   const practiced = new Set<string>();
-  type Step = { action: GameAction; purpose: string; after: Phase; practice?: string };
+  type Step = { action: GameAction; purpose: string; after: Phase; practice?: string[] };
   return {
     next(frame: CapturedObservation, remaining: number, seekControls = false): Step | undefined {
       const controls = frame.visibleControls ?? [];
@@ -79,8 +80,11 @@ export function discoveryGuide() {
           for (const line of new Set([...(frame.renderedText ?? []), ...(frame.visibleText ?? [])])) {
             const keys = visibleGameKeys([line]);
             const key = keys.find(k => !practiced.has(line + k));
-            if (key) return { action: { type: 'key', key, holdMs: /\bhold\b/i.test(line) ? INPUT_LIMITS.holdMs : 500 },
-              purpose: 'Follow the current tutorial instruction: “' + line + '”', after: 'reading', practice: line + key };
+            if (!key) continue;
+            const hold = [...taughtHolds([line], keys).values()].find(a => a.key === key);
+            return { action: hold ?? { type: 'key', key, holdMs: /\bhold\b/i.test(line) ? INPUT_LIMITS.holdMs : 500 },
+              purpose: 'Follow the current tutorial instruction: “' + line + '”', after: 'reading',
+              practice: hold?.withKey ? [line + key, line + hold.withKey] : [line + key] };
           }
         }
         const next = click(/^(?:next(?: page| step)?|continue tutorial)$/i, 'Read the next guide page.', 'reading');
@@ -92,7 +96,7 @@ export function discoveryGuide() {
     applied(step: Step) {
       if (phase === 'reading') steps++;
       phase = step.after;
-      if (step.practice) practiced.add(step.practice);
+      for (const key of step.practice ?? []) practiced.add(key);
     },
   };
 }

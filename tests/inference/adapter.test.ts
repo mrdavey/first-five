@@ -1004,6 +1004,40 @@ function decisionsPlay(): ReturnType<typeof playRequest> {
 
 const chosen = { choice: 'move1', confidence: 0.89, scene: 'playing', sceneConfidence: 0.96, inputTokens: 801 } as const;
 
+test('adaptive decisions and timeout recovery can select a displayed timed chord without borrowing other keys or timers', async () => {
+  const gesture = 'Hold j + k for 450 ms';
+  const selector = fakeModel({ source: 'on_device', reply: { state: 'playing', choice: gesture } });
+  const sent: import('../../src/contracts/index.ts').DecisionRequest[] = [];
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ selector, prefer: fakeModel() }, newLog()),
+    decisions: {
+      async decideMove(request) {
+        sent.push(request);
+        if (sent.length === 2) return { reason: 'timeout', sent: true, inputTokens: 22 };
+        return { ...chosen, choice: Object.keys(request.choices).find(id => request.choices[id] === gesture) ?? 'missing' };
+      },
+      async cancelDecision() {},
+    } });
+  await adapter.prepareDevice(() => {});
+  const request = decisionsPlay();
+  request.input.visibleText = ['Hold J + K together for 0.45 seconds. Hold J for 350 ms.', 'Press K to start. Timer: 500 ms.',
+    'Hold J + X for 300 ms.', 'Hold K for 900 ms.', 'Hold J or K for 200 ms.'];
+  const expected = [{ type: 'key', key: 'j', withKey: 'k', holdMs: 450 }];
+  const first = await adapter.generate(request);
+  assert.deepEqual(Object.values(sent[0]!.choices).filter(choice => choice.startsWith('Hold ')), [gesture, 'Hold j for 350 ms']);
+  assert.deepEqual(parseProgression(first.output, ['j', 'k']).actions, expected);
+  const observations: unknown[] = [];
+  await assert.rejects(adapter.generate(request, undefined, (...args) => observations.push(args)), /Decision frame expired/);
+  assert.deepEqual(observations, [['unavailable', 22, { reason: 'timeout', sent: true, inputTokens: 22 }]]);
+  assert.equal(selector.calls.length, 0);
+  request.input.afterDecisionTimeout = true;
+  request.input.image = { ...request.input.image, base64: 'AQID' };
+  const recovered = await adapter.generate(request);
+  assert.equal(sent.length, 2);
+  assert.equal(recovered.trace.source, 'device');
+  assert.deepEqual(parseProgression(recovered.output, ['j', 'k']).actions, expected);
+  assert.equal(selector.calls[0]!.parts.at(-1)?.inlineData?.data, 'AQID');
+});
+
 test('Decision 2 maps ordinary game-specific keys and fresh targets without starting local inference', async () => {
   const sent: import('../../src/contracts/index.ts').DecisionRequest[] = [];
   const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({}, newLog()), decisions: {
