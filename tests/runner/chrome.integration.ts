@@ -732,6 +732,12 @@ test('progression reads the score only from a visible results panel with a repla
     assert.equal((await page.evaluate(readVisibleResult))?.score, 9.75);
     await page.setContent('<section><h2>You lost!</h2><p>1.5 points</p><button>Play again</button></section>');
     assert.equal((await page.evaluate(readVisibleResult))?.score, 1.5);
+    await page.setContent('<section><h2>Game over</h2><b>2,800</b> <span>−120</span> Points <button>Retry</button></section>');
+    const ambiguous = await page.evaluate(readVisibleResult);
+    assert.equal(ambiguous?.kind, 'loss');
+    assert.equal(ambiguous?.score, undefined);
+    await page.locator('b').evaluate(el => el.remove());
+    assert.equal((await page.evaluate(readVisibleResult))?.score, -120);
   } finally { await browser.close(); }
 });
 

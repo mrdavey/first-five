@@ -72,8 +72,11 @@ export function readVisibleResult(): Observation['result'] {
   }
   const scoreLabel = /\b(?:final score|your score|total score)\s*[:=·]?\s*([−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?!\w|[.,:]\d)/i;
   function scoreOf(summary: string, allowPoints: boolean) {
+    // Flattened adjacent counters can put a signed adjustment right before
+    // “points”. Only an explicit score label resolves that ambiguity.
+    const adjacent = /\d\s+[+−-]?[\d,]+(?:\.\d+)?\s+points\b/i.test(summary);
     const number = summary.match(scoreLabel)?.[1]
-      ?? (allowPoints ? summary.match(/(?:^|\s)([−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s+points\b/i)?.[1] : undefined);
+      ?? (allowPoints && !adjacent ? summary.match(/(?:^|\s)([−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s+points\b/i)?.[1] : undefined);
     const score = number === undefined ? undefined : Number(number.replaceAll(',', '').replace('−', '-'));
     return score !== undefined && Math.abs(score) <= Number.MAX_SAFE_INTEGER ? { score } : {};
   }

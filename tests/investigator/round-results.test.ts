@@ -99,3 +99,13 @@ test('difficulty comparisons retain the scored denominator, independent tester s
   assert.equal(priorRunResults(withDemo, { ...run, demonstration: { ...demo, actions: [{ type: 'key', key: 'a', holdMs: 1000 }] } }), null);
   assert.equal(priorRunResults(withDemo, { ...run, demonstration: { ...demo, knowledge: { ...demo.knowledge, controls: ['Different route'] } } }), null);
 });
+
+test('two matching old frames cannot turn a points adjustment into a final score', () => {
+  const result = { kind: 'loss' as const, summary: 'Game over. 2,800 −120 Points', score: -120 };
+  const { run, scored } = withEnding(result);
+  scored.observations[0]!.result = { ...result };
+  assert.equal(scoredRoundResults(run).losses, 1);
+  assert.deepEqual(scoredRoundResults(run).scores, []);
+  scored.observations[1]!.result!.summary = 'Game over. Final score: −120. 2,800 −120 points';
+  assert.deepEqual(scoredRoundResults(run).scores, [-120]);
+});

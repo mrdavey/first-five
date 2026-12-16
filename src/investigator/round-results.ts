@@ -12,6 +12,12 @@ function awardedScore(summary: string) {
   return marker === undefined ? undefined : Number(marker.replaceAll(',', '').replace('−', '-'));
 }
 
+/** Earlier captures could read an adjacent points adjustment as the total. */
+export function hasAmbiguousPoints(summary: string) {
+  return /\d\s+[+−-]?[\d,]+(?:\.\d+)?\s+points\b/i.test(summary) &&
+    !/\b(?:final|your|total) score\s*[:=·]?\s*[−-]?\d/i.test(summary);
+}
+
 /** Completed scored rounds only. An attempt can end at a budget even when its final screen shows a game result. */
 export function scoredRoundResults(run: RunRecord) {
   const numbers = new Map(run.scenarios.filter(s => s.kind === 'scored').map((s, i) => [s.id, i + 1]));
@@ -41,7 +47,8 @@ export function scoredRoundResults(run: RunRecord) {
     const matchingFrames = frame === last && previous?.result && owned.has(previous.frameId) &&
       previous.result.kind === result?.kind && previous.result.score === result.score;
     const confirmedScore = checkpoint ? saved?.score !== undefined && saved.score === result?.score : matchingFrames;
-    const score = result && (confirmedScore || awardedScore(result.summary) === result.score) ? result.score : undefined;
+    const score = result && !hasAmbiguousPoints(result.summary) &&
+      (confirmedScore || awardedScore(result.summary) === result.score) ? result.score : undefined;
     const testerStop = ['model-error', 'browser-error'].includes(attempt.outcome!.stopReason);
     rows.push({ round, testerStop, style: attempt.playerStyle, version: attempt.observations[0]?.gameVersion, outcome, ...(frame ? { frameId: frame.frameId } : {}), ...(Number.isFinite(score) ? { score } : {}) });
   }
