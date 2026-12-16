@@ -102,7 +102,29 @@ export interface Scenario extends ScenarioDraft {
   kind: AttemptKind;
 }
 
+export const controlEffects = ['left', 'right', 'forward', 'sprint', 'interact', 'jump', 'automatic', 'unclear'] as const;
+export interface ControlEffect {
+  key: string;
+  effect: typeof controlEffects[number];
+  eventId: EventId;
+  baselineId: EventId;
+  cue?: string;
+  source?: 'local' | 'video';
+}
+
+/** Tentative visual lessons refer to one finished discovery recording, never a future layout. */
+export interface DiscoveryVideoLesson {
+  attemptId: AttemptId;
+  objective: 'reach-target' | 'avoid-obstacles' | 'collect' | 'solve' | 'survive' | 'unclear';
+  perspective: 'auto-run' | 'direct' | 'pointer' | 'unclear';
+  atMs: number;
+  instructions: { key: string; effect: Exclude<ControlEffect['effect'], 'automatic' | 'unclear'>; atMs: number }[];
+  effects: ControlEffect[];
+}
+
 export interface DiscoveryKnowledge {
+  effects?: ControlEffect[];
+  videoLessons?: DiscoveryVideoLesson[];
   clarifications?: string[];
   controls: string[];
   /** Individual keyboard bindings identified in discovery. Older records can omit these. */
@@ -181,7 +203,7 @@ export interface ActionExecution {
 export type ActionTrace = InferenceTrace | {
   route: 'local';
   source: 'rule';
-  rule: 'retry' | 'guide' | 'travel' | 'repeat';
+  rule: 'retry' | 'guide' | 'travel' | 'repeat' | 'probe' | 'cue';
   durationMs: 0;
   playMode?: never;
 };
@@ -272,6 +294,7 @@ export interface TrialRecord {
 }
 
 export interface AttemptRecord {
+  controlEffects?: ControlEffect[];
   trial?: TrialRecord;
   /** Automatically assigned to adaptive scored plays. */
   playerStyle?: PlayerStyle;

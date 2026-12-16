@@ -1,4 +1,5 @@
-import { formatGameAction, visibleGameKeys } from '../game-controls.ts';
+import { discoveryKnowledge } from './discovery-review.ts';
+import { formatGameAction, groundedKeys, visibleGameKeys } from '../game-controls.ts';
 import { playerInstructions, requirementFor } from '../contracts/index.ts';
 import {
   canonicalJson, createId, verifyAssignment, mergeKnowledge, DISCOVERY_ATTEMPT_COUNT, getReportNextStep, normalizeRunInput, parseModelOutput,
@@ -142,6 +143,8 @@ export function createCampaign({
       // Its old coordinates are not a reusable control on another layout.
       const learned = new Set(result.actionLessons?.map(lesson => lesson.eventId));
       const observations = result.events.flatMap(event => event.result === 'applied' && event.afterObservationId &&
+        !(event.action.type === 'key' && journal.run.knowledge?.effects?.some(t =>
+          event.action.type === 'key' && t.key === event.action.key && t.effect === 'automatic')) &&
         !(journal.run.input.mode === 'progression' && event.action.type === 'click' && (event.recovery || learned.has(event.id))) &&
         event.observedChange && !event.observedChange.startsWith('The captured image ') && event.action.type !== 'wait'
         ? [{ input: formatGameAction(event.action), effect: event.observedChange }] : []).slice(-8);
@@ -164,7 +167,11 @@ export function createCampaign({
         }
       }
       if (Object.values(delta).some(items => items.length)) {
-        await journal.save(run => ({ knowledge: mergeKnowledge(run.knowledge, delta) }));
+        await journal.save(run => {
+          const knowledge = mergeKnowledge(run.knowledge, delta);
+          if (run.input.mode === 'progression') knowledge.keys = groundedKeys(knowledge);
+          return { knowledge };
+        });
       }
     }
     return result;
@@ -416,16 +423,8 @@ export function createCampaign({
             discoveryResults.push(result);
             summaries.push(summarizeAttempt(scenario, result));
             if (journal.run.input.mode === 'progression') {
-              // The play decisions already describe their visible checkpoints. Avoid another model turn.
-              const knowledge = {
-                controls: [...new Set(discoveryResults.flatMap(a => a.taughtControls ?? []))],
-                keys: [...new Set(discoveryResults.flatMap(a => [...visibleGameKeys(a.taughtControls ?? []),
-                  ...a.events.flatMap(e => e.result === 'applied' && e.action.type === 'key' ? [e.action.key] : [])]))],
-                objectives: [...new Set(discoveryResults.flatMap(a => a.observedObjectives?.map(goal => goal.text) ?? []))],
-                triedPaths: discoveryResults.flatMap(a => a.checkpoint ? [a.checkpoint.scene] : []),
-                limitations: discoveryResults.filter(a => a.outcome?.stopReason === 'model-error').map(a => a.outcome!.observedOutcome),
-              };
-              await journal.save({ knowledge: ensureDiscoveryStartupLimitation(mergeKnowledge(taught, knowledge), discoveryResults) });
+              const knowledge = await discoveryKnowledge(journal.run, discoveryResults, taught, options);
+              await journal.save({ knowledge: ensureDiscoveryStartupLimitation(knowledge, discoveryResults) });
               continue;
             }
             let parsedKnowledge: DiscoveryKnowledge | undefined;

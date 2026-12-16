@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { RUN_EXAMPLES, VIDEO_DISCOVERY_EXAMPLE } from '../../src/contracts/examples.ts';
+import { mergeKnowledge, readDiscoveryVideo } from '../../src/contracts/index.ts';
+import type { AttemptRecord, ActionEvent, RunRecord } from '../../src/contracts/index.ts';
+import { discoveryKnowledge } from '../../src/campaign/discovery-review.ts';
+import { controlList } from '../../src/campaign/progression.ts';
+
+function campaign() {
+  const id = 'attempt_controls';
+  const inputs = ['event_idle', 'event_right'] as const;
+  const events = inputs.map((eventId, i): ActionEvent => ({
+    id: eventId, actionId: `action_${i}`, action: i ? { type: 'key', key: 'ArrowRight' } : { type: 'wait', durationMs: 400 },
+    result: 'applied', controlProbe: true, playState: 'gameplay', videoOffsetMs: 200 + i * 520,
+    observationToInputMs: 14, expectedChange: 'Check lateral movement.', startedAt: new Date().toISOString(),
+    beforeObservationId: `observation_${i}`, afterObservationId: `observation_${i + 1}`,
+    inference: { route: 'local', source: 'rule', rule: 'probe', durationMs: 0 },
+  }));
+  const attempt: AttemptRecord = {
+    id, scenarioId: 'scenario_controls', startedAt: events[0]!.startedAt, decisions: 2, events,
+    outcome: { stopReason: 'decision-limit', endedAt: new Date().toISOString(), observedOutcome: 'Checked a control.' },
+    evidence: [{ id: 'evidence_movie', attemptId: id, kind: 'video', mimeType: 'video/webm' }],
+    observations: [0, 1, 2].map(i => ({ id: `observation_${i}`, frameId: `evidence_${i}`, width: 200, height: 100,
+      capturedAt: new Date().toISOString() })),
+  };
+  const run: RunRecord = { ...RUN_EXAMPLES.setup, attempts: [attempt], phase: 'discovery',
+    input: { gameUrl: 'https://game.example/', mode: 'progression', allowCloudFrames: true, allowCloudText: true } };
+  return { run, attempt };
+}
+
+test('visual lessons cannot invent action IDs, keys, effects or passive controls', () => {
+  const { attempt } = campaign();
+  const lesson = VIDEO_DISCOVERY_EXAMPLE;
+  assert.ok(readDiscoveryVideo(lesson, attempt));
+  for (const corrupt of [
+    { attemptId: 'attempt_other' }, { instructions: [{ key: 'Escape', effect: 'left', atMs: 1 }] },
+    { effects: [{ ...lesson.effects[0], key: 'a' }] }, { effects: [{ ...lesson.effects[0], baselineId: 'event_right' }] },
+    { effects: [{ ...lesson.effects[0], effect: 'fetch data' }] }, { script: 'invoke' },
+  ]) assert.equal(readDiscoveryVideo({ ...lesson, ...corrupt }, attempt), undefined);
+  attempt.events[0]!.result = 'stale';
+  assert.equal(readDiscoveryVideo(lesson, attempt), undefined);
+});
+
+test('video hypotheses inform scoring but never upgrade automatic motion or a conflicting trial', async () => {
+  const { run, attempt } = campaign();
+  const options = { signal: new AbortController().signal, reviewDiscovery: async () => ({
+    ...VIDEO_DISCOVERY_EXAMPLE, instructions: [{ key: 'j', effect: 'jump', atMs: 250 }],
+    effects: [{ ...VIDEO_DISCOVERY_EXAMPLE.effects[0], effect: 'automatic' }],
+  }) };
+  const knowledge = await discoveryKnowledge(run, [attempt], undefined, options);
+  assert.deepEqual(controlList({ ...run, knowledge }), ['j']);
+  assert.ok(mergeKnowledge(knowledge, { controls: [], keys: [], objectives: [], limitations: [], triedPaths: [] }).effects?.length);
+  attempt.controlEffects = [{ ...VIDEO_DISCOVERY_EXAMPLE.effects[0]!, source: 'local' }];
+  const conflicting = await discoveryKnowledge(run, [attempt], undefined, options);
+  assert.equal(conflicting.effects?.[0]?.effect, 'unclear');
+});
+
+test('no review without both permissions, never loses local evidence and Stop cancels a hung interpreter', async () => {
+  const { run, attempt } = campaign();
+  let calls = 0;
+  const controller = new AbortController();
+  const options = { signal: controller.signal, reviewDiscovery: async () => { calls++; throw Error('offline'); } };
+  for (const [frames, text] of [[true, undefined], [false, true], [true, false], [true, true]] as const) {
+    const local = await discoveryKnowledge({ ...run, input: { ...run.input, allowCloudFrames: frames, allowCloudText: text } },
+      [attempt], undefined, options);
+    assert.ok(local.keys?.includes('ArrowRight'));
+  }
+  assert.equal(calls, 1);
+  const job = discoveryKnowledge(run, [attempt], undefined, {
+    ...options, reviewDiscovery: async () => new Promise(() => {}),
+  });
+  controller.abort();
+  await assert.rejects(job, { name: 'AbortError' });
+});

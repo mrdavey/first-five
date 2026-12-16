@@ -17,6 +17,12 @@ To launch games through a local wrapper, set `gamePolicy.executablePath` to its 
 
 New runs have frame sharing on. Setup discloses the active screenshot policy before Start, including the requested Decision 2 rate when configured. Turning sharing off requires on-device inference for screenshot decisions and limits cloud investigation to text. If private play has no ready device, setup keeps the selected settings and stops before opening a game. Start again to retry device preparation. Discovery and planning prefer the local model. Recordings stay local. Report retries use the saved setting. Older checkpoints without a sharing setting keep frames local.
 
+## Learning from recorded inputs
+
+During automatic progression, the runner compares a short hands-off interval with observed gameplay controls. Each effect refers to an applied baseline, an applied key and their captured observations. The campaign keeps ambiguous effects out of fast decisions and removes passive movement from the keys available for later play.
+
+An embedding host can set `RunOptions.reviewDiscovery` to interpret a closed recording. The desktop controller leaves it unset. It runs only after a discovery checkpoint with both sharing permissions explicitly enabled and no demonstration. The host receives the run and attempt IDs and a cancellation signal. It must verify the ownership and timestamps of the saved recording. Use the bounded format in `VIDEO_DISCOVERY_EXAMPLE`. The engine checks it against the recorded inputs before the next attempt. An instruction is a hypothesis until a trial supports it. Unsupported results, host failures and review timeouts leave local discovery available. Report retries never repeat discovery.
+
 ## Screenshot decisions
 
 The launcher reads `FIRST_FIVE_DECISIONS_API_KEY` in Node. Only a capability flag and allowlisted Firebase configuration enter the Vite build. The trusted controller sends one frame and a bounded choice map over the existing bridge. The runner validates explicit sharing permission, the image, context and option IDs. It calls the [Decisions API](https://aistudio.google.com/docs/decisions-api) at a fixed URL. No key, raw API response or request prompt enters the checkpoint.

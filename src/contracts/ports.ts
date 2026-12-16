@@ -311,6 +311,8 @@ export interface PlaytestService {
 }
 
 export interface RunOptions {
+  /** Optional review of a closed, durable discovery recording. No caller-provided media paths. */
+  reviewDiscovery?: (ref: { runId: RunId; attemptId: AttemptId }, signal: AbortSignal) => Promise<unknown>;
   /** Observed while a scored worker is active, so Auto can reduce new admissions. */
   onInputTiming?: (execution: Pick<ActionExecution, 'result' | 'observationToInputMs'>) => void;
   finishEarly?: AbortSignal;
