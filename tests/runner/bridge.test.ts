@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import type { Page, Frame } from 'playwright';
 import { RUN_EXAMPLES } from '../../src/contracts/examples.ts';
 import type { BrowserRunner, ControllerBridge, EvidenceReader, RunHistoryStore } from '../../src/contracts/index.ts';
 import { dispatchCommand, installControllerBinding } from '../../src/runner/bridge.ts';
+import { createDecisionTransport } from '../../src/runner/decisions.ts';
 
 const runner: BrowserRunner & Pick<ControllerBridge, 'setGameMuted'> = {
   setGameMuted: async () => {},
@@ -58,7 +60,16 @@ test('the bridge checks the current controller document and the calling frame fo
   } as unknown as Page;
   const flushing = Promise.withResolvers<void>();
   let cleanup = flushing.promise;
-  await installControllerBinding(page, url, runner, store, undefined, () => cleanup);
+  const choice = { type: 'choice', choice: 'review', confidence: 0.92 };
+  let decisionCalls = 0;
+  const decisions = createDecisionTransport('test-key', async () => {
+    decisionCalls++;
+    return Response.json({ answers: { next_action: choice, scene: choice } });
+  });
+  const request = { id: randomUUID(), allowCloudFrames: true, context: 'Begin playing.',
+    image: { mimeType: 'image/png', base64: 'iVBORw0KGgo=' }, choices: { start: 'Press Enter.', review: 'Review.' } };
+  const decide = { ...list, method: 'decideMove', args: [request] };
+  await installControllerBinding(page, url, runner, store, undefined, () => cleanup, decisions);
   const oldCommand = binding({ page, frame: main }, list);
   cleanup = Promise.resolve();
   flushing.resolve();
@@ -66,11 +77,21 @@ test('the bridge checks the current controller document and the calling frame fo
   assert.deepEqual(await binding({ page, frame: main }, list), [RUN_EXAMPLES.setup]);
   const child = { url: () => url.href } as Frame;
   assert.throws(() => binding({ page, frame: child }, list));
+  assert.throws(() => binding({ page, frame: child }, decide));
   assert.throws(() => binding({ page: {} as Page, frame: main }, list));
   for (const address of ['http://localhost:5000/game', url.href + 'other', 'about:blank']) {
     documentUrl = address;
     assert.throws(() => binding({ page, frame: main }, list));
+    assert.throws(() => binding({ page, frame: main }, decide));
   }
+  documentUrl = url.href;
+  assert.equal(await binding({ page, frame: main }, { ...decide, args: [{ ...request, allowCloudFrames: false }] }), null);
+  assert.equal(decisionCalls, 0);
+  assert.deepEqual(await binding({ page, frame: main }, decide), {
+    choice: 'review', confidence: 0.92, scene: 'review', sceneConfidence: 0.92,
+  });
+  assert.equal(decisionCalls, 1);
+  assert.equal(dispatchCommand(decide, runner, store), null);
 });
 
 test('checkpoint references reuse only acknowledged finished plays from this run and revision', async () => {

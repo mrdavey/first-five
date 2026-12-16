@@ -1,3 +1,4 @@
+import { reviewPreviousMove, selectDecision, type DecisionsBridge } from './decisions.ts';
 import { isContextLimit, recoverPlayDecision } from './compact-play.ts';
 import { findStartControl, isCanvasMenuCaption, isClockCaption } from '../game-controls.ts';
 import { describePointerChange } from './frame-change.ts';
@@ -8,7 +9,7 @@ import {
   selectCloudEvidenceAttempts,
 } from '../contracts/index.ts';
 import type {
-  AttemptSummary, DeviceStatus, EventId, InferenceAdapter, InferenceReply, InferenceRequest,
+  AttemptSummary, DecisionObserver, DeviceStatus, EventId, InferenceAdapter, InferenceReply, InferenceRequest,
   InferenceRoute, InferenceSource, InvestigationInput, LearnedMove, ModelImage, MoveCandidate, ReportCorrectionFeedback,
 } from '../contracts/index.ts';
 import {
@@ -20,6 +21,7 @@ import type {
 
 export interface FirebaseAdapterOptions {
   config: FirebaseWebConfig;
+  decisions?: DecisionsBridge;
   appCheck?: AppCheckConfig | null;
   /** Defaults to the pinned firebase@12.19.0 SDK binding. */
   binding?: FirebaseAIBinding;
@@ -47,16 +49,10 @@ const SHAPES: Record<InferenceRequest['purpose'], string> = {
 type PlayInput = Extract<InferenceRequest, { purpose: 'play' }>['input'];
 
 function needsFullReview(input: PlayInput): boolean {
-  const { history, scenario, instructions } = input;
-  const last = history.at(-1);
+  const last = input.history.at(-1);
   if (input.visibleControls?.length && (!last || input.controlsChanged || last.action.type === 'wait') &&
       (!input.progression || gameplayTargets(input).length)) return true;
-  if (last?.inference.playMode !== 'fixed-move') return false;
-  const previous = history.at(-2);
-  const singleInput = /\bonce\b|\b(?:a single|one) (?:click|tap|key press|keystroke)\b/i;
-  return singleInput.test(`${scenario.description} ${instructions ?? ''}`) || last.result !== 'applied' || last.action.type === 'click' || last.action.type === 'scroll' ||
-    last.observedChange === 'The captured image matched the previous frame.' ||
-    (previous?.inference.playMode === 'fixed-move' && JSON.stringify(previous.action) === JSON.stringify(last.action));
+  return reviewPreviousMove(input);
 }
 
 function moveDefinitionSchema(candidates: MoveCandidate[]) {
@@ -461,6 +457,7 @@ function clampProgress(value: number): number {
 
 /** Firebase AI Logic implementation of the committed InferenceAdapter port. */
 export class FirebaseInferenceAdapter implements InferenceAdapter {
+  private readonly decisions?: DecisionsBridge;
   private readonly binding: FirebaseAIBinding;
   private readonly config: FirebaseWebConfig;
   private readonly appCheck: AppCheckConfig | null;
@@ -477,6 +474,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
   private status: DeviceStatus = { state: 'checking' };
 
   constructor(options: FirebaseAdapterOptions) {
+    this.decisions = options.decisions;
     this.binding = options.binding ?? firebaseAIBinding;
     this.config = options.config;
     this.appCheck = options.appCheck ?? null;
@@ -510,7 +508,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     return this.status;
   }
 
-  async generate(request: InferenceRequest, signal?: AbortSignal): Promise<InferenceReply> {
+  async generate(request: InferenceRequest, signal?: AbortSignal, onDecision?: DecisionObserver): Promise<InferenceReply> {
     assertCloudFramePolicy(request);
     if (signal?.aborted) throw abortError();
     const deviceOnly = requiresDeviceOnly(request);
@@ -523,9 +521,18 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     if (request.purpose === 'play' && (request.input.afterDecisionTimeout || request.input.afterInvalidDecision) && this.status.state === 'ready') {
       return this.compactDecision(request, started, false, signal);
     }
+    const decisionRoute = request.purpose === 'play' && request.route === 'decision-preferred' && request.allowCloudFrames;
+    if (decisionRoute && this.decisions) {
+      const output = await selectDecision(this.decisions, request, gameplayTargets(request.input), signal, onDecision);
+      signal?.throwIfAborted();
+      if (output) {
+        return { output, trace: { route: request.route, source: 'cloud', model: 'gemini-decision-2',
+          playMode: 'decision', durationMs: this.now() - started } };
+      }
+    }
     const familiar = request.purpose === 'play' ? request.input.progression?.familiarMoves : undefined;
     const moves = request.purpose === 'play' ? (request.input.progression ? familiar : request.input.moves) : undefined;
-    if (request.purpose === 'play' && request.input.visibleControls?.length &&
+    if (!decisionRoute && request.purpose === 'play' && request.input.visibleControls?.length &&
         (!request.input.history.length || request.input.controlsChanged) &&
         !request.input.correction && !request.input.beforeFixedMove) {
       const selected = await this.selectVisibleControl(request, deviceOnly, signal);
@@ -539,7 +546,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
           ...(source === 'cloud' ? { model: this.cloudModelName } : {}) } };
       }
     }
-    const tryFixed = request.purpose === 'play' && !request.input.correction && moves?.length &&
+    const tryFixed = !decisionRoute && request.purpose === 'play' && !request.input.correction && moves?.length &&
       this.status.state === 'ready' && !needsFullReview(request.input);
     if (tryFixed) {
       const move = await this.selectMove(request, moves, signal);
@@ -634,7 +641,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
         route: request.route,
         source,
         durationMs,
-        ...(moves?.length ? { playMode: 'review' } : {}),
+        ...(decisionRoute || moves?.length ? { playMode: 'review' } : {}),
         ...(source === 'cloud' ? { model: this.cloudModelName } : {}),
       },
     };

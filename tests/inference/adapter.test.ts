@@ -987,3 +987,89 @@ test('familiar progression uses a short device-only movement decision and review
     } else assert.equal((result.output as { move: string }).move, 'j');
   }
 });
+
+function decisionsPlay(): ReturnType<typeof playRequest> {
+  const request = playRequest(true);
+  request.route = 'decision-preferred';
+  request.input.progression = { controls: ['j', 'k'], objective: 'Collect the token', memory: '', best: '' };
+  request.input.instructions = 'j moves left, k moves right';
+  return request;
+}
+
+const chosen = { choice: 'move1', confidence: 0.89, scene: 'playing', sceneConfidence: 0.96, inputTokens: 801 } as const;
+
+test('Decision 2 maps ordinary game-specific keys and fresh targets without starting local inference', async () => {
+  const sent: import('../../src/contracts/index.ts').DecisionRequest[] = [];
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({}, newLog()), decisions: {
+    async decideMove(request) { sent.push(request); return chosen; }, async cancelDecision() {},
+  } });
+  const request = decisionsPlay();
+  const result = await adapter.generate(request);
+  assert.deepEqual(parseProgression(result.output, ['j', 'k']).actions, [{ type: 'key', key: 'k', holdMs: 220 }]);
+  assert.equal(result.trace.source, 'cloud');
+  assert.equal(result.trace.model, 'gemini-decision-2');
+  assert.equal(result.trace.route, 'decision-preferred');
+  assert.deepEqual(sent[0]?.image, request.input.image);
+  assert.match(sent[0]!.context, /j moves left/);
+  assert.match(sent[0]!.context, /Collect the token/);
+  assert.equal(sent[0]?.choices.move1, 'Press k');
+  assert.ok(!JSON.stringify(sent[0]?.choices).includes('ArrowRight'));
+  delete request.input.progression;
+  request.input.moves = [{ action: { type: 'click', x: .1, y: .2 }, label: 'Old layout', expectedChange: 'Toggle' }];
+  for (const x of [.34, .76]) {
+    request.input.visibleControls = [{ label: '00:01', x: .2, y: .01 }, { label: 'Red', x: .1, y: .2 }, { label: 'Blue', x, y: .5 }];
+    const output = parseModelOutput('play', (await adapter.generate(request)).output);
+    assert.deepEqual(output.type === 'act' && output.action, { type: 'click', x, y: .5 });
+    assert.doesNotMatch(JSON.stringify(sent.at(-1)?.choices), /00:01|Old layout/);
+  }
+});
+
+test('unavailable or uncertain decisions hand the same frame to full device review and preserve token counts', async () => {
+  const prefer = fakeModel({ source: 'on_device', reply: { state: 'playing', move: 'j', then: 'observe', seen: '', advance: false } });
+  for (const answer of [null, { ...chosen, choice: 'review' }, { ...chosen, choice: 'invented' },
+    { ...chosen, confidence: .3 }, { ...chosen, sceneConfidence: .39 }, { ...chosen, scene: 'review' as const }]) {
+    const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer }, newLog()), decisions: {
+      async decideMove() { return answer; }, async cancelDecision() {},
+    } });
+    const observations: unknown[] = [];
+    const reply = await adapter.generate(decisionsPlay(), undefined, (...args) => observations.push(args));
+    assert.equal(reply.trace.source, 'device');
+    assert.equal(reply.trace.playMode, 'review');
+    assert.equal(parseProgression(reply.output, ['j', 'k']).move, 'j');
+    assert.deepEqual(prefer.calls.at(-1)?.parts.at(-1)?.inlineData?.data, 'AAAA');
+    assert.deepEqual(observations, [[answer ? 'review' : 'unavailable', answer?.inputTokens]]);
+  }
+});
+
+test('private, legacy, correction and ungrounded requests cannot reach the Decisions bridge', async () => {
+  let calls = 0;
+  const model = fakeModel({ source: 'on_device' });
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer: model, selector: model }, newLog()),
+    decisions: { async decideMove() { calls++; return chosen; }, async cancelDecision() {} } });
+  await adapter.prepareDevice(() => {});
+  const request = decisionsPlay();
+  await adapter.generate({ ...request, allowCloudFrames: false });
+  await adapter.generate({ ...request, route: 'device-preferred' });
+  await adapter.generate({ ...request, input: { ...request.input, correction: 'Recheck an ending' } });
+  request.input.progression!.controls = [];
+  await adapter.generate(request);
+  assert.equal(calls, 0);
+});
+
+test('Stop cancels just the in-flight decision and never runs the backup on a late reply', async () => {
+  const stop = new AbortController();
+  const pending = Promise.withResolvers<typeof chosen>();
+  let requestId = '', cancelled = '';
+  const prefer = fakeModel({ source: 'on_device' });
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer }, newLog()), decisions: {
+    async decideMove(request) { requestId = request.id; return pending.promise; },
+    async cancelDecision(id) { cancelled = id; },
+  } });
+  const reply = adapter.generate(decisionsPlay(), stop.signal);
+  stop.abort();
+  await assert.rejects(reply, { name: 'AbortError' });
+  pending.resolve(chosen);
+  assert.ok(requestId);
+  assert.equal(cancelled, requestId);
+  assert.equal(prefer.calls.length, 0);
+});

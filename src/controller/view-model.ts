@@ -320,7 +320,7 @@ export function describeDeviceStatus(status: DeviceStatus | null): DeviceStatusD
   }
 }
 
-export function describeCloudFramePolicy(allowCloudFrames: boolean): CloudFramePolicyView {
+export function describeCloudFramePolicy(allowCloudFrames: boolean, interval?: 500 | 1000): CloudFramePolicyView {
   if (!allowCloudFrames) {
     return {
       allowCloudFrames: false,
@@ -336,9 +336,12 @@ export function describeCloudFramePolicy(allowCloudFrames: boolean): CloudFrameP
   return {
     allowCloudFrames: true,
     badge: 'Cloud frames ON (selected frames authorized)',
-    headline: 'Cloud Gemini can use live screenshots for fallback play and selected frames for analysis. Videos stay on this device.',
-    playFramesRule:
-      'If the on-device model is unavailable, cloud play may use live screenshots.',
+    headline: interval
+      ? `Gemini Decision 2 can receive ${interval === 500 ? 'two screenshots' : 'one screenshot'} per second per player. Cloud Gemini can review frames. Videos stay local.`
+      : 'Cloud Gemini can use live screenshots for fallback play and selected frames for analysis. Videos stay on this device.',
+    playFramesRule: interval
+      ? 'Google receives the current frame, goal, control hints and recent actions. On the free tier, Google may use them to improve its products.'
+      : 'If the on-device model is unavailable, cloud play may use live screenshots.',
     cloudInvestigationRule:
       'Investigation and reporting can use up to 4 selected frames per request. A follow-up movement check can also include one frame from the original attempt.',
     videoRule: 'Full attempt videos still stay local on disk (never uploaded).',

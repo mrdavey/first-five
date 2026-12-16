@@ -22,6 +22,7 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
   const cloud = records.reduce((sum, [, c]) => sum + c.cloud, 0);
   const duration = records.reduce((sum, [, c]) => sum + c.durationMs, 0);
   const success = device + cloud;
+  const decisions = metrics?.decisions;
   const compute = metrics?.recentCompute.at(-1);
   const play = useMemo(() => {
     const actions = { key: 0, click: 0, scroll: 0, wait: 0 };
@@ -58,6 +59,17 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
           <Stat label="Mean reply time">{success ? formatDurationMs(duration / success) : '—'}</Stat>
           {metrics.contextRecoveries && <Stat label="Context recoveries">{metrics.contextRecoveries.visual + metrics.contextRecoveries.text}</Stat>}
         </dl>
+        {decisions && <details>
+          <summary>Gemini Decision 2 <span>{decisions.selected} choices</span></summary>
+          <dl className="ff-stats">
+            <Stat label="Sent for review">{decisions.review}</Stat>
+            <Stat label="Unavailable">{decisions.unavailable}</Stat>
+            <Stat label="Reported input tokens">{decisions.metered ? decisions.inputTokens.toLocaleString() : '—'}</Stat>
+            <Stat label="Estimated Decision 2 cost">{decisions.metered
+              ? 'US$' + (decisions.inputTokens * 0.10 / 1_000_000).toFixed(4) : '—'}</Stat>
+          </dl>
+          <p>Paid rate for {decisions.metered} of {decisions.selected + decisions.review + decisions.unavailable} requests with token counts. Excludes other models.</p>
+        </details>}
         {metrics.timings && <details>
           <summary>Recent timings</summary>
           <dl className="ff-stats">{Object.entries(metrics.timings).map(([stage, values]) =>

@@ -32,7 +32,9 @@ On a direct start, First Five plays twice to learn the controls. It then uses a 
 
 The report shows where play ended, which controls went untried, and which observations still need investigation. When the game displays a final score or a win or loss, you can inspect the frame it came from.
 
-Gemini Nano 4 in desktop Chrome handles on-device play. Cloud Gemini investigates and writes the report through Firebase AI Logic. **Frame sharing** is on by default for cloud fallback and analysis. Turn it off before starting to keep screenshots on your machine. If the device is unavailable, private play stays in setup. Start again when Chrome is ready. Cloud Gemini still receives text summaries. Videos always stay local.
+With an [optional Gemini API key](docs/setup.md#use-gemini-decision-2), Gemini Decision 2 chooses the next action from each fresh screenshot, learned keys and current targets. The default target is one decision every half second per player. Gemini Nano 4 in Chrome handles uncertain frames and remains the default player without a key. Cloud Gemini investigates and writes the report through Firebase AI Logic.
+
+**Frame sharing** is on by default for play and analysis. Turn it off before starting to keep screenshots on your machine. If the device is unavailable, private play stays in setup. Start again when Chrome is ready. Cloud Gemini still receives text summaries. Videos always stay local.
 
 ## Run your first playtest
 
@@ -56,7 +58,7 @@ Give an agent with access to this checkout the following prompt.
 - To run short, preplanned checks, clear **Play for progression across attempts**. **Concurrent plays** defaults to **Auto** and adjusts to your machine's capacity.
 - Choose **Finish and report** to review the evidence collected so far. Open **Recent runs** to revisit it later. If cloud reporting fails, **Retry report** reuses the saved play.
 - Open **Manage history** to select individual runs or **Select all**. Choose **Delete selected** and confirm to permanently remove their reports, screenshots, recordings, and logs. First Five keeps shared game lessons for future playtests.
-- Open **Metrics** for run time, CPU and memory use, and local and cloud requests. When goal selection fails, **Planning diagnostics** shows the affected rounds, the reason and how play continued. To inspect a saved run from the terminal, use `node bin/audit-run.ts <run-id>`. Add `--stalls` to check recorded frames for movement stalls.
+- Open **Metrics** for run time, CPU and memory use, and local and cloud requests. **Gemini Decision 2** shows the estimated cost of the input tokens Google reported for this run. When goal selection fails, **Planning diagnostics** shows the affected rounds, the reason and how play continued. To inspect a saved run from the terminal, use `node bin/audit-run.ts <run-id>`. Add `--stalls` to check recorded frames for movement stalls.
 
 ## Development
 

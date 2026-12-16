@@ -1,0 +1,122 @@
+import { gameActionSchema } from '../contracts/index.ts';
+import type {
+  ControllerBridge, DecisionObserver, GameAction, InferenceRequest, VisibleControl,
+} from '../contracts/index.ts';
+import { findStartControl, isCanvasMenuCaption, visibleGameKeys } from '../game-controls.ts';
+import { styleInstruction } from '../campaign/player-style.ts';
+import { untilAborted } from '../campaign/model.ts';
+
+type Play = Extract<InferenceRequest, { purpose: 'play' }>;
+export type DecisionsBridge = Pick<ControllerBridge, 'decideMove' | 'cancelDecision'>;
+const MIN_CONFIDENCE = 0.6;
+
+function context({ scenario, instructions, knowledge, visibleText, progression, history, priorPlays }: Play['input']) {
+  const recent = history.slice(-4).map(e => [e.action, e.result, e.observedChange?.slice(0, 80)]);
+  return [
+    'Goal: ' + (progression?.followUpTarget || progression?.objective || scenario.description).slice(0, 380),
+    'Expected: ' + scenario.observableOutcome.slice(0, 200),
+    instructions && 'Player notes: ' + instructions.slice(0, 500),
+    progression?.style && styleInstruction[progression.style],
+    'Learned controls: ' + (knowledge?.controls ?? []).join(' | ').slice(0, 450),
+    'Visible text and taught inputs: ' + (visibleText ?? []).join(' | ').slice(0, 600),
+    'Recent actions and results: ' + JSON.stringify(recent).slice(0, 600),
+    'Prior hints, verify on screen: ' + (progression?.memory ?? JSON.stringify(priorPlays ?? [])).slice(0, 350),
+  ].filter(Boolean).join('\n');
+}
+
+interface Candidate {
+  action: GameAction;
+  description: string;
+  label?: string;
+  expectedChange?: string;
+}
+
+/** Only local, validated actions can be selected. Never replay coordinates from a prior layout. */
+function candidates(input: Play['input'], targets: VisibleControl[]) {
+  const moves = new Map<string, Candidate>();
+  function add(candidate: Candidate) {
+    if (moves.size >= 30 || !gameActionSchema.safeParse(candidate.action).success) return;
+    moves.set('move' + moves.size, candidate);
+  }
+  const entry = input.discovery && !input.instructions ? findStartControl(targets) : undefined;
+  for (const { label, x, y, color } of (entry ? [entry] : targets.slice(0, 12))) {
+    add({ action: { type: 'click', x, y }, label,
+      description: 'Click ' + JSON.stringify(label.slice(0, 90)) + ' ' + (color ?? '') +
+        ' at ' + Math.round(x * 100) + '% across, ' + Math.round(y * 100) + '% down.' });
+  }
+  const known = input.progression?.controls ?? input.knowledge?.keys ??
+    visibleGameKeys([input.instructions ?? '', ...(input.visibleText ?? []), ...(input.knowledge?.controls ?? [])]);
+  const offered = new Set<string>();
+  if (!entry) {
+    for (const move of input.progression ? [] : input.moves ?? []) {
+      const { action } = move;
+      if (action.type !== 'key' || (input.knowledge?.keys && (!known.includes(action.key) || (action.withKey && !known.includes(action.withKey))))) continue;
+      if (!action.withKey) offered.add(action.key);
+      add({ action, description: move.label + ' ' + JSON.stringify(action), expectedChange: move.expectedChange });
+    }
+    for (const key of new Set(known)) {
+      if (offered.has(key)) continue;
+      add({ action: { type: 'key', key, holdMs: key === 'Enter' ? 70 : 220 }, description: 'Press ' + key });
+    }
+  }
+  if (moves.size) add({ action: { type: 'wait', durationMs: 400 }, description: 'Wait briefly for motion or a transition.' });
+  return moves;
+}
+
+/** Check the result before repeating a choice or declaring a one-shot test complete. */
+export function reviewPreviousMove({ history, progression, scenario, instructions }: Play['input']) {
+  const last = history.at(-1);
+  const mode = last?.inference.playMode;
+  if (!last || (mode !== 'decision' && mode !== 'fixed-move')) return false;
+  const previous = history.at(-2);
+  const singleInput = /\bonce\b|\b(?:a single|one) (?:click|tap|key press|keystroke)\b/i;
+  return last.result !== 'applied' || singleInput.test(scenario.description + ' ' + (instructions ?? '')) ||
+    (!progression && (last.action.type === 'click' || last.action.type === 'scroll')) ||
+    last.observedChange === 'The captured image matched the previous frame.' ||
+    (previous?.inference.playMode === mode && JSON.stringify(previous.action) === JSON.stringify(last.action));
+}
+
+export async function selectDecision(
+  bridge: DecisionsBridge, request: Play, targets: VisibleControl[], signal?: AbortSignal, observe?: DecisionObserver,
+) {
+  const { input } = request;
+  const last = input.history.at(-1);
+  if (request.allowCloudFrames !== true || request.route !== 'decision-preferred' || input.correction ||
+      input.afterDecisionTimeout || input.afterInvalidDecision || input.progression?.travelReview ||
+      (last && last.result !== 'applied') || reviewPreviousMove(input)) return;
+  const moves = candidates(input, targets);
+  if (!moves.size) return;
+  const choices = Object.fromEntries([...moves].map(([key, move]) => [key, move.description.slice(0, 300)]));
+  choices.review = 'Need a different input, closer inspection, or confirmation of a milestone, ending or completed goal.';
+  const id = crypto.randomUUID();
+  const cancel = () => { void bridge.cancelDecision(id).catch(() => {}); };
+  const call = () => bridge.decideMove({ id, allowCloudFrames: true, image: input.image, context: context(input), choices });
+  signal?.throwIfAborted();
+  signal?.addEventListener('abort', cancel, { once: true });
+  let answer;
+  try {
+    answer = await (signal ? untilAborted(signal, call) : call());
+  } catch {
+    signal?.throwIfAborted();
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+  }
+  signal?.throwIfAborted();
+  const selected = answer && moves.get(answer.choice);
+  if (!selected || !answer || answer.scene === 'review' ||
+      !(answer.confidence >= MIN_CONFIDENCE && answer.sceneConfidence >= MIN_CONFIDENCE)) {
+    observe?.(answer ? 'review' : 'unavailable', answer?.inputTokens);
+    return;
+  }
+  observe?.('selected', answer.inputTokens);
+  const { action, label } = selected;
+  const expectedChange = selected.expectedChange || (label ? 'Activate “' + label.slice(0, 100) + '”.' : input.scenario.observableOutcome);
+  if (!input.progression) return { type: 'act', action, expectedChange };
+  const state = label && answer.scene !== 'menu' ? isCanvasMenuCaption(label) ? 'menu' : 'interaction' : answer.scene;
+  return {
+    state, advance: false, then: 'observe', seen: '', expect: expectedChange.slice(0, 200),
+    move: action.type === 'key' ? action.key : action.type,
+    ...(action.type === 'click' && { x: action.x, y: action.y }),
+    ...(action.type === 'key' && { holdMs: action.holdMs }),
+  };
+}

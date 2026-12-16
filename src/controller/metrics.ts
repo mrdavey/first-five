@@ -111,8 +111,17 @@ export async function withRunMetrics(
         const execute = async () => {
           if (request.purpose === 'play' || request.purpose === 'review-controls') recordTiming(metrics, 'queue', performance.now() - queued);
           const start = performance.now();
-          try { return await inference.generate(request, signal); }
-          finally {
+          try {
+            return await inference.generate(request, signal, (result, tokens) => {
+              if (!open || signal?.aborted) return;
+              const usage = metrics.decisions ??= { selected: 0, review: 0, unavailable: 0, metered: 0, inputTokens: 0 };
+              usage[result]++;
+              if (tokens !== undefined) {
+                usage.metered++;
+                usage.inputTokens += tokens;
+              }
+            });
+          } finally {
             if (open && request.purpose === 'play' && !signal?.aborted) recordTiming(metrics, 'generation', performance.now() - start);
           }
         };

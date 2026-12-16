@@ -402,3 +402,13 @@ test('independent goals require their own paired key or matching failure even af
   repeat.evidence = repeat.evidence.filter(e => e.kind !== 'video');
   assert.equal(evaluateObjectives(run).at(-1)!.status, 'inconclusive');
 });
+
+test('only shared runs opt into the selected Decision 2 interval and retain metered input on save', async () => {
+  const { DECISIONS_EXAMPLE } = await import('../../src/contracts/examples.ts');
+  const { input } = DECISIONS_EXAMPLE;
+  assert.deepEqual(normalizeRunInput(input).input, input);
+  assert.equal(normalizeRunInput({ ...input, decisionIntervalMs: 1000 }).input.decisionIntervalMs, 1000);
+  assert.throws(() => normalizeRunInput({ ...input, decisionIntervalMs: 100 }));
+  assert.equal(normalizeRunInput({ ...input, allowCloudFrames: false }).input.decisionIntervalMs, undefined);
+  assert.deepEqual(JSON.parse(JSON.stringify(DECISIONS_EXAMPLE)).metrics.decisions, DECISIONS_EXAMPLE.metrics!.decisions);
+});

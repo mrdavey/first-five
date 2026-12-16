@@ -22,6 +22,7 @@ export interface ComputeSample {
 export type TimingStage = 'capture' | 'ocr' | 'queue' | 'generation' | 'targetCheck' | 'dispatch' | 'checkpoint';
 
 export interface RunMetrics {
+  decisions?: { selected: number; review: number; unavailable: number; metered: number; inputTokens: number };
   timings?: Partial<Record<TimingStage, number[]>>;
   decisionTimeouts?: number;
   availableBytes?: number;

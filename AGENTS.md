@@ -7,6 +7,7 @@
 - GitHub runs `npm run verify:ci`, fixture self-checks and deterministic Chrome integrations. Keep browser-independent tests in `tests/**/*.test.ts` and Chrome campaigns in `tests/e2e/*.integration.ts` so new cases run in the appropriate suite.
 - Follow [the agent setup guide](docs/agent-setup.md) when asked to configure or start First Five. Reuse the existing local `.env`. [The manual setup guide](docs/setup.md) covers Firebase registration and the first playtest.
 - Use React and Vite for the controller, Playwright with installed Chrome for game input and recording, and Firebase AI Logic (`firebase@12.19.0`) in the controller for device-preferred, device-only, and cloud-only inference. Keep Node-only code out of the client bundle.
+- For shared runs with a saved 500 or 1000 ms interval, prefer Gemini Decision 2 for grounded play choices. Keep `FIRST_FIVE_DECISIONS_API_KEY` in Node. Send one current frame per decision through the trusted bridge, respect Stop, and use the existing player for review. Preserve private and legacy behavior. Count provider usage separately from adapter requests.
 - Import shared records, ports and runtime validators from `src/contracts/index.ts`. Update the matching examples and contract tests when persisted records or interfaces change. See `docs/architecture.md` for the runtime boundaries, privacy policy, and run lifecycle.
 - Keep player behavior game-agnostic. Derive controls, goals, and input choices from the current game and the user’s instructions. Keep title-specific behavior in fixtures.
 - Start playtests from the game URL and optional control hints. Direct starts use two autonomous discovery plays to learn from the screen. Offer a human demonstration as an optional path with one discovery play to check the reviewed controls. Keep demonstrating opens the same game in a fresh context. Recheck proposed bindings against their observations and keep player clarifications. Save cumulative lessons for the game URL with each run checkpoint. Keep raw demonstration frames transient and respect frame-sharing consent. Saved report retries reuse their checkpoint.
@@ -25,7 +26,7 @@
 - Keep default progression questions, landmark routes and action lessons traceable to completed plays. Reacquire landmarks across layouts. Use observed timing for variations and full review when a familiar move stops working.
 - Keep obstruction comparisons within the saved follow-up and frame-sharing settings. Count inconclusive trials in the denominator. Pin comparable prior-run aggregates before cloud synthesis; distinguish tester stops from game results.
 - Keep progression memory tied to a visible observation and applied inputs. Preserve the per-action evidence when multiple inputs share a decision.
-- Keep local profiles (`.first-five/`), run media (`runs/`), demo video renders, and live configuration (`.env`) out of Git. Use the SDK-reported `response.inferenceSource` for inference provenance and verified event references for report citations.
+- Keep local profiles (`.first-five/`), run media (`runs/`), demo video renders, and live configuration (`.env`) out of Git. Use the SDK-reported `response.inferenceSource` for Firebase provenance and verified event references for report citations.
 
 ## Engineering and documentation
 

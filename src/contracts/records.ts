@@ -55,7 +55,9 @@ export interface RunInput {
   sound?: boolean;
   mode?: 'progression' | 'scenarios';
   instructions?: string;
-  /** New runs allow cloud fallback and sharing selected frames for analysis unless set to false. */
+  /** Present only when the player requested Gemini Decision 2 for shared frames. */
+  decisionIntervalMs?: 500 | 1000;
+  /** New runs allow sharing game frames unless set to false. */
   allowCloudFrames?: boolean;
   limits?: Partial<RunLimits>;
 }
@@ -122,7 +124,7 @@ export type PlayerDecision = (
   | { type: 'finish'; outcome: 'completed' | 'loss' | 'blocked'; detail: string }
 ) & { previousObservedChange?: string };
 
-export type InferenceRoute = 'device-preferred' | 'cloud-only';
+export type InferenceRoute = 'device-preferred' | 'decision-preferred' | 'cloud-only';
 export type InferenceSource = 'device' | 'cloud';
 
 export interface InferenceTrace {
@@ -130,8 +132,8 @@ export interface InferenceTrace {
   source: InferenceSource;
   durationMs: number;
   model?: string;
-  /** A review includes time spent on the initial on-device choice. */
-  playMode?: 'fixed-move' | 'quick-move' | 'review';
+  /** A review includes time spent on the initial choice. */
+  playMode?: 'fixed-move' | 'quick-move' | 'decision' | 'review';
   /** Successful compact on-device retry after a context-limit error. */
   contextRecovery?: 'visual' | 'text';
 }

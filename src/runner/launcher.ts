@@ -3,10 +3,11 @@ import { join } from 'node:path';
 import { chromium } from 'playwright';
 import type { Browser, BrowserContext, LaunchOptions } from 'playwright';
 import { installControllerBinding } from './bridge.ts';
+import { createDecisionTransport } from './decisions.ts';
 import { createDemoRunner } from './demonstration.ts';
 import { loadGameAudio } from './game-audio.ts';
 import { ChromeRunner } from './browser.ts';
-import { chromeModelLaunchArgs } from './chrome-args.ts';
+import { chromeLaunchEnv, chromeModelLaunchArgs } from './chrome-args.ts';
 import { installEvidenceRoute, LocalRunStore } from './storage.ts';
 
 export { chromeModelLaunchArgs } from './chrome-args.ts';
@@ -19,11 +20,12 @@ export interface ControllerOptions {
   /** Private application data, separate from the directory served over HTTP. */
   root: string;
   headless?: boolean;
+  decisionsApiKey?: string;
 }
 
 export function gameBrowserLaunchOptions(headless = false): LaunchOptions {
   return {
-    channel: 'chrome', headless, chromiumSandbox: true,
+    channel: 'chrome', headless, chromiumSandbox: true, env: chromeLaunchEnv(),
     handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
   };
 }
@@ -38,7 +40,7 @@ export function controllerLaunchOptions(headless = false): PersistentLaunchOptio
   };
 }
 
-export async function launchController({ controllerUrl, root, headless = false }: ControllerOptions) {
+export async function launchController({ controllerUrl, root, headless = false, decisionsApiKey }: ControllerOptions) {
   const url = new URL(controllerUrl);
   if (!['http:', 'https:'].includes(url.protocol) || !['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname) ||
       url.username || url.password) throw new Error('Serve the trusted controller on a loopback HTTP(S) address.');
@@ -49,10 +51,12 @@ export async function launchController({ controllerUrl, root, headless = false }
   let games: Browser | undefined;
   let runner: ChromeRunner | undefined;
   const demo = createDemoRunner();
+  const decisions = createDecisionTransport(decisionsApiKey);
   let cleanup = Promise.resolve();
   let closing: Promise<void> | undefined;
   function close() {
     closing ??= (async () => {
+      decisions.cancelAll();
       try {
         await Promise.all([cleanup, runner?.shutdown(), demo.shutdown()]);
       } finally {
@@ -83,6 +87,7 @@ export async function launchController({ controllerUrl, root, headless = false }
     await documentSession.send('Page.enable');
     const gameRunner = runner;
     function releaseDocument() {
+      decisions.cancelAll();
       cleanup = Promise.allSettled([cleanup, gameRunner.closeActiveAttempts(), demo.shutdown()]).then(results => {
         for (const result of results) if (result.status === 'rejected') {
           console.error('Could not finish controller cleanup:', result.reason);
@@ -93,7 +98,7 @@ export async function launchController({ controllerUrl, root, headless = false }
     documentSession.on('Page.frameNavigated', ({ frame }) => { if (!frame.parentId) releaseDocument(); });
     page.on('crash', releaseDocument);
     page.on('close', releaseDocument);
-    await installControllerBinding(page, url, runner, store, demo, () => cleanup);
+    await installControllerBinding(page, url, runner, store, demo, () => cleanup, decisions);
     const response = await page.goto(url.href, { waitUntil: 'domcontentloaded' });
     const loaded = new URL(page.url());
     if (!response?.ok() || loaded.origin !== url.origin || loaded.pathname !== url.pathname) {

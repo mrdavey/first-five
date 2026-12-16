@@ -262,9 +262,10 @@ export function createControllerService(
   } catch (error) {
     return { service: null, error: error instanceof Error ? error.message : String(error) };
   }
+  const decisionsEnabled = source.VITE_DECISIONS_ENABLED === 'true';
   const inference = new FirebaseInferenceAdapter({
-    config,
+    config, decisions: decisionsEnabled ? bridge : undefined,
     ...(appCheck ? { appCheck } : {}),
   });
-  return { service: createPlaytestService(bridge, inference), error: null };
+  return { service: { ...createPlaytestService(bridge, inference), decisionsEnabled }, error: null };
 }

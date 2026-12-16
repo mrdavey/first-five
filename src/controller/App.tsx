@@ -82,6 +82,9 @@ export function ControllerApp({
   const [allowCloudFrames, setAllowCloudFrames] = useState<boolean>(
     () => initialRun ? initialRun.input.allowCloudFrames === true : DEFAULT_ALLOW_CLOUD_FRAMES,
   );
+  const [decisionRate, setDecisionRate] = useState(initialRun?.input.decisionIntervalMs?.toString() ?? '500');
+  const decisionIntervalMs = service?.decisionsEnabled && allowCloudFrames && decisionRate !== 'off'
+    ? decisionRate === '1000' ? 1000 : 500 : undefined;
   const [sound, setSound] = useState(initialRun?.input.sound ?? true);
   const [soundPending, setSoundPending] = useState(false);
   const [soundError, setSoundError] = useState<string | null>(null);
@@ -185,6 +188,7 @@ export function ControllerApp({
     setProgression(loaded.input.mode === 'progression');
     setInstructions(loaded.input.instructions ?? '');
     setAllowCloudFrames(loaded.input.allowCloudFrames === true);
+    setDecisionRate(loaded.input.decisionIntervalMs?.toString() ?? 'off');
     setScoredAttemptsInput(String(loaded.limits.scoredAttempts));
     setAutoConcurrency(typeof loaded.limits.concurrency !== 'number');
     setManualLimit(String(typeof loaded.limits.concurrency === 'number'
@@ -198,8 +202,8 @@ export function ControllerApp({
   }
 
   const cloudPolicy = useMemo(
-    () => describeCloudFramePolicy(allowCloudFrames),
-    [allowCloudFrames],
+    () => describeCloudFramePolicy(allowCloudFrames, decisionIntervalMs),
+    [allowCloudFrames, decisionIntervalMs],
   );
   const progress = useMemo(() => deriveRunProgress(run), [run]);
   const deviceView = useMemo(() => describeDeviceStatus(deviceStatus), [deviceStatus]);
@@ -274,7 +278,7 @@ export function ControllerApp({
       normalized = normalizeRunInput({
         gameUrl,
         ...(instructions.trim() ? { instructions } : {}),
-        allowCloudFrames, sound,
+        allowCloudFrames, sound, ...(decisionIntervalMs && { decisionIntervalMs }),
         mode: progression ? 'progression' : 'scenarios',
         limits: { scoredAttempts: parsedBudget, concurrency, maxFollowUps },
       });
@@ -463,6 +467,7 @@ export function ControllerApp({
       setFormError(null);
       setAttemptsOpen(false);
       setAllowCloudFrames(DEFAULT_ALLOW_CLOUD_FRAMES);
+      setDecisionRate('500');
       return;
     }
     const targetId = runIdValue as RunId;
@@ -660,6 +665,18 @@ export function ControllerApp({
                 <div className="ff-stack">
                   <label className="ff-checkbox"><input type="checkbox" checked={allowCloudFrames}
                     onChange={e => setAllowCloudFrames(e.target.checked)} />Share selected game frames with Cloud Gemini</label>
+                  {service?.decisionsEnabled && allowCloudFrames && <div className="ff-field">
+                    <label htmlFor={formIdPrefix + '-decisions'}>Gemini Decision 2</label>
+                    <span className="ff-select-wrap">
+                      <select className="ff-select" id={formIdPrefix + '-decisions'} value={decisionRate}
+                        onChange={e => setDecisionRate(e.target.value)}>
+                        <option value="500">Every 0.5 seconds</option>
+                        <option value="1000">Every second</option>
+                        <option value="off">Off · Prefer on-device play</option>
+                      </select>
+                      <span className="ff-select-arrow" aria-hidden="true" />
+                    </span>
+                  </div>}
                   <p>{cloudPolicy.playFramesRule} {cloudPolicy.cloudInvestigationRule}</p>
                 </div>
               </details>

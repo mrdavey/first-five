@@ -62,6 +62,8 @@ export async function playAttempt(
   let finalScreenConfirmed = false;
 
   const progression = run.input.mode === 'progression';
+  const interval = run.input.allowCloudFrames === true ? run.input.decisionIntervalMs : undefined;
+  let captureStarted = 0;
   const style = playerStyleFor(run, scenario);
   if (style) attempt.playerStyle = style;
   const discovery = scenario.kind === 'discovery';
@@ -106,6 +108,7 @@ export async function playAttempt(
 
   function capture(event?: ActionEvent, before?: CapturedObservation, captureSignal = signal): Promise<CapturedObservation> {
     return browserCall(captureSignal, async () => {
+      captureStarted = performance.now();
       const frame = await runner.capture(attempt.id);
       if (!acceptEvidence) return frame;
       attempt.observations.push(frame.observation);
@@ -189,7 +192,7 @@ export async function playAttempt(
       const guideStep = !visibleFailure ? guide?.next(frame, limits.maxDecisionsPerAttempt - attempt.decisions) : undefined;
       const guideAction = guideStep?.action;
       const instructions = playerInstructions(run.input.instructions, run.knowledge);
-      const canGuide = progression && !tryEscape && !correction && !afterDecisionTimeout &&
+      const canGuide = !interval && progression && !tryEscape && !correction && !afterDecisionTimeout &&
         !terminal && !invalidDecisions && gameplayFrame(frame, 'playing') && !instructions && !run.demonstration &&
         (discovery || scenario.kind === 'scored' && scenario.intent !== 'reproduce') &&
         (!scenario.targetKey || localGameplayKeys.has(scenario.targetKey));
@@ -209,7 +212,7 @@ export async function playAttempt(
         scenario.intent !== 'reproduce' ? familiarMovement(attempt, frame, recentSceneChanges) : undefined;
       const request: InferenceRequest = {
         purpose: 'play',
-        route: 'device-preferred',
+        route: interval ? 'decision-preferred' : 'device-preferred',
         allowCloudFrames: run.input.allowCloudFrames,
         input: {
           instructions, ...(cue ? { screenCue: cue } : {}),
@@ -374,7 +377,7 @@ export async function playAttempt(
                 if (releasedEarly || first.type === 'key' && first.withKey) rest = [];
               }
               tryEscape = false;
-              extraActions = discovery || style === 'novice' ? [] : rest;
+              extraActions = interval || discovery || style === 'novice' ? [] : rest;
               decision = { type: 'act', action: first!, expectedChange: plan.state === 'loading' ? 'Wait for game startup.' : probeExpectation || plan.expect || scenario.observableOutcome, previousObservedChange: interaction ? undefined : plan.seen } as const;
             }
           }
@@ -490,10 +493,17 @@ export async function playAttempt(
           if (acceptEvidence) attempt.events.push(event);
           return event;
         });
-        beforeFixedMove = trace.playMode === 'fixed-move' ? beforeFrame.image : undefined;
+        beforeFixedMove = trace.playMode === 'fixed-move' || (!progression && trace.playMode === 'decision')
+          ? beforeFrame.image : undefined;
         menus?.remember(menuScreen, event);
         if (guideStep && !isStartupWait && event.result === 'applied') guide?.applied(guideStep);
         if (visibleFailure && retry && event.result === 'applied') retriedFailures.add(visibleFailure);
+        // Start each sample from fresh pixels. Count capture, inference and input time
+        // toward the interval and never enqueue missed ticks or overlap this player's requests.
+        if (interval && attempt.decisions < limits.maxDecisionsPerAttempt && event.result === 'applied') {
+          const delay = captureStarted + interval - performance.now();
+          if (delay > 0) await untilAborted(signal, () => new Promise(resolve => setTimeout(resolve, delay)));
+        }
         frame = await capture(event, beforeFrame);
         const effect = interaction && interactionEffect(beforeFrame, frame, event);
         if (effect) {

@@ -36,6 +36,22 @@ For a local clone, use a private debug token so Firebase accepts cloud requests 
 
 If your team already registered a reCAPTCHA Enterprise key, use its public site key and set `FIRST_FIVE_APP_CHECK_PROVIDER=recaptcha-enterprise`. Keep a working localhost setup as it is. If App Check rejects localhost, use a registered debug token for development. [Enterprise provider setup](https://firebase.google.com/docs/app-check/web/recaptcha-enterprise-provider)
 
+## Use Gemini Decision 2
+
+This is optional. Keep the Firebase setup for discovery, fallback and reporting. Add a separate [Gemini Developer API key](https://aistudio.google.com/apikey) to the ignored `.env` as `FIRST_FIVE_DECISIONS_API_KEY` or set that environment variable before `npm start`. Use a private key. The public Firebase web key serves a different purpose. Never prefix a private key with `VITE_`.
+
+With a key configured, open **Frame sharing → Gemini Decision 2**. New shared runs target a screenshot every 0.5 seconds per player. Choose **Every second** for a slower pace or **Off** to prefer local play. Turning frame sharing off keeps all screenshots on your device. With sharing on, Google can receive the game screen, goal, control hints, learned bindings and recent play. Google [lists different data use for free and paid tiers](https://aistudio.google.com/docs/pricing#gemini-decision-2). Use a game and notes you can share.
+
+**Metrics → Gemini Decision 2** shows choices, reviews, unavailable requests and estimated US dollars for reported tokens. If most calls are unavailable, check the key, network and [API quota](https://aistudio.google.com/usage). Lower the concurrent play limit or use the one-second interval. A request that takes over 1.2 seconds falls back to the existing player. A slow game, model call or long key hold can reduce the sampling rate.
+
+### Cost per playtest
+
+Budget roughly **US$0.12–$0.15 for a 20-scenario progression run** at December 2026 [paid prices](https://aistudio.google.com/docs/pricing). This is a projection from two completed local runs with 551 and 670 play requests. One had sharing disabled, so its count is used only to estimate workload. Both had six attempts end in model errors. Longer uninterrupted games can cost more.
+
+- About 611 decisions at 1,110 input tokens each cost **$0.068** at $0.10 per million. Rebuilding prompts from the shared run's saved controls, goals and actions gave about 2,900 characters per request, roughly 830 text tokens at 3.5 characters per token. Add [280 for a low-resolution image](https://aistudio.google.com/docs/media-resolution#token-counts), using Google's Gemini 3 and 4 budget as a proxy. Decision 2 has no output charge. Private runs skip this cost.
+- A follow-up selection and one report add about **$0.05** at [Flash-Lite rates](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite). The estimate uses about 415,000 characters of reconstructed prompts across both calls, 3.5 characters per token, eight images and 2,000 output tokens per call. The second run needed three report calls, bringing the projected average across both workloads to about **$0.15**.
+- Actual cost depends on how many decisions, cloud fallbacks, reviews, extra attempts and report retries run. The example assumes other inference stays on device. The default progression budget allows up to 2,320 decisions (two discovery plays of 10, 20 scored plays of 100 and three follow-ups of 100). At the same assumed size, that would be about $0.26 for Decision 2 alone. Metrics excludes other models, free allowances and responses without usage data. Check the provider's billing dashboard for actual charges.
+
 ## Run your first playtest
 
 1. Start your game with its usual development command. Open its URL in a fresh Chrome window and check that you can play without signing in. A local URL such as `http://localhost:5173/` works, as does a public HTTPS URL. Keep the game running and reserve port `4173` for First Five.

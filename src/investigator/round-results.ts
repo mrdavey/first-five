@@ -112,6 +112,7 @@ export function priorRunResults(run: RunRecord, candidate: RunRecord): PreviousR
       (candidate.input.instructions ?? '').trim() !== (run.input.instructions ?? '').trim() ||
       demonstratedSetup(candidate.demonstration) !== demonstratedSetup(run.demonstration) ||
       candidate.limits.maxAttemptMs !== run.limits.maxAttemptMs || candidate.limits.maxDecisionsPerAttempt !== run.limits.maxDecisionsPerAttempt ||
+      candidate.input.decisionIntervalMs !== run.input.decisionIntervalMs ||
       candidate.limits.concurrency !== run.limits.concurrency || candidate.input.allowCloudFrames !== run.input.allowCloudFrames) return null;
   const results = scoredOutcomes(scoredRoundResults(candidate));
   return results.rounds ? { ...results, runId: candidate.id, completedAt: candidate.report.completedAt } : null;

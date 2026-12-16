@@ -264,6 +264,7 @@ function reportOnlyBridge(run: RunRecord): ControllerBridge {
     openAttempt: unexpected, capture: unexpected, execute: unexpected,
     openDemo: unexpected, demoFrame: unexpected, demoInput: unexpected, finishDemo: unexpected, closeDemo: unexpected,
     loadGameLessons: unexpected, readHostCounters: unexpected, hasComputeHeadroom: unexpected, closeAttempt: unexpected, evidenceUrl: unexpected,
+    decideMove: unexpected, cancelDecision: unexpected,
   };
 }
 

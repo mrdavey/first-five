@@ -12,6 +12,23 @@ export interface ModelImage {
   base64: string;
 }
 
+/** An ephemeral choice about the current visible game frame. */
+export interface DecisionRequest {
+  id: string;
+  allowCloudFrames: true;
+  image: ModelImage;
+  context: string;
+  choices: Record<string, string>;
+}
+
+export interface DecisionAnswer {
+  choice: string;
+  confidence: number;
+  scene: 'playing' | 'menu' | 'review';
+  sceneConfidence: number;
+  inputTokens?: number;
+}
+
 export interface StartupDiagnostics {
   /** Monotonic milliseconds elapsed since openAttempt began navigating. */
   elapsedMs: number;
@@ -168,7 +185,7 @@ export type InferenceRequest =
           coverage: { uniqueMilestones: number; leastVisited: Array<{ scene: string; sessions: number }>;
             appliedKeys: Array<{ key: string; sessions: number }>; untriedKeys: string[] };
           recent: Array<{ objective: string; stopped: string; observed: string; milestone?: string; inputs: string[] }> } } }
-  | { purpose: 'play'; route: 'device-preferred'; allowCloudFrames: boolean;
+  | { purpose: 'play'; route: 'device-preferred' | 'decision-preferred'; allowCloudFrames: boolean;
       input: { instructions?: string; knowledge?: DiscoveryKnowledge; moves?: LearnedMove[]; scenario: ScenarioDraft;
         priorPlays?: Array<{ attemptId: AttemptId; scenario: string; observed: string; action?: GameAction; change?: string }>;
         /** The previous decision timed out. This is a freshly captured frame. */
@@ -202,10 +219,13 @@ export interface InferenceReply {
   trace: InferenceTrace;
 }
 
+/** Account for provider usage even when another model must finish the decision. */
+export type DecisionObserver = (result: 'selected' | 'review' | 'unavailable', inputTokens?: number) => void;
+
 export interface InferenceAdapter {
   /** Start from the Playtest click before awaiting other work that can lose user activation. */
   prepareDevice(onStatus: (status: DeviceStatus) => void, signal?: AbortSignal): Promise<DeviceStatus>;
-  generate(request: InferenceRequest, signal?: AbortSignal): Promise<InferenceReply>;
+  generate(request: InferenceRequest, signal?: AbortSignal, onDecision?: DecisionObserver): Promise<InferenceReply>;
 }
 
 /** Save whole snapshots atomically. New runs start at revision zero with previousRevision null. */
@@ -232,6 +252,8 @@ export const CONTROLLER_BRIDGE_VERSION = 1;
 export const CONTROLLER_BRIDGE_BINDING = '__firstFiveBridge';
 
 export interface ControllerBridge extends BrowserRunner, RunHistoryStore, EvidenceReader, DemoRunner {
+  decideMove(request: DecisionRequest): Promise<DecisionAnswer | null>;
+  cancelDecision(id: string): Promise<void>;
   listRunSummaries(): Promise<RunSummary[]>;
   previousResults(runId: RunId): Promise<PreviousResults | null>;
   setGameMuted(runId: RunId, muted: boolean): Promise<void>;
@@ -265,6 +287,7 @@ export interface DemonstrationService extends DemoRunner {
 }
 
 export interface PlaytestService {
+  decisionsEnabled?: boolean;
   setGameMuted?(runId: RunId, muted: boolean): Promise<void>;
   teaching?: DemonstrationService;
   regenerateBrief?(runId: RunId, options: RunOptions): Promise<RunRecord>;

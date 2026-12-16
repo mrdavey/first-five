@@ -85,6 +85,9 @@ test('difficulty comparisons retain the scored denominator, independent tester s
   assert.equal(stats.high, 0);
   const later = { ...run, id: 'run_later' as const, createdAt: '2099-01-01T00:00:00.000Z' };
   assert.equal(priorRunResults(later, run)?.unknown, 1);
+  const shared = { ...later, input: { ...later.input, decisionIntervalMs: 500 as const } };
+  assert.equal(priorRunResults(shared, run), null);
+  assert.equal(priorRunResults(shared, { ...run, input: { ...run.input, decisionIntervalMs: 1000 } }), null);
   for (const mismatch of [{ ...run, endedEarly: true }, { ...run, input: { ...run.input, instructions: 'Hint' } },
     { ...run, input: { ...run.input, gameUrl: run.input.gameUrl + '?seed=3' } },
     { ...run, limits: { ...run.limits, maxAttemptMs: 1 } }]) assert.equal(priorRunResults(later, mismatch), null);

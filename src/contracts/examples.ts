@@ -256,3 +256,13 @@ export const REPORT_BRIEF_EXAMPLE: NonNullable<NonNullable<RunRecord['report']>[
   nextAction: 'Inspect the Close replay and repeat the interaction in a fresh session.',
   source: 'device', inference: { source: 'device', route: 'device-preferred', durationMs: 240 },
 };
+
+/** A shared run received one choice and escalated a second frame to the local player. */
+export const DECISIONS_EXAMPLE: RunRecord = {
+  ...setup, input: { ...setup.input, mode: 'progression', decisionIntervalMs: 500 },
+  metrics: {
+    partial: false, computeSamples: 0, recentCompute: [],
+    requests: { play: { cloud: 1, device: 1, failed: 0, cancelled: 0, durationMs: 580 } },
+    decisions: { selected: 1, review: 1, unavailable: 0, metered: 2, inputTokens: 1650 },
+  },
+};
