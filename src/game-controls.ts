@@ -5,10 +5,15 @@ export function findStartControl(controls: VisibleControl[]) {
   return controls.find(({ label }) => /^(?:start(?: game| run| playing)?|play(?: game| now)?|begin(?: game)?|skip (?:intro|tutorial))$/i.test(label));
 }
 
+export const GUIDE_CAPTION = /^(?:how to play|learn to play|instructions|tutorial|help)$/i;
+export const TRAINING_CAPTION = /^(?:first time\s*\??|controls|practice(?: mode)?|training(?: mode)?)$/i;
+
 /** Canvas OCR has no interaction semantics. Offer clear navigation verbs as shortcuts;
  * the visual player can still choose any target it sees on the screen. */
 export function isCanvasMenuCaption(label: string): boolean {
-  return /^(?:start(?: game| run| playing)?|play(?: game| now| again)?|begin(?: game)?|continue|resume(?: game)?|skip(?: intro| tutorial)?|how to play|learn to play|instructions|tutorial|help|controls|settings|options|try again|retry|restart(?: game| level)?|next(?: level)?|main menu|keep playing|back|close|quit|exit)$/i.test(label.trim());
+  const caption = label.trim();
+  return GUIDE_CAPTION.test(caption) || TRAINING_CAPTION.test(caption) ||
+    /^(?:start(?: game| run| playing)?|play(?: game| now| again)?|begin(?: game)?|continue(?: tutorial)?|resume(?: game)?|skip(?: intro| tutorial)?|settings|options|try again|retry|restart(?: game| level)?|next(?: level| page| step)?|main menu|keep playing|back|close|quit|exit(?: tutorial)?)$/i.test(caption);
 }
 
 /** A clock can itself be a pause button. Its changing readout is still HUD text. */

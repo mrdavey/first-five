@@ -68,7 +68,7 @@ export async function playAttempt(
   if (style) attempt.playerStyle = style;
   const discovery = scenario.kind === 'discovery';
   const readResultScreen = progression || !discovery;
-  const guide = progression && discovery && !run.demonstration && !run.input.instructions?.trim() &&
+  const guide = progression && discovery && !run.demonstration && !playerInstructions(run.input.instructions, run.knowledge)?.trim() &&
     scenario.id === run.scenarios.filter(s => s.kind === 'discovery')[1]?.id ? discoveryGuide() : undefined;
   const memory = progression ? lessons(run, scenario) : undefined;
   const hints = progression ? [] : priorPlays(run, scenario);
@@ -189,7 +189,9 @@ export async function playAttempt(
       failure = 'model-error';
       const bindings = attempt.observedBindings ?? [];
       for (const { key } of bindings) if (!controls.includes(key)) controls.push(key);
-      const guideStep = !visibleFailure ? guide?.next(frame, limits.maxDecisionsPerAttempt - attempt.decisions) : undefined;
+      // OCR may find the tutorial without recognizing a neighboring Play button.
+      const seekControls = !run.knowledge?.controls.length && !attempt.events.some(e => e.result === 'applied' && e.action.type !== 'wait');
+      const guideStep = !visibleFailure ? guide?.next(frame, limits.maxDecisionsPerAttempt - attempt.decisions, seekControls) : undefined;
       const guideAction = guideStep?.action;
       const instructions = playerInstructions(run.input.instructions, run.knowledge);
       const canGuide = !interval && progression && !tryEscape && !correction && !afterDecisionTimeout &&

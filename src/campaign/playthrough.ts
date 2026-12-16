@@ -1,6 +1,6 @@
 import { branchMap, landmarkKey } from './exploration.ts';
 import { describeStall, reviewForStall } from './stall.ts';
-import { findStartControl, isCanvasMenuCaption, formatGameAction, visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
+import { findStartControl, GUIDE_CAPTION, TRAINING_CAPTION, isCanvasMenuCaption, formatGameAction, visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
 import { evaluateObjectives, ownedObservations, isRecoveryCaption, INPUT_LIMITS } from '../contracts/index.ts';
 import type { ActionEvent, AttemptRecord, CapturedObservation, GameAction, InferenceRequest, PlayIntent, RunRecord, Scenario, ScenarioDraft, ScreenQuote } from '../contracts/index.ts';
 
@@ -55,25 +55,28 @@ export function discoveryGuide() {
   const practiced = new Set<string>();
   type Step = { action: GameAction; purpose: string; after: Phase; practice?: string };
   return {
-    next(frame: CapturedObservation, remaining: number): Step | undefined {
+    next(frame: CapturedObservation, remaining: number, seekControls = false): Step | undefined {
       const controls = frame.visibleControls ?? [];
       const click = (caption: RegExp, purpose: string, after: Step['after']): Step | undefined => {
         const target = controls.find(c => caption.test(c.label.trim()));
         if (target) return { action: { type: 'click', x: target.x, y: target.y }, purpose, after };
       };
-      if (phase === 'opening' && remaining >= 3 && findStartControl(controls)) {
-        return click(/^(?:how to play|learn to play|instructions|tutorial|help)$/i, 'Open the visible guide and read its instructions.', 'reading');
+      if (phase === 'opening' && remaining >= 3 && (seekControls || findStartControl(controls))) {
+        const purpose = 'Open the visible guide and read its instructions.';
+        return click(GUIDE_CAPTION, purpose, 'reading') ??
+          (seekControls ? click(TRAINING_CAPTION, purpose, 'reading') : undefined);
       }
       if (phase !== 'reading') return;
-      if (!steps && findStartControl(controls) && controls.some(c => /^(?:how to play|learn to play|instructions|tutorial|help)$/i.test(c.label.trim()))) {
-        return { action: { type: 'wait', durationMs: 400 }, purpose: 'Wait for the guide to open.', after: 'reading' };
+      if (!steps && ((!controls.length && !frame.visibleText?.length) ||
+          findStartControl(controls) && controls.some(c => GUIDE_CAPTION.test(c.label.trim()) || TRAINING_CAPTION.test(c.label.trim())))) {
+        return { action: { type: 'wait', durationMs: 600 }, purpose: 'Wait for the guide to open.', after: 'reading' };
       }
       const exit = click(/^(?:skip tutorial|start(?: game| run| playing)?|resume(?: game)?|play(?: now| game)?|done|finish(?: tutorial)?)$/i,
         'Enter play after reading the guide.', 'finished') ??
         click(/^(?:back|close|main menu|exit tutorial)$/i, 'Close the guide and return to play.', 'finished');
       if (remaining > 2 && steps < 6) {
         if (controls.some(c => /^(?:skip tutorial|exit tutorial)$/i.test(c.label))) {
-          for (const line of frame.renderedText?.length ? frame.renderedText : frame.visibleText ?? []) {
+          for (const line of new Set([...(frame.renderedText ?? []), ...(frame.visibleText ?? [])])) {
             const keys = visibleGameKeys([line]);
             const key = keys.find(k => !practiced.has(line + k));
             if (key) return { action: { type: 'key', key, holdMs: /\bhold\b/i.test(line) ? INPUT_LIMITS.holdMs : 500 },

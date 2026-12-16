@@ -42,3 +42,27 @@ test('a busy worker reads the new confirmation frame and scans only changed lege
   await frame(4, 100);
   assert.equal(bands, 3);
 });
+
+test('a centered tutorial scan keeps the original button position and excludes unrelated HUD words', async t => {
+  const image = new PNG({ width: 800, height: 500 });
+  image.data.fill(255);
+  const png = PNG.sync.write(image);
+  const worker = {
+    async setParameters() {}, async terminate() {},
+    async recognize(source: Buffer, { rectangle }: { rectangle?: Tesseract.Rectangle }) {
+      if (!rectangle || !source.equals(png)) return { data: {} };
+      const labels = rectangle.top ? ['Back'] : rectangle.left ? ['Hold Q to jump.', 'Skip tutorial', 'Buy', 'Play'] : [];
+      const lines = labels.map((text, i) => ({
+        text, confidence: 95, bbox: { x0: 360, x1: 480, y0: 15 + 20 * i, y1: 25 + 20 * i },
+      }));
+      return { data: { blocks: [{ paragraphs: [{ lines }] }] } };
+    },
+  };
+  t.mock.method(Tesseract, 'createWorker', async () => worker);
+  const reader = new ScreenTextReader();
+  t.after(() => reader.close());
+  const captions = await reader.read(png, image.width, image.height);
+  assert.deepEqual(captions?.map(c => c.label).sort(), ['Hold Q to jump.', 'Skip tutorial']);
+  assert.deepEqual(captions?.find(c => c.label === 'Skip tutorial'),
+    { label: 'Skip tutorial', x: 420 / 800, y: 40 / 500, source: 'image' });
+});
