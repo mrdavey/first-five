@@ -1,4 +1,5 @@
 import { gameActionSchema } from '../contracts/index.ts';
+import { advertisedArrows, groundedKeys } from '../game-controls.ts';
 import type { ActionEvent, DiscoveryKnowledge, GameAction, LearnedMove, MoveCandidate, MoveDefinition } from '../contracts/index.ts';
 
 const arrowKeys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
@@ -7,9 +8,11 @@ const namedKeyLookup = new Map(namedKeys.map(key => [key.toLowerCase(), key]));
 
 /** Bind model choices to inputs the player saw or learned during discovery. */
 export function moveCandidates(
-  { controls, keys }: Pick<DiscoveryKnowledge, 'controls' | 'keys'>,
+  knowledge: Pick<DiscoveryKnowledge, 'controls' | 'keys' | 'effects'>,
   observed: Array<Pick<ActionEvent, 'action' | 'expectedChange'>>,
 ): MoveCandidate[] {
+  const { controls } = knowledge;
+  const keys = knowledge.keys && groundedKeys(knowledge);
   const candidates = new Map<string, MoveCandidate>();
   function add(action: GameAction, hint?: string) {
     const identity = JSON.stringify(action);
@@ -36,7 +39,7 @@ export function moveCandidates(
       if (canonical) add({ type: 'key', key: canonical });
     }
     if (/\barrow keys\b/i.test(control)) {
-      for (const key of arrowKeys) add({ type: 'key', key });
+      for (const key of advertisedArrows(control)) add({ type: 'key', key });
     }
     if (/\bwasd\b/i.test(control)) for (const key of 'wasd') add({ type: 'key', key });
     for (const match of control.matchAll(/\b([A-Z0-9])\b|\b(?:press|hold|key)\s+['"`]?([a-z0-9])\b/gi)) {

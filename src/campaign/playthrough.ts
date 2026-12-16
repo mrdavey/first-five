@@ -1,7 +1,7 @@
 import { branchMap, landmarkKey } from './exploration.ts';
 import { taughtHolds } from './key-holds.ts';
 import { describeStall, reviewForStall } from './stall.ts';
-import { findStartControl, GUIDE_CAPTION, TRAINING_CAPTION, isCanvasMenuCaption, actionHint, visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
+import { findStartControl, groundedKeys, GUIDE_CAPTION, TRAINING_CAPTION, isCanvasMenuCaption, actionHint, timedKeyPrompt, visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
 import { evaluateObjectives, ownedObservations, isRecoveryCaption, INPUT_LIMITS } from '../contracts/index.ts';
 import type { ActionEvent, AttemptRecord, CapturedObservation, GameAction, InferenceRequest, PlayIntent, RunRecord, Scenario, ScenarioDraft, ScreenQuote } from '../contracts/index.ts';
 
@@ -110,7 +110,7 @@ export function readBindings(attempt: AttemptRecord, frame: CapturedObservation)
   const controls = attempt.taughtControls ??= [];
   const bindings = attempt.observedBindings ??= [];
   for (const line of lines) {
-    if (!visibleGameKeys([line]).length) continue;
+    if (timedKeyPrompt([line]) || !visibleGameKeys([line]).length) continue;
     if (!controls.includes(line) && controls.length < 12) controls.push(line);
     const legend = visibleKeyLegend(line);
     const clauses = legend.length ? legend : line.split(/(?<=[.!?])\s+|;\s*/).map(text => ({ text, keys: visibleGameKeys([text]) }));
@@ -126,7 +126,7 @@ export function readBindings(attempt: AttemptRecord, frame: CapturedObservation)
 }
 
 export function canProbeBinding(text: string) {
-  return !/\b(?:quit|pause|restart|reset|main menu|open (?:settings|menu))\b/i.test(text);
+  return !/\b(?:quit|exit|pause|restart|reset|main menu|ends? (?:the )?(?:game|run|round)|open (?:settings|menu))\b/i.test(text);
 }
 
 export function appliedGameplayKeys(attempts: AttemptRecord[]) {
@@ -182,7 +182,8 @@ function campaignCoverage(run: RunRecord, finished: AttemptRecord[]): Context['c
     uniqueMilestones: milestones.size,
     leastVisited: [...milestones.values()].sort((a, b) => a.sessions - b.sessions).slice(0, 8),
     appliedKeys: Array.from(keys, ([key, sessions]) => ({ key, sessions })).sort((a, b) => a.sessions - b.sessions).slice(0, 24),
-    untriedKeys: [...advertised].filter(key => !keys.has(key)).slice(0, 24),
+    untriedKeys: groundedKeys({ controls: run.knowledge?.controls ?? [], keys: [...advertised], effects: run.knowledge?.effects })
+      .filter(key => !keys.has(key)).slice(0, 24),
   };
 }
 
@@ -301,6 +302,8 @@ export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof pla
   objectives.sort((a, b) => used(a.text) - used(b.text));
   bindings.sort((a, b) => Number(tried.has(a.key)) - Number(tried.has(b.key)) || used(a.text) - used(b.text));
   const finished = new Set(done.map(a => a.scenarioId));
+  const eligible = new Set(groundedKeys({ controls: run.knowledge?.controls ?? [], keys: bindings.map(b => b.key),
+    effects: run.knowledge?.effects }));
   const open = new Set(assigned.filter(s => !finished.has(s.id) && s.questionKey).map(s => s.questionKey!));
   const landmarks = branchMap(done).slice(0, 20);
   const alternativesBySlot: GroundedGoal[][] = [];
@@ -335,7 +338,7 @@ export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof pla
       description: playerStep + ' Follow this on-screen objective when available: “' + goal.text + '”',
       observableOutcome: 'Record a visible change toward “' + goal.text + '” and the action that caused it.', goalEvidence: goal,
     }));
-    const fromBindings: GroundedGoal[] = bindings.filter(b => !reservedKeys.has(b.key)).map(({ key, text, observationId }) => ({
+    const fromBindings: GroundedGoal[] = bindings.filter(b => eligible.has(b.key) && !reservedKeys.has(b.key) && canProbeBinding(b.text)).map(({ key, text, observationId }) => ({
       questionKey: 'binding:' + key,
       description: playerStep + ' During active play try ' + key + ' as shown: “' + text + '” Then continue toward an ending.',
       observableOutcome: 'Record what happens after ' + key + ' during gameplay, then follow the next visible objective.',

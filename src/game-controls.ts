@@ -1,8 +1,9 @@
-import type { GameAction, VisibleControl } from './contracts/index.ts';
+import type { DiscoveryKnowledge, GameAction, VisibleControl } from './contracts/index.ts';
 
 /** A conventional entry caption is a useful candidate when discovery has no more specific directions. */
+export const START_CAPTION = /^(?:start(?: game| run| playing)?|play(?: game| now)?|begin(?: game)?|skip (?:intro|tutorial))$/i;
 export function findStartControl(controls: VisibleControl[]) {
-  return controls.find(({ label }) => /^(?:start(?: game| run| playing)?|play(?: game| now)?|begin(?: game)?|skip (?:intro|tutorial))$/i.test(label));
+  return controls.find(({ label }) => START_CAPTION.test(label));
 }
 
 export const GUIDE_CAPTION = /^(?:how to play|learn to play|instructions|tutorial|help)$/i;
@@ -27,6 +28,59 @@ const arrows: Record<string, string> = { '←': 'ArrowLeft', '→': 'ArrowRight'
 const keyToken = '(?:' + named.join('|') + '|[A-Z←→↑↓])';
 const group = keyToken + '(?:\\s*[/+]\\s*' + keyToken + ')*';
 const legendEntry = new RegExp('^(' + group + '(?:\\s+or\\s+' + group + ')?)\\s+(?=\\p{L}{2})', 'u');
+
+/** A steering hint doesn't advertise vertical movement. Explicit bindings still count. */
+export function advertisedArrows(line: string) {
+  const steering = /\b(?:steer(?:ing)?|turn|left\s*(?:[&/]|and|or)\s*right|sideways)\b/i.test(line);
+  return steering && !/\b(?:up\s*(?:[&/]|and|or)\s*down|all four|any direction)\b/i.test(line)
+    ? ['ArrowLeft', 'ArrowRight'] : Object.values(arrows);
+}
+
+/** Keep measured passive motion out of all choices, even if OCR repeats the original hint. */
+export function groundedKeys({ controls, keys, effects }: Pick<DiscoveryKnowledge, 'controls' | 'keys' | 'effects'>) {
+  const steering = controls.some(line => /\barrow keys\b/i.test(line) && advertisedArrows(line).length === 2);
+  const taught = steering ? visibleGameKeys(controls) : [];
+  return (keys ?? []).filter(key => {
+    if (effects?.some(e => e.key === key && e.effect === 'automatic')) return false;
+    return !steering || !/^Arrow(?:Up|Down)$/.test(key) || taught.includes(key) ||
+      effects?.some(e => e.key === key && e.effect !== 'unclear');
+  });
+}
+
+// A countdown belongs to a key only when both appear in the same short prompt.
+// Round clocks, key hold durations and ordinary HUD legends are not input deadlines.
+const countdown = '(\\d{1,2}(?:\\.\\d+)?)\\s*(?:s|secs?|seconds?)';
+const cue = '(?:(?:Press|Tap|Hit)\\s+)?\\[?(' + keyToken + ')\\]?\\s+([\\p{L}][\\p{L} ]{1,44}(?:\\s*\\([^()]{1,18}\\))?)';
+const divider = '\\s*[·•|:–—-]\\s*';
+const timerFirst = new RegExp('^' + countdown + divider + cue + '[!.]?$', 'u');
+const timerLast = new RegExp('^' + cue + divider + countdown + '[!.]?$', 'u');
+const warning = new RegExp('^' + cue + '[!.]?$', 'u');
+
+export function safeTimedAction(label: string) {
+  return /^(?:to )?(?:turn (?:left|right)|jump|sprint|boost|dash|interact|inspect|collect|activate|dodge|grab)(?: now)?$/.test(label);
+}
+
+/** A warning can occupy its own line beside a timer or below the normal HUD. */
+export function warnedKeys(lines: readonly string[]) {
+  return lines.flatMap(line => {
+    const match = line.trim().match(warning);
+    if (!match || !/\b(?:quit|exit|restart|reset|leave|spend|buy|pay|costs?|ends? (?:the )?(?:run|game|round))\b|[+−-]\d/i.test(match[2]!)) return [];
+    const key = match[1]!;
+    return [arrows[key] ?? (key.length === 1 ? key.toLowerCase() : key)];
+  });
+}
+
+export function timedKeyPrompt(lines: readonly string[]) {
+  for (const line of lines) {
+    const text = line.trim();
+    const first = text.match(timerFirst);
+    const last = first ? undefined : text.match(timerLast);
+    const key = first?.[2] ?? last?.[1];
+    const label = first?.[3] ?? last?.[2];
+    if (key && label) return { key: arrows[key] ?? (key.length === 1 ? key.toLowerCase() : key),
+      label: label.trim().toLowerCase(), durationMs: Math.round(Number(first?.[1] ?? last?.[3]) * 1000), text };
+  }
+}
 
 /** Multiple key/action pairs give unpunctuated HUD labels their input semantics. */
 export function visibleKeyLegend(line: string) {
@@ -68,7 +122,7 @@ export function visibleGameKeys(lines: readonly string[]): string[] {
     if (/\bw\s*a\s*s\s*d\b/i.test(text)) for (const key of 'wasd') keys.add(key);
     if (/\b(?:press|use|with|steer|move|keys?)\b/i.test(text)) {
       for (const symbol of text.match(/[←→↑↓]/g) ?? []) keys.add(arrows[symbol]!);
-      if (/\barrow keys\b/i.test(text)) for (const value of Object.values(arrows)) keys.add(value);
+      if (/\barrow keys\b/i.test(text)) for (const value of advertisedArrows(text)) keys.add(value);
     }
   }
   return [...keys];

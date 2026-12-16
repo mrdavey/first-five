@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { groundedKeys } from '../game-controls.ts';
 import { relevantLessons, landmarkKey } from './exploration.ts';
 import { moveCandidates } from './moves.ts';
 import { untilAborted } from './model.ts';
@@ -37,9 +38,9 @@ const replySchema = z.strictObject({
 export function controlList(run: RunRecord): string[] {
   const controls = [...(run.knowledge?.controls ?? [])];
   if (run.input.instructions) controls.unshift(run.input.instructions);
-  const candidates = moveCandidates({ controls, keys: run.knowledge?.keys }, []);
+  const candidates = moveCandidates({ controls, keys: run.knowledge?.keys, effects: run.knowledge?.effects }, []);
   const keys = candidates.flatMap(move => move.action.type === 'key' ? [move.action.key] : []);
-  return [...new Set(keys)];
+  return groundedKeys({ controls, keys: [...new Set(keys)], effects: run.knowledge?.effects });
 }
 
 export function parseProgression(value: unknown, controls: readonly string[]) {
@@ -150,6 +151,8 @@ export function lessons(run: RunRecord, target?: Scenario) {
     ids: selected.map(a => a.id),
     best: best?.checkpoint?.scene ?? '',
     memory: [
+      run.knowledge?.effects?.length && 'Compared with no input: ' + run.knowledge.effects.slice(0, 8)
+        .map(e => e.key + ' → ' + (e.effect === 'automatic' ? 'motion continued without this key' : e.effect)).join(', '),
       latestReview?.progressReview && 'Frame review (' + latestReview.progressReview.state + '): ' +
         latestReview.progressReview.observation.slice(0, 110) + ' Try: ' + latestReview.progressReview.nextExperiment.slice(0, 140),
       ...learned.map(({ lesson }) => 'If you find ' + lesson.landmark.slice(0, 70) + ' here: ' +

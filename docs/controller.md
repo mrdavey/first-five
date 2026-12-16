@@ -28,4 +28,8 @@ Choose **Retest** to keep the test and settings, then enter a new target or buil
 
 Enter the game URL and choose **Start playtest** for automatic discovery. Choose **Demonstrate play** to teach controls first. Expand **Test settings** to set limits and hints. Check **Frame sharing** before starting. The summary shows separate choices for frames and text. The header switches between standard and portable tests and opens saved runs.
 
+During adaptive discovery without hints or a demonstration, the player can wait briefly and then try up to four different controls shown by the game. The recording keeps the wait and each input with its own before and after frames. The player compares motion during each input with motion during the wait. It leaves out keys that only reproduced automatic motion.
+
+During scored play, a matching timed prompt or a visible target can trigger a learned control locally. The player checks the next frame after each input and returns to the visual model after at most two local steps. A vanished or expired prompt can leave a stale action in the recording. The game receives no input for that action.
+
 The controller loads its illustration and [Geist font](../src/controller/Geist-LICENSE.txt) locally. On small screens, the artwork sits above the form so the URL field and actions can use the full width.

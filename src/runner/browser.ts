@@ -4,7 +4,7 @@ import { sampleLuminance } from '../scene-sample.ts';
 import { gameViewport, restrictGamePage, type GamePolicy } from './game-page.ts';
 import { describeControlSurfaces, locateMarkers } from './control-appearance.ts';
 import { ScreenTextReader } from './screen-text.ts';
-import { findStartControl, isCanvasMenuCaption, isClockCaption } from '../game-controls.ts';
+import { findStartControl, isCanvasMenuCaption, isClockCaption, timedKeyPrompt } from '../game-controls.ts';
 import { readGameInterface, readVisibleResult, resultFromCanvas } from './visible-result.ts';
 import { classifyVisibleFailure } from '../contracts/visible-failure.ts';
 import { viewportTargetChanged } from './stale-input.ts';
@@ -60,6 +60,7 @@ class Attempt {
   /** Chrome’s first recorded frame on the same monotonic clock as input timing. */
   firstFrameTime?: number;
   latest?: { id: ObservationId; time: number; viewport: typeof gameViewport; png: Buffer; pixels?: PNG };
+  prompt?: { key: string; label: string; expires: number; rendered: boolean };
   afterAction?: ActionId;
 
   constructor(input: OpenAttempt, root: string) {
@@ -421,6 +422,11 @@ export class ChromeRunner implements BrowserRunner {
     await writeFile(join(attempt.media, evidence.id + '.png'), buffer, { flag: 'wx', mode: 0o600 });
     await attempt.log({ type: 'frame', observation, evidence, afterActionId: attempt.afterAction, diagnostics });
     attempt.recoveryFrame = !!visibleFailure;
+    const cue = timedKeyPrompt(visibleText);
+    const rendered = !!cue && ui.text.some(line => line === cue.text);
+    // Canvas text has no DOM node to recheck. Give it a short lifetime even on a long countdown.
+    attempt.prompt = cue && { key: cue.key, label: cue.label, rendered,
+      expires: time + Math.min(cue.durationMs, rendered ? Infinity : 1_500) };
     attempt.latest = { id: observation.id, time, viewport, png: buffer, pixels };
     attempt.afterAction = undefined;
     return {
@@ -457,12 +463,20 @@ export class ChromeRunner implements BrowserRunner {
       try {
         const { viewport } = attempt.latest;
         const current = page.viewportSize() ?? attempt.viewport;
+        const cue = attempt.prompt && action.type === 'key' &&
+          (action.key === attempt.prompt.key || action.withKey === attempt.prompt.key) ? attempt.prompt : undefined;
         const checkTarget = action.type !== 'wait' && (action.type !== 'key' || execution.observationToInputMs >= 400);
+        // A small countdown can vanish without changing enough pixels for the scene check.
         const stale = current.width !== viewport.width || current.height !== viewport.height ||
+          (cue && performance.now() >= cue.expires) ||
           (checkTarget && viewportTargetChanged(attempt.latest.png,
-            await page.screenshot({ type: 'png', timeout: 3_000 }), action, attempt.latest.pixels)) || attempt.scene.signal.aborted;
+            await page.screenshot({ type: 'png', timeout: 3_000 }), action, attempt.latest.pixels)) ||
+          (cue?.rendered && !await page.evaluate(readGameInterface).then(ui => {
+            const fresh = timedKeyPrompt(ui.text);
+            return fresh && fresh.durationMs > 0 && fresh.key === cue.key && fresh.label === cue.label;
+          }, () => false)) || (cue && performance.now() >= cue.expires) || attempt.scene.signal.aborted;
         attempt.stop.signal.throwIfAborted();
-        if (checkTarget) execution.targetCheckMs = performance.now() - started;
+        if (checkTarget || cue) execution.targetCheckMs = performance.now() - started;
         if (stale) {
           attempt.recoveryFrame = true;
           execution.result = 'stale';

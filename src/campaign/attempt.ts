@@ -1,6 +1,7 @@
 import { actionLessons } from './exploration.ts';
+import { ControlStudy, learnedCue } from './control-study.ts';
 import { taughtHolds } from './key-holds.ts';
-import { visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
+import { groundedKeys, safeTimedAction, timedKeyPrompt, visibleGameKeys, visibleKeyLegend, warnedKeys } from '../game-controls.ts';
 import { isGenericChange, isRecoveryCaption, playerInstructions } from '../contracts/index.ts';
 import { createId, parseModelOutput } from '../contracts/index.ts';
 import type {
@@ -69,12 +70,14 @@ export async function playAttempt(
   if (style) attempt.playerStyle = style;
   const discovery = scenario.kind === 'discovery';
   const readResultScreen = progression || !discovery;
-  const guide = progression && discovery && !run.demonstration && !playerInstructions(run.input.instructions, run.knowledge)?.trim() &&
-    scenario.id === run.scenarios.filter(s => s.kind === 'discovery')[1]?.id ? discoveryGuide() : undefined;
+  const instructions = playerInstructions(run.input.instructions, run.knowledge);
+  const study = progression && discovery && !run.demonstration && !instructions?.trim() ? new ControlStudy() : undefined;
+  const guide = study && scenario.id === run.scenarios.filter(s => s.kind === 'discovery')[1]?.id ? discoveryGuide() : undefined;
   const memory = progression ? lessons(run, scenario) : undefined;
   const hints = progression ? [] : priorPlays(run, scenario);
   if (hints.length) attempt.learnedFrom = hints.map(hint => hint.attemptId);
-  const controls = progression ? controlList(run) : [];
+  const startingKeys = progression ? controlList(run) : [];
+  const warned = new Set<string>();
   if (memory) attempt.learnedFrom = memory.ids;
   const retriedFailures = new Set<string>();
   let correction: string | undefined;
@@ -88,6 +91,7 @@ export async function playAttempt(
   let lastStallPrompt = -Infinity;
   let movementRecovery = false;
   let goalDirection: string | undefined;
+  let previousMarker: CapturedObservation['markers'];
   let guidedSteps = 0;
   let continuation: ReturnType<typeof repeatedTarget>;
   const requestedKeys = visibleGameKeys([run.input.instructions ?? '']);
@@ -190,17 +194,36 @@ export async function playAttempt(
         break;
       }
       failure = 'model-error';
-      const bindings = attempt.observedBindings ?? [];
-      for (const { key } of bindings) if (!controls.includes(key)) controls.push(key);
+      const prompt = progression && timedKeyPrompt(frame.visibleText ?? []);
+      const warnings = warnedKeys(frame.visibleText ?? []);
+      for (const key of warnings) warned.add(key);
+      if (prompt && !safeTimedAction(prompt.label)) warned.add(prompt.key);
+      const observed = attempt.observedBindings ?? [];
+      const controls = groundedKeys({
+        controls: [...(run.knowledge?.controls ?? []), ...(attempt.taughtControls ?? [])],
+        keys: [...new Set([...startingKeys, ...observed.map(b => b.key)])],
+        effects: [...(run.knowledge?.effects ?? []), ...(attempt.controlEffects ?? [])],
+      }).filter(key => {
+        if (prompt && prompt.key === key && prompt.durationMs <= 0) return false;
+        if (!warned.has(key)) return true;
+        if (prompt && prompt.key === key && safeTimedAction(prompt.label) && !warnings.includes(key)) return true;
+        return requestedKeys.includes(key) && /\b(?:end (?:the )?(?:game|run|round)|quit|leave)\b/i.test(instructions ?? '') &&
+          !/\b(?:avoid|never|not)\b/i.test(instructions ?? '');
+      });
+      const bindings = observed.filter(b => controls.includes(b.key));
       // OCR may find the tutorial without recognizing a neighboring Play button.
       const seekControls = !run.knowledge?.controls.length && !attempt.events.some(e => e.result === 'applied' && e.action.type !== 'wait');
       const guideStep = !visibleFailure ? guide?.next(frame, limits.maxDecisionsPerAttempt - attempt.decisions, seekControls) : undefined;
       const guideAction = guideStep?.action;
-      const instructions = playerInstructions(run.input.instructions, run.knowledge);
-      const canGuide = !interval && progression && !tryEscape && !correction && !afterDecisionTimeout &&
+      const canAct = progression && !tryEscape && !correction && !afterDecisionTimeout &&
         !terminal && !invalidDecisions && gameplayFrame(frame, 'playing') && !instructions && !run.demonstration &&
         (discovery || scenario.kind === 'scored' && scenario.intent !== 'reproduce') &&
         (!scenario.targetKey || localGameplayKeys.has(scenario.targetKey));
+      const trial = canAct && !guideStep ? study?.next(run, attempt, frame, controls, limits.maxDecisionsPerAttempt - attempt.decisions) : undefined;
+      const reflex = canAct && !discovery && guidedSteps < 2 && !scenario.landmarkEvidence
+        ? learnedCue(run, attempt, frame, controls, previousMarker) : undefined;
+      previousMarker = reflex ? frame.markers : undefined;
+      const canGuide = canAct && !interval;
       const cue = canGuide && !attempt.decisions && scenario.intent === 'advance' && !scenario.landmarkEvidence
         ? confirmedColorTask(frame, run.attempts) : undefined;
       const navigate = canGuide && frame.markers;
@@ -209,12 +232,14 @@ export async function playAttempt(
       continuation = undefined;
       const opening = navigate && !attempt.decisions && (discovery || scenario.intent === 'advance')
         ? openingMovement(frame, bindings) : undefined;
-      const travel = navigate && !frame.controlsChanged && attempt.events.at(-1)?.afterObservationId === frame.observation.id
+      const travel = navigate && goalDirection && controls.includes(goalDirection) && !frame.controlsChanged &&
+          attempt.events.at(-1)?.afterObservationId === frame.observation.id
         ? goalDirection : undefined;
       const travelReview = travel && guidedSteps === 2 && openingMovement(frame, bindings);
       goalDirection = undefined;
       const familiarMoves = !correction && !tryEscape && !terminal && !visibleFailure && !afterDecisionTimeout &&
-        scenario.intent !== 'reproduce' ? familiarMovement(attempt, frame, recentSceneChanges) : undefined;
+        scenario.intent !== 'reproduce' ? familiarMovement(attempt, frame, recentSceneChanges)
+          ?.filter(move => move.action.type === 'key' && controls.includes(move.action.key)) : undefined;
       const request: InferenceRequest = {
         purpose: 'play',
         route: interval ? 'decision-preferred' : 'device-preferred',
@@ -264,6 +289,19 @@ export async function playAttempt(
         } else if (guideStep) {
           trace = { source: 'rule', route: 'local', rule: 'guide', durationMs: 0 };
           decision = { type: 'act', action: guideStep.action, expectedChange: guideStep.purpose } as const;
+        } else if (trial) {
+          trace = { source: 'rule', route: 'local', rule: 'probe', durationMs: 0 };
+          playState = 'gameplay';
+          controlProbe = trial.action.type === 'key';
+          decision = { type: 'act', action: trial.action, expectedChange: trial.expectedChange } as const;
+        } else if (reflex) {
+          trace = { source: 'rule', route: 'local', rule: 'cue', durationMs: 0 };
+          guidedSteps++;
+          playState = 'gameplay';
+          fromEvent = reflex.eventId;
+          beforeScene = { frameId: frame.observation.id, scene: reflex.cue };
+          decision = { type: 'act', action: { type: 'key', key: reflex.key, holdMs: reflex.holdMs },
+            expectedChange: 'Respond to the current cue and check the result.' } as const;
         } else if (repeat && guidedSteps < 2) {
           trace = { source: 'rule', route: 'local', rule: 'repeat', durationMs: 0 };
           guidedSteps++;
@@ -324,7 +362,8 @@ export async function playAttempt(
                 rest = [];
                 menuScreen = currentScreen;
                 recoveredStart = true;
-              } else if (previousRoute?.action.type === 'key' && plan.state === 'menu' && proposed?.type === 'wait') {
+              } else if (previousRoute?.action.type === 'key' && controls.includes(previousRoute.action.key) &&
+                  plan.state === 'menu' && proposed?.type === 'wait') {
                 first = previousRoute.action;
                 fromEvent = previousRoute.eventId;
                 rest = [];
@@ -337,7 +376,7 @@ export async function playAttempt(
                 probeExpectation = 'Move toward the visible target and check the new position.';
               }
               if (tryEscape && plan.state === 'playing' && first?.type === 'key' && first.key !== 'Enter') {
-                const alternate = movementRecovery && alternateMovement(first.key, attempt.events, attempt.observedBindings);
+                const alternate = movementRecovery && alternateMovement(first.key, attempt.events, bindings);
                 if (alternate) probeExpectation = 'Try the displayed ' + alternate + ' binding to leave the obstruction.';
                 first = holdEscapeKey(alternate ? { type: 'key', key: alternate } : first);
                 rest = [];
@@ -385,7 +424,7 @@ export async function playAttempt(
                 if (releasedEarly || first.type === 'key' && first.withKey) rest = [];
               }
               tryEscape = false;
-              extraActions = interval || discovery || style === 'novice' ? [] : rest;
+              extraActions = interval || discovery || prompt || style === 'novice' ? [] : rest;
               decision = { type: 'act', action: first!, expectedChange: plan.state === 'loading' ? 'Wait for game startup.' : probeExpectation || plan.expect || scenario.observableOutcome, previousObservedChange: interaction ? undefined : plan.seen } as const;
             }
           }
@@ -465,13 +504,19 @@ export async function playAttempt(
       }
 
       failure = 'browser-error';
-      if (style && playState === 'gameplay' && !isStartupWait && actionToRun.type !== 'wait') {
+      if (style && playState === 'gameplay' && !isStartupWait && !reflex && actionToRun.type !== 'wait') {
         const reactionMs = remainingReactionMs(style, frame.observation.capturedAt, Date.now());
         if (reactionMs) await untilAborted(signal, () => new Promise(resolve => setTimeout(resolve, reactionMs)));
       }
       const batch = isStartupWait ? [actionToRun] : [actionToRun, ...extraActions];
       for (const action of batch) {
         signal.throwIfAborted();
+        // Timing variations and holds can add a second key after the model's selection.
+        if (progression && playState === 'gameplay' && action.type === 'key' &&
+            (!controls.includes(action.key) || action.withKey && !controls.includes(action.withKey))) {
+          correction = 'Choose an available binding on the current frame.';
+          break;
+        }
         const actionId = createId('action');
         const eventId = createId('event');
         const beforeFrame = frame;
@@ -513,6 +558,7 @@ export async function playAttempt(
           if (delay > 0) await untilAborted(signal, () => new Promise(resolve => setTimeout(resolve, delay)));
         }
         frame = await capture(event, beforeFrame);
+        if (trial) study?.observe(attempt, event, beforeFrame, frame, trial);
         const effect = interaction && interactionEffect(beforeFrame, frame, event);
         if (effect) {
           Object.assign(event, effect, { playState: 'gameplay' });
@@ -578,7 +624,7 @@ export async function playAttempt(
           recentSceneChanges.push(sample && next ? change : sampledSceneChange(beforeFrame.sceneSample, frame.sceneSample));
           if (recentSceneChanges.length > 2) recentSceneChanges.shift();
           sample = next;
-          goalDirection = directionToGoal(beforeFrame, frame, event, attempt.observedBindings);
+          goalDirection = trial ? undefined : directionToGoal(beforeFrame, frame, event, bindings);
           const a = beforeFrame.markers, b = frame.markers;
           if (goalDirection && a && b && Math.hypot(a.x - a.goalX, a.y - a.goalY) >
               Math.hypot(b.x - b.goalX, b.y - b.goalY) + b.tolerance) {
@@ -602,7 +648,9 @@ export async function playAttempt(
             break;
           }
           if (progress === 'escape') { tryEscape = true; break; }
-          if (frame.observation.result || (batch.length > 1 && (change > 0.12 || event.result !== 'applied'))) break;
+          if (frame.observation.result || (batch.length > 1 &&
+              (change > 0.12 || event.result !== 'applied' || timedKeyPrompt(frame.visibleText ?? []) ||
+                warnedKeys(frame.visibleText ?? []).length))) break;
         }
         const afterWait = startup.recordAfterWait({
           beforeBase64: beforeFrame.image.base64,
