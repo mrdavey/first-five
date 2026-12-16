@@ -62,3 +62,7 @@ node bin/first-five.ts compare ./first ./second
 Use a new directory for each export. The manifest is limited to 32 MiB and selected media to 256 MiB total. The CLI verifies byte counts, SHA-256 hashes, ownership and links in a temporary directory before renaming it. Use `clipOffsetMs` to map a cited input to the selected clip. `inspect` and `compare` also accept standalone controller JSON with omitted media. Directory checksums detect accidental changes. Authenticate the source separately before trusting a received bundle.
 
 For a retest, keep the test digest and execution settings. Change the target, build label and request ID. Export the new run to a separate directory. The comparison keeps declared labels separate from the game's observed X-Game-Version or X-Build-Id header. Missing model or build versions, uncontrolled seeds, mixed conditions and tester stops limit the result to a description.
+
+## Verify the two entry points
+
+Run `node --test --test-name-pattern='private controller and CLI' tests/controller/browser.integration.ts` with installed Chrome and Playwright's FFmpeg. The check uses a local beacon page, the same deterministic player replies and separate stores. It verifies that both exports attribute activation to the same input and screen change, even though each play creates fresh identifiers and timings. No provider credentials are needed.

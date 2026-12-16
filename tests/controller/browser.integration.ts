@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +15,10 @@ import { DEMONSTRATION_EXAMPLE, RUN_EXAMPLES } from '../../src/contracts/example
 import { launchController } from '../../src/runner/launcher.ts';
 import { LocalRunStore } from '../../src/runner/storage.ts';
 import type { FakeInferenceState } from '../e2e/fake-inference.ts';
-import type { AttemptRecord, RunRecord, ScenarioId } from '../../src/contracts/index.ts';
+import {
+  summarizeEvidence, verifyEvidenceBundle,
+  type AttemptRecord, type EvidenceBundle, type RunRecord, type ScenarioId,
+} from '../../src/contracts/index.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -163,6 +169,14 @@ before(async () => {
         configureServer(server) {
           // Register before Vite's SPA HTML fallback so same-origin `/media/...`
           // serves real PNG frames and HTTP 206 Range-seekable WebM video.
+          server.middlewares.use('/beacon', (_req, res) => {
+            res.writeHead(200, { 'Content-Type': 'text/html', 'X-Game-Version': 'beacon-v1' });
+            res.end(`<!doctype html><p>The beacon panel is visible.</p>
+              <button style="position:absolute;left:55%;top:40%;width:20%;height:10%">Activate</button>
+              <script>document.querySelector('button').onclick = () => {
+                document.querySelector('p').textContent = 'The panel changes from inactive to active after an applied input.';
+              }</script>`);
+          });
           server.middlewares.use('/decision-game', (_req, res) => {
             res.setHeader('Content-Type', 'text/html');
             res.end(`<!doctype html><body>Press ArrowLeft to move left. Press ArrowRight to move right.
@@ -1432,14 +1446,34 @@ test('disabling text prevents Decision 2 and follow-ups even when frame permissi
   } finally { await page.close(); }
 });
 
-test('a private portable play reaches the real runner, saves its input budget and exports the recorded event', { timeout: 90_000 }, async () => {
+/** Replace fresh record IDs with their positions, preserving each citation's
+ * relationship to the applied input and both of its owned observations. */
+function portableOutcome(bundle: EvidenceBundle) {
+  return {
+    testDigest: bundle.request.testDigest, limits: bundle.request.limits, permissions: bundle.request.permissions,
+    results: summarizeEvidence(bundle),
+    trials: bundle.attempts.map(a => {
+      const frame = (id?: string) => a.observations.findIndex(o => o.id === id);
+      return {
+        conditionId: a.conditionId, stop: a.stopReason, decisions: a.decisions, inputs: a.inputs,
+        observations: a.observations.map(o => ({ captions: o.captions, build: o.gameVersion })),
+        actions: a.events.map(e => ({ action: e.action, result: e.result, source: e.source, decision: e.decisionNumber,
+          before: frame(e.beforeObservationId), after: frame(e.afterObservationId) })),
+        milestones: a.milestones.map(m => ({ id: m.id, quote: m.quote, observation: frame(m.observationId),
+          event: a.events.findIndex(e => e.id === m.eventId) })),
+      };
+    }),
+  };
+}
+
+test('private controller and CLI trials agree on effects, citations and input budgets in fresh stores', { timeout: 90_000 }, async () => {
   const root = path.join(tempDir, 'portable-run');
   const url = new URL('tests/e2e/boot.html', controllerBaseUrl);
   const session = await launchController({ controllerUrl: url.href, root, headless: true });
   try {
     const { page } = session;
     await page.getByRole('button', { name: 'Portable test' }).press('Enter');
-    await page.getByLabel('Game URL').fill(new URL('tests/fixtures/mouse-working/index.html?seed=1', controllerBaseUrl).href);
+    await page.getByLabel('Game URL').fill(new URL('/beacon', controllerBaseUrl).href);
     await page.locator('summary').filter({ hasText: 'Play limits' }).press('Enter');
     await page.getByLabel('Plays per condition').fill('1');
     await page.getByLabel('Inputs', { exact: true }).fill('1');
@@ -1459,6 +1493,28 @@ test('a private portable play reaches the real runner, saves its input budget an
       assert.equal(exported.attempts[0].events[0].id, saved.attempts[0].events[0].id);
       const state = await page.evaluate(() => Reflect.get(window, '__fakeInferenceState') as FakeInferenceState);
       assert.equal(state.cloudFrameRequests + state.cloudOnlyCalls + state.reportCalls, 0);
+      const interactive = await verifyEvidenceBundle(exported);
+      assert.equal(summarizeEvidence(interactive)[0]?.successes, 1);
+      assert.equal(interactive.attempts[0]!.milestones[1]!.eventId, saved.attempts[0]!.events[0]!.id);
+
+      const assignment = saved.input.portable!;
+      const adapter = path.join(tempDir, 'paired-player.mjs');
+      const testFile = path.join(tempDir, 'paired-test.json');
+      const requestFile = path.join(tempDir, 'paired-request.json');
+      const fake = new URL('../e2e/fake-inference.ts', import.meta.url).href;
+      await writeFile(adapter, `import { createFakeInference } from ${JSON.stringify(fake)};
+        export default createFakeInference({ actionDelayMs: 180 }).inference;`);
+      await writeFile(testFile, JSON.stringify(assignment.test));
+      await writeFile(requestFile, JSON.stringify({ ...assignment.request,
+        player: { ...assignment.request.player, route: 'adapter' } }));
+      const cli = (...args: string[]) => promisify(execFile)(process.execPath, ['bin/first-five.ts', ...args], {
+        cwd: repoRoot, env: { ...process.env, FIRST_FIVE_HOME: path.join(tempDir, 'portable-cli') },
+      });
+      await cli('run', testFile, requestFile, '--adapter', adapter);
+      const { stdout } = await cli('export', saved.id);
+      const unattended = await verifyEvidenceBundle(JSON.parse(stdout));
+      assert.notEqual(unattended.attempts[0]!.id, interactive.attempts[0]!.id);
+      assert.deepEqual(portableOutcome(unattended), portableOutcome(interactive));
     } finally { store.close(); }
   } finally { await session.close(); }
 });
