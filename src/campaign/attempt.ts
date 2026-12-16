@@ -10,7 +10,7 @@ import { checkInferenceTrace, errorMessage, isModelDecodeError, untilAborted } f
 import { appliedGameplayKeys, canProbeBinding, confirmedColorTask, discoveryGuide, gameplayFrame, interactionEffect, repeatedTarget, readBindings, recordVisibleObjectives } from './playthrough.ts';
 import { alternateMovement, movementKeys, openingMovement, directionToGoal, stationaryTravel, describeStall, StallWatch } from './stall.ts';
 import { priorPlays } from './lessons.ts';
-import { familiarMovement, playerStyleFor, remainingReactionMs, sampledSceneChange, timedGameplayClick, timedGameplayKey } from './player-style.ts';
+import { familiarMovement, playerStyleFor, remainingReactionMs, sampledSceneChange, timedGameplayClick, timedGameplayKey, timedGameplayMotion } from './player-style.ts';
 import { createStartupTracker, isStartupWaitDecision } from './startup.ts';
 
 import { confirmResult, compactRoute, holdEscapeKey, invalidProgressionReason, recordCheckpoint, controlList, frameDifference, frameSample, lessons, MenuMemory, ProgressWatch, parseProgression, screenKey } from './progression.ts';
@@ -372,6 +372,8 @@ export async function playAttempt(
                 const demonstrated = run.demonstration?.actions ?? [];
                 first = original.type === 'click'
                   ? timedGameplayClick(original, style, activeDecisions - 1, frame, demonstrated, plan.holdMs)
+                  : original.type === 'drag' || original.type === 'move'
+                  ? timedGameplayMotion(original, style, preceding, frame, demonstrated, request.input.instructions)
                   : timedGameplayKey(original, style, activeDecisions - 1, bindings, demonstrated, request.input.instructions);
                 releasedEarly = style === 'explorer' && original.type === 'key' && first.type === 'key' && !first.withKey &&
                   (first.holdMs ?? 0) < (original.holdMs ?? 0) * 0.7;

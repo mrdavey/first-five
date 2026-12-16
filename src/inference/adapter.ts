@@ -1,6 +1,7 @@
+import { callModel } from './binding.ts';
 import { reviewPreviousMove, selectDecision, type DecisionsBridge } from './decisions.ts';
 import { isContextLimit, recoverPlayDecision } from './compact-play.ts';
-import { findStartControl, isCanvasMenuCaption, isClockCaption } from '../game-controls.ts';
+import { findStartControl, isCanvasMenuCaption, isClockCaption, motionInstruction } from '../game-controls.ts';
 import { describePointerChange } from './frame-change.ts';
 import { styleInstruction } from '../campaign/player-style.ts';
 import { progressionSchema } from '../campaign/progression.ts';
@@ -9,7 +10,7 @@ import {
   selectCloudEvidenceAttempts,
 } from '../contracts/index.ts';
 import type {
-  AttemptSummary, DecisionObserver, DeviceStatus, EventId, InferenceAdapter, InferenceReply, InferenceRequest,
+  AttemptSummary, DecisionObserver, SdkCallObserver, DeviceStatus, EventId, InferenceAdapter, InferenceReply, InferenceRequest,
   InferenceRoute, InferenceSource, InvestigationInput, LearnedMove, ModelImage, MoveCandidate, ReportCorrectionFeedback,
 } from '../contracts/index.ts';
 import {
@@ -47,6 +48,8 @@ const SHAPES: Record<InferenceRequest['purpose'], string> = {
 };
 
 type PlayInput = Extract<InferenceRequest, { purpose: 'play' }>['input'];
+
+const pathInstructions = 'For move (no button) or drag, locate both ends now. Give normalized x,y and toX,toY, durationMs 1–2000 and samples 1–60.';
 
 function needsFullReview(input: PlayInput): boolean {
   const last = input.history.at(-1);
@@ -195,7 +198,7 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
       instructions && 'Player notes: ' + instructions.slice(0, 400),
       'Visible text and taught inputs: ' + compact(request.input.visibleText ?? [], 850),
       'Current targets [label,x,y,color]: ' + compact(targets, 850),
-      'Available keys: ' + p.controls.join(', ') + '. Also click or scroll at a normalized point (0–1), or wait.',
+      'Available keys: ' + p.controls.join(', ') + '. Also click or scroll at a normalized point (0–1), or wait.', pathInstructions,
       'Enter play through a visible start/skip. Read clocks as status. Identify what your input moves before pursuing a target. Keep playing the current round unless recovery or the goal calls for a reset. Resume accidental pauses. Reacquire objects on this layout.',
       p.travelReview ? 'Recheck the route, obstacles and endings. Choose just one move.'
         : p.discovery ? 'Choose the single most useful next move and set then=observe.'
@@ -285,9 +288,9 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
       + `Scenario: ${compact(scenario)}\nRelevant controls: ${compact(knowledge ?? {}, 1150)} ${request.input.correction ?? ''}\n`
       + priorPlayHints(request.input)
       + `Recent actions: ${compact(history.slice(-4).map(({ action, result, observedChange }) => ({ action, result, observedChange: observedChange?.slice(0, 110) })), 600)}\n`
-      + 'The next part is the current visible game frame. Every action reply MUST have top-level "type":"act" with an "action" object and "expectedChange" string (never put wait/key/click/scroll at the top level, and never output a key named observedChange). '
+      + 'The next part is the current visible game frame. Every action reply MUST have top-level "type":"act" with an "action" object and "expectedChange" string (never put wait/key/click/scroll/move/drag at the top level, and never output a key named observedChange). '
       + 'Use a key action with a taught or visible key name and optional holdMs (1–750); add withKey for a second simultaneous key with bounded holdMs, or a click or scroll action at the '
-      + 'visible target. Use normalized x and y from 0 to 1. For scrolling include deltaX and deltaY in pixels. '
+      + 'visible target. Use normalized x and y from 0 to 1. For scrolling include deltaX and deltaY in pixels. ' + pathInstructions + ' '
       + 'If the frame shows a loading bar, loading/splash screen, or blank startup frame without an error message, '
       + 'do NOT finish: return {"type":"act","action":{"type":"wait","durationMs":2000},"expectedChange":"The game finishes loading and shows a menu or gameplay."}. '
       + 'For menus and gameplay, choose the input indicated by the current screen, learned controls, and user '
@@ -508,7 +511,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     return this.status;
   }
 
-  async generate(request: InferenceRequest, signal?: AbortSignal, onDecision?: DecisionObserver): Promise<InferenceReply> {
+  async generate(request: InferenceRequest, signal?: AbortSignal, onDecision?: DecisionObserver, onSdkCall?: SdkCallObserver): Promise<InferenceReply> {
     assertCloudFramePolicy(request);
     if (signal?.aborted) throw abortError();
     const deviceOnly = requiresDeviceOnly(request);
@@ -520,7 +523,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     }
     const started = this.now();
     if (request.purpose === 'play' && (request.input.afterDecisionTimeout || request.input.afterInvalidDecision) && this.status.state === 'ready') {
-      return this.compactDecision(request, started, false, signal);
+      return this.compactDecision(request, started, false, signal, onSdkCall);
     }
     const decisionRoute = request.purpose === 'play' && request.route === 'decision-preferred' && request.allowCloudFrames && !deviceOnly;
     if (decisionRoute && !this.decisions) onDecision?.('unavailable', undefined, { reason: 'not-configured', sent: false });
@@ -533,11 +536,15 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
       }
     }
     const familiar = request.purpose === 'play' ? request.input.progression?.familiarMoves : undefined;
-    const moves = request.purpose === 'play' ? (request.input.progression ? familiar : request.input.moves) : undefined;
-    if (!decisionRoute && request.purpose === 'play' && request.input.visibleControls?.length &&
+    // A prior drag can teach timing, but never supplies coordinates for a new layout.
+    const moves = request.purpose === 'play' ? (request.input.progression ? familiar : request.input.moves)
+      ?.filter(({ action }) => action.type !== 'move' && action.type !== 'drag') : undefined;
+    const motion = request.purpose === 'play' && [request.input.instructions, ...(request.input.visibleText ?? [])]
+      .some(line => line && motionInstruction(line));
+    if (!motion && !decisionRoute && request.purpose === 'play' && request.input.visibleControls?.length &&
         (!request.input.history.length || request.input.controlsChanged) &&
         !request.input.correction && !request.input.beforeFixedMove) {
-      const selected = await this.selectVisibleControl(request, deviceOnly, signal);
+      const selected = await this.selectVisibleControl(request, deviceOnly, signal, onSdkCall);
       if (selected) {
         const { control, source } = selected;
         const action = { type: 'click', x: control.x, y: control.y } as const;
@@ -548,10 +555,10 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
           ...(source === 'cloud' ? { model: this.cloudModelName } : {}) } };
       }
     }
-    const tryFixed = !decisionRoute && request.purpose === 'play' && !request.input.correction && moves?.length &&
+    const tryFixed = !motion && !decisionRoute && request.purpose === 'play' && !request.input.correction && moves?.length &&
       this.status.state === 'ready' && !needsFullReview(request.input);
     if (tryFixed) {
-      const move = await this.selectMove(request, moves, signal);
+      const move = await this.selectMove(request, moves, signal, onSdkCall);
       if (move) {
         if (familiar && move.action.type === 'key') {
           return { output: { state: 'playing', move: move.action.key, then: 'observe', seen: '', advance: false, expect: move.expectedChange },
@@ -598,12 +605,12 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     try {
       const needsSchema = request.purpose === 'play' && !request.input.progression && this.status.state === 'ready'
         && (request.input.beforeFixedMove || request.input.correction || request.input.visibleControls?.length);
-      const review = needsSchema ? await this.reviewMove(parts, signal) : undefined;
-      result = review ?? await model.generateContent(parts, { signal });
+      const review = needsSchema ? await this.reviewMove(parts, signal, onSdkCall) : undefined;
+      result = review ?? await callModel(model, parts, signal, onSdkCall);
     } catch (error) {
       if (signal?.aborted) throw abortError();
       if (request.purpose === 'play' && this.status.state === 'ready' && isContextLimit(error)) {
-        return this.compactDecision(request, started, true, signal);
+        return this.compactDecision(request, started, true, signal, onSdkCall);
       }
       throw error;
     }
@@ -650,21 +657,21 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     };
   }
 
-  private async compactDecision(request: Extract<InferenceRequest, { purpose: 'play' }>, started: number, afterContextLimit: boolean, signal?: AbortSignal): Promise<InferenceReply> {
+  private async compactDecision(request: Extract<InferenceRequest, { purpose: 'play' }>, started: number, afterContextLimit: boolean, signal?: AbortSignal, onSdkCall?: SdkCallObserver): Promise<InferenceReply> {
     const { output, contextRecovery } = await recoverPlayDecision(request, gameplayTargets(request.input), imagePart(request.input.image),
       schema => this.binding.createModel(this.ensureAI(), { mode: this.binding.modes.ONLY_ON_DEVICE,
-        onDeviceParams: { promptOptions: { responseConstraint: schema } } }), signal);
+        onDeviceParams: { promptOptions: { responseConstraint: schema } } }), signal, onSdkCall);
     return { output, trace: { source: 'device', route: request.route, durationMs: this.now() - started,
       ...(afterContextLimit || contextRecovery === 'text' ? { contextRecovery } : {}) } };
   }
 
-  private async reviewMove(parts: ModelPart[], signal?: AbortSignal) {
+  private async reviewMove(parts: ModelPart[], signal?: AbortSignal, onSdkCall?: SdkCallObserver) {
     try {
       this.reviewModel ??= this.binding.createModel(this.ensureAI(), {
         mode: this.binding.modes.ONLY_ON_DEVICE,
         onDeviceParams: { promptOptions: { responseConstraint: modelOutputSchemas.play.toJSONSchema() } },
       });
-      return await this.reviewModel.generateContent(parts, { signal });
+      return await callModel(this.reviewModel, parts, signal, onSdkCall);
     } catch {
       signal?.throwIfAborted();
       // Chrome versions with narrower schema support can still run the normal full player.
@@ -672,7 +679,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     }
   }
 
-  private async selectVisibleControl(request: Extract<InferenceRequest, { purpose: 'play' }>, privateFrames: boolean, signal?: AbortSignal) {
+  private async selectVisibleControl(request: Extract<InferenceRequest, { purpose: 'play' }>, privateFrames: boolean, signal?: AbortSignal, onSdkCall?: SdkCallObserver) {
     const { instructions, scenario, image, history, knowledge } = request.input;
     const actionable = gameplayTargets(request.input);
     if (!actionable.length) return;
@@ -709,7 +716,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
       }
       const parts: ModelPart[] = [{ text: prompt }];
       if (!cue) parts.push(imagePart(image));
-      ({ response } = await this.controlSelector.model.generateContent(parts, { signal }));
+      ({ response } = await callModel(this.controlSelector.model, parts, signal, onSdkCall));
     } catch {
       signal?.throwIfAborted();
       return;
@@ -726,7 +733,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
   }
 
   private async selectMove(
-    request: Extract<InferenceRequest, { purpose: 'play' }>, moves: LearnedMove[], signal?: AbortSignal,
+    request: Extract<InferenceRequest, { purpose: 'play' }>, moves: LearnedMove[], signal?: AbortSignal, onSdkCall?: SdkCallObserver,
   ): Promise<LearnedMove | undefined> {
     const choices = [...moves.map(move => move.label), 'review'];
     const vocabulary = JSON.stringify(choices);
@@ -756,7 +763,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
           }),
         };
       }
-      result = await this.moveSelector.model.generateContent(parts, { signal });
+      result = await callModel(this.moveSelector.model, parts, signal, onSdkCall);
     } catch {
       signal?.throwIfAborted();
       return undefined;
@@ -813,9 +820,9 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     const schema = progressionSchema(controls, discovery);
     // The next frame is mandatory after a tracked step. Keep every scene
     // classification and pointer action, without generating a second move.
-    const { state, move, seen, advance, x, y, deltaX, deltaY, button, holdMs } = schema.properties;
+    const { state, move, seen, advance, x, y, toX, toY, durationMs, samples, deltaX, deltaY, button, holdMs } = schema.properties;
     const responseConstraint = travelReview ? { ...schema, required: ['state', 'move', 'seen', 'advance'],
-      properties: { state, move, seen, advance, x, y, deltaX, deltaY, button, holdMs } } : schema;
+      properties: { state, move, seen, advance, x, y, toX, toY, durationMs, samples, deltaX, deltaY, button, holdMs } } : schema;
     const model = this.binding.createModel(this.ensureAI(), {
       mode: privateFrames ? this.binding.modes.ONLY_ON_DEVICE : this.binding.modes.PREFER_ON_DEVICE,
       onDeviceParams: { promptOptions: { responseConstraint } },

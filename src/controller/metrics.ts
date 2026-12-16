@@ -36,6 +36,7 @@ export function sampleCompute(metrics: RunMetrics, host: HostCounters, previous?
   metrics.availableBytes = host.availableBytes;
   metrics.computeSamples++;
   if (cpuPercent !== undefined) metrics.peakCpuPercent = Math.max(metrics.peakCpuPercent ?? 0, cpuPercent);
+  metrics.peakHostMemory = Math.max(metrics.peakHostMemory ?? 0, host.totalMemory - host.freeMemory);
   metrics.peakRunnerRss = Math.max(metrics.peakRunnerRss ?? 0, host.runnerRss);
   metrics.recentCompute.push({ at: new Date().toISOString(), cpuPercent, usedMemory: host.totalMemory - host.freeMemory,
     totalMemory: host.totalMemory, runnerRss: host.runnerRss });
@@ -54,15 +55,17 @@ export function recordingEstimate(run: RunRecord, available?: number) {
   const measured = finished.filter(a => a.evidence.length && a.evidence.every(e => e.bytes !== undefined));
   if (!measured.length || available === undefined) return;
   const bytes = measured.reduce((sum, a) => sum + a.evidence.reduce((n, e) => n + e.bytes!, 0), 0);
-  const total = (run.demonstration ? 1 : 2) + run.limits.scoredAttempts + (run.limits.maxFollowUps ?? 1);
+  const trial = run.input.mode === 'independent' || run.input.mode === 'directed';
+  const total = run.limits.scoredAttempts + (trial ? 0 : (run.demonstration ? 1 : 2) + (run.limits.maxFollowUps ?? 1));
   const remaining = Math.max(0, total - finished.length) * (bytes / measured.length);
   return { remaining, available, low: remaining > 0 && remaining * 1.2 > available };
 }
 
 /** One invocation owns its counters, including concurrent plays and any reporting retry. */
-export async function withRunMetrics(
-  bridge: ControllerBridge, inference: InferenceAdapter, options: RunOptions,
-  run: (bridge: ControllerBridge, model: InferenceAdapter, options: RunOptions) => Promise<RunRecord>,
+export async function withRunMetrics<T extends Pick<ControllerBridge,
+  'readHostCounters' | 'capture' | 'execute' | 'closeAttempt' | 'loadRun' | 'saveRun'>>(
+  bridge: T, inference: InferenceAdapter, options: RunOptions,
+  run: (bridge: T, model: InferenceAdapter, options: RunOptions) => Promise<RunRecord>,
   operation: 'start' | 'retry' | 'brief',
 ): Promise<RunRecord> {
   const startedAt = performance.now();
@@ -125,6 +128,15 @@ export async function withRunMetrics(
                 usage.metered++;
                 usage.inputTokens += tokens;
               }
+            }, event => {
+              if (!open) return;
+              const sdk = metrics.sdkCalls ??= { started: 0, failed: 0, cancelled: 0, cloud: 0, device: 0, unknown: 0,
+                inputMetered: 0, outputMetered: 0, inputTokens: 0, outputTokens: 0 };
+              if (event.status === 'returned') {
+                sdk[event.source ?? 'unknown']++;
+                if (event.inputTokens !== undefined) { sdk.inputMetered++; sdk.inputTokens += event.inputTokens; }
+                if (event.outputTokens !== undefined) { sdk.outputMetered++; sdk.outputTokens += event.outputTokens; }
+              } else sdk[event.status]++;
             });
           } finally {
             if (open && request.purpose === 'play' && !signal?.aborted) recordTiming(metrics, 'generation', performance.now() - start);
@@ -152,12 +164,16 @@ export async function withRunMetrics(
     },
   };
   function snapshot(record: RunRecord) {
+    // Count evidence by checkpoint, so retries and repeated close calls cannot inflate the total.
+    const files = record.attempts.flatMap(a => a.evidence);
+    metrics.evidenceBytes = files.length && files.every(file => file.bytes !== undefined)
+      ? files.reduce((sum, file) => sum + file.bytes!, 0) : undefined;
     const current = currentMetrics();
     current.decisionTimeouts = record.attempts.reduce((sum, attempt) => sum + (attempt.decisionTimeouts ?? 0), 0);
     metrics.decisionTimeouts = current.decisionTimeouts;
     return { ...record, metrics: current };
   }
-  const measuredBridge: ControllerBridge = {
+  const measuredBridge: T = {
     ...bridge,
     async capture(id) {
       const frame = await bridge.capture(id);
@@ -170,6 +186,12 @@ export async function withRunMetrics(
       recordTiming(metrics, 'targetCheck', result.targetCheckMs);
       recordTiming(metrics, 'dispatch', result.dispatchMs);
       return result;
+    },
+    async closeAttempt(id) {
+      const start = performance.now();
+      const video = await bridge.closeAttempt(id);
+      if (video) recordTiming(metrics, 'recordingFlush', performance.now() - start);
+      return video;
     },
     async loadRun(id) {
       const record = await bridge.loadRun(id);

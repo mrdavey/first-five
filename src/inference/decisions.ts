@@ -2,7 +2,7 @@ import { gameActionSchema } from '../contracts/index.ts';
 import type {
   ControllerBridge, DecisionObserver, GameAction, InferenceRequest, VisibleControl,
 } from '../contracts/index.ts';
-import { findStartControl, isCanvasMenuCaption, visibleGameKeys } from '../game-controls.ts';
+import { findStartControl, isCanvasMenuCaption, visibleGameKeys, visibleMotion } from '../game-controls.ts';
 import { styleInstruction } from '../campaign/player-style.ts';
 import { untilAborted } from '../campaign/model.ts';
 
@@ -44,6 +44,15 @@ function candidates(input: Play['input'], targets: VisibleControl[]) {
       description: 'Click ' + JSON.stringify(label.slice(0, 90)) + ' ' + (color ?? '') +
         ' at ' + Math.round(x * 100) + '% across, ' + Math.round(y * 100) + '% down.' });
   }
+  const path = !entry && visibleMotion([...(input.visibleText ?? []), input.instructions ?? ''], targets);
+  if (path) {
+    const taught = input.moves?.find(m => m.action.type === path.action.type)?.action;
+    if (taught?.type === 'move' || taught?.type === 'drag') {
+      path.action.durationMs = taught.durationMs;
+      path.action.samples = taught.samples;
+    }
+    add(path);
+  }
   const known = input.progression?.controls ?? input.knowledge?.keys ??
     visibleGameKeys([input.instructions ?? '', ...(input.visibleText ?? []), ...(input.knowledge?.controls ?? [])]);
   const offered = new Set<string>();
@@ -71,6 +80,7 @@ export function reviewPreviousMove({ history, progression, scenario, instruction
   const previous = history.at(-2);
   const singleInput = /\bonce\b|\b(?:a single|one) (?:click|tap|key press|keystroke)\b/i;
   return last.result !== 'applied' || singleInput.test(scenario.description + ' ' + (instructions ?? '')) ||
+    last.action.type === 'drag' || last.action.type === 'move' ||
     (!progression && (last.action.type === 'click' || last.action.type === 'scroll')) ||
     last.observedChange === 'The captured image matched the previous frame.' ||
     (previous?.inference.playMode === mode && JSON.stringify(previous.action) === JSON.stringify(last.action));
@@ -128,6 +138,9 @@ export async function selectDecision(
     state, advance: false, then: 'observe', seen: '', expect: expectedChange.slice(0, 200),
     move: action.type === 'key' ? action.key : action.type,
     ...(action.type === 'click' && { x: action.x, y: action.y }),
+    ...((action.type === 'move' || action.type === 'drag') && {
+      x: action.x, y: action.y, toX: action.toX, toY: action.toY, durationMs: action.durationMs, samples: action.samples,
+    }),
     ...(action.type === 'key' && { holdMs: action.holdMs }),
   };
 }

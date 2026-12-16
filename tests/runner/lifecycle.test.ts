@@ -40,13 +40,14 @@ async function fixture(t: TestContext, holdNavigation = false) {
       for (const listener of listeners.get(event) ?? []) listener(...args);
     },
     url: () => input.gameUrl,
+    viewportSize: () => null,
     isClosed: () => false,
     async goto() {
       navigated = true;
       navigating.resolve();
       if (holdNavigation) await navigation.promise;
     },
-    evaluate: (fn: { name: string }) => Promise.resolve(fn.name === 'readGameInterface' ? { controls: [], hasCanvas: false } : webglAvailable),
+    evaluate: (fn: { name: string }) => Promise.resolve(fn.name === 'readGameInterface' ? { controls: [], hasCanvas: false } : fn.name === 'watchFocus' ? undefined : webglAvailable),
     mouse: {
       move() { calls.push('point'); },
       down({ button }: { button: string }) { calls.push('down ' + button); mousePressed.resolve(); },
@@ -255,6 +256,6 @@ test('a pointer hold releases on completion and cancellation, before final evide
     if (stop) await runner.closeAttempt(input.attemptId);
     assert.equal((await execute).result, stop ? 'cancelled' : 'applied');
     await runner.closeAttempt(input.attemptId);
-    assert.deepEqual(calls, ['paint', 'frame', 'point', 'down left', 'up left', 'frame', 'flush', 'close']);
+    assert.deepEqual(calls, ['paint', 'frame', 'frame', 'point', 'down left', 'up left', 'frame', 'flush', 'close']);
   }
 });

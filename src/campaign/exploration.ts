@@ -1,5 +1,5 @@
 import { reviewForStall } from './stall.ts';
-import { formatGameAction } from '../game-controls.ts';
+import { actionHint } from '../game-controls.ts';
 import type { ActionLesson, AttemptRecord, EventId, Scenario } from '../contracts/index.ts';
 
 // A visual model often describes a HUD value as a whole sentence ("The game is active,
@@ -45,7 +45,7 @@ export function actionLessons(attempt: AttemptRecord): ActionLesson[] {
     const input = event.action.type === 'click' ?
       [event.action.button && event.action.button !== 'left' ? event.action.button : '', 'click',
         event.targetCaption ?? 'a visible target', event.action.holdMs ? '(hold ' + event.action.holdMs + ' ms)' : ''].filter(Boolean).join(' ') :
-      event.action.type === 'scroll' ? 'scroll the current view' : formatGameAction(event.action);
+      event.action.type === 'scroll' ? 'scroll the current view' : actionHint(event.action);
     const lesson = { landmark, input, consequence: consequence.slice(0, 160), kind,
       eventId: event.id, beforeObservationId: event.beforeObservationId, afterObservationId: event.afterObservationId } satisfies ActionLesson;
     known.set(JSON.stringify([landmarkKey(landmark), input, landmarkKey(consequence)]), lesson);

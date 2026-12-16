@@ -248,6 +248,7 @@ export const REPEATED_CONTROL_EXAMPLE = {
 
 /** Two taught keys may be held together for one bounded gameplay action. */
 export const COMBINED_INPUT_EXAMPLE = { type: 'key', key: 'ArrowRight', withKey: 'Shift', holdMs: 320 } as const;
+export const DRAG_EXAMPLE = { type: 'drag', x: 0.2, y: 0.4, toX: 0.8, toY: 0.6, durationMs: 300, samples: 12 } as const;
 
 /** The local model selects concise, evidence-backed facts after the detailed report is validated. */
 export const REPORT_BRIEF_EXAMPLE: NonNullable<NonNullable<RunRecord['report']>['brief']> = {

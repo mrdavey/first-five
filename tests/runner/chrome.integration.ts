@@ -950,7 +950,6 @@ test('play reads visible instructions, holds two keys together and re-observes a
     const old = next.visibleControls!.find(c => c.label === 'Beacon')!;
     assert.equal(old.color, 'blue', 'ground control appearance in actual visible pixels');
     await browser.contexts()[0]!.pages()[0]!.getByRole('button', { name: 'Beacon' }).evaluate((button: HTMLElement) => { button.style.left = '500px'; });
-    await delay(425);
     assert.equal((await apply(next, { type: 'click', x: old.x, y: old.y })).result, 'stale');
     const fresh = await runner.capture(attemptId);
     const target = fresh.visibleControls!.find(c => c.label === 'Beacon')!;
@@ -1176,4 +1175,155 @@ test('a context policy can supply an offline game to attempts and demonstrations
   assert.ok(frame);
   looksLike(await pixel(page, 'data:image/jpeg;base64,' + frame.jpeg), colors.fresh);
   await call(page, 'closeDemo', id);
+});
+
+test('Chrome checks both drag endpoints, scales to resized frames and releases interrupted input', { timeout: 30_000 }, async t => {
+  const { ChromeRunner } = await import('../../src/runner/browser.ts');
+  const { visibleMotion } = await import('../../src/game-controls.ts');
+  const html = await readFile(new URL('../fixtures/drag/index.html', import.meta.url), 'utf8');
+  const gameUrl = await serve(t, (_, response) => response.writeHead(200, { 'content-type': 'text/html' }).end(html)) + '/?seed=1';
+  const root = await mkdtemp(join(tmpdir(), 'first-five-path-'));
+  const browser = await chromium.launch({ channel: 'chrome' });
+  const runner = new ChromeRunner(browser, root);
+  t.after(async () => { await runner.shutdown(); await browser.close(); await rm(root, { recursive: true, force: true }); });
+  const attemptId = createId('attempt'), runId = createId('run');
+  await runner.openAttempt({ attemptId, runId, gameUrl, viewport: { width: 640, height: 450 } });
+  const page = browser.contexts()[0]!.pages()[0]!;
+  const capture = () => runner.capture(attemptId);
+  const apply = (frame: CapturedObservation, action: GameAction) => runner.execute({
+    attemptId, actionId: createId('action'), beforeObservationId: frame.observation.id, action,
+  });
+  const path = (frame: CapturedObservation) => {
+    const motion = visibleMotion(frame.visibleText!, frame.visibleControls!);
+    assert.ok(motion?.action.type === 'drag');
+    return motion.action;
+  };
+  const first = await capture();
+  assert.equal(first.observation.width, 640);
+  await page.locator('#dock').evaluate(node => { node.style.left = '56%'; });
+  assert.equal((await apply(first, path(first))).result, 'stale', 'destination moved');
+  const second = await capture();
+  await page.locator('#tile').evaluate(node => { node.style.top = '80%'; });
+  assert.equal((await apply(second, path(second))).result, 'stale', 'source moved');
+  const third = await capture();
+  await page.setViewportSize({ width: 800, height: 500 });
+  assert.equal((await apply(third, path(third))).result, 'stale', 'viewport changed');
+  const resized = await capture();
+  assert.equal(resized.observation.width, 800);
+  assert.equal((await apply(resized, { ...path(resized), type: 'move' })).result, 'applied');
+  assert.equal(await page.getByRole('status').textContent(), '', 'movement never presses a button');
+  const next = await capture();
+  assert.equal((await apply(next, path(next))).result, 'applied');
+  assert.ok((await capture()).visibleText?.includes('Goal reached'));
+  await page.evaluate(() => {
+    const keys = new Set<string>();
+    window.onkeydown = e => { keys.add(e.key); document.title = [...keys].join(' '); };
+    window.onkeyup = e => { keys.delete(e.key); document.title = [...keys].join(' '); };
+  });
+  const held = apply(await capture(), { type: 'key', key: 'ArrowRight', withKey: 'Shift', holdMs: 750 });
+  await page.waitForFunction(() => document.title === 'Shift ArrowRight');
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  assert.equal((await held).result, 'cancelled');
+  assert.equal(await page.title(), '', 'both keys released');
+  for (const interruption of ['blur', 'stop']) {
+    const frame = await capture();
+    const drag = apply(frame, { ...path(frame), durationMs: 2000 });
+    await page.getByText('Carrying').waitFor({ timeout: 4_000 });
+    if (interruption === 'blur') await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    else await runner.closeAttempt(attemptId);
+    assert.equal((await drag).result, 'cancelled');
+    if (interruption === 'blur') assert.equal(await page.getByRole('status').textContent(), 'Released');
+  }
+  const journal = (await readFile(join(root, runId, attemptId + '.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(journal.slice(-3).map(item => item.type), ['action', 'frame', 'close']);
+  assert.equal(journal.at(-2).afterActionId, journal.at(-3).actionId);
+  assert.ok(journal.at(-1).video.bytes > 0);
+});
+
+test('demonstrations retain bounded movement, drags and chords without turning a cancelled path into a click', async t => {
+  const html = await readFile(new URL('../fixtures/drag/index.html', import.meta.url), 'utf8');
+  const url = await serve(t, (_, response) => response.writeHead(200, { 'content-type': 'text/html' }).end(html));
+  const demo = createDemoRunner();
+  t.after(() => demo.shutdown());
+  const id = 'motion';
+  await demo.openDemo(id, url + '/?seed=1', false);
+  const pointer = (phase: 'move' | 'down' | 'up', x: number, y: number) =>
+    demo.demoInput(id, { type: 'pointer', button: 'left', phase, x, y });
+  await pointer('move', .1, .1);
+  await pointer('move', .2, .52);
+  await pointer('down', .2, .52);
+  await pointer('move', .5, .55);
+  await pointer('up', .8, .58);
+  await pointer('down', .2, .52);
+  await demo.demoInput(id, { type: 'release' });
+  for (const key of ['Shift', 'ArrowRight']) await demo.demoInput(id, { type: 'key', key, down: true });
+  const recording = await demo.finishDemo(id);
+  assert.ok(!recording.actions.some(a => a.type === 'click'));
+  assert.ok(recording.actions.some(a => a.type === 'move' && a.toX === .2));
+  assert.ok(recording.actions.some(a => a.type === 'key' && a.withKey === 'Shift' && a.holdMs));
+  const drag = recording.examples.find(e => e.action.type === 'drag')?.action;
+  assert.ok(drag?.type === 'drag' && drag.x === .2 && drag.toX === .8 && drag.samples === 2 && drag.durationMs > 0);
+});
+
+test('seeded drag campaigns preserve reach, input timing and evidence with solo, fixed and Auto workers', { timeout: 300_000 }, async t => {
+  const { ChromeRunner } = await import('../../src/runner/browser.ts');
+  const { visibleMotion } = await import('../../src/game-controls.ts');
+  const { withRunMetrics } = await import('../../src/controller/metrics.ts');
+  const { createBridgeClient } = await import('../../src/controller/bridge.ts');
+  const { dispatchCommand } = await import('../../src/runner/bridge.ts');
+  const { createCampaign } = await import('../../src/campaign/index.ts');
+  const { decisionDelays, resolveReplayEvidence } = await import('../../src/contracts/index.ts');
+  const { p95 } = await import('../../src/investigator/performance.ts');
+  const html = await readFile(new URL('../fixtures/drag/index.html', import.meta.url), 'utf8');
+  let seed = 0;
+  const gameUrl = await serve(t, (request, response) => {
+    if (request.url !== '/') return response.writeHead(404).end();
+    response.writeHead(200, { 'content-type': 'text/html' }).end(html.replace('Math.floor(Math.random() * 1000000)', String(++seed)));
+  });
+  const root = await mkdtemp(join(tmpdir(), 'first-five-profile-'));
+  const browser = await chromium.launch({ channel: 'chrome' });
+  const runner = new ChromeRunner(browser, root);
+  const store = new LocalRunStore(root);
+  t.after(async () => { store.close(); await runner.shutdown(); await browser.close(); await rm(root, { recursive: true, force: true }); });
+  const bridge = createBridgeClient((async (request: BridgeRequest) => dispatchCommand(request, runner, store)) as
+    Parameters<typeof createBridgeClient>[0]);
+  const count = process.env.FIRST_FIVE_LONG_PROFILE === '1' ? 30 : 3;
+  for (const concurrency of [1, 2, 'auto'] as const) {
+    seed = 0;
+    const run = await withRunMetrics(bridge, {
+      async prepareDevice() { return { state: 'ready' }; },
+      async generate(request) {
+        assert.equal(request.purpose, 'play');
+        const path = visibleMotion(request.input.visibleText!, request.input.visibleControls!);
+        assert.ok(path);
+        return { output: { type: 'act', action: path.action, expectedChange: 'Deliver the tile.' },
+          trace: { route: request.route, source: 'device', durationMs: 0 } };
+      },
+    }, { signal: new AbortController().signal }, (ports, inference, options) =>
+      createCampaign({ runner: ports, inference, store: ports, hasComputeHeadroom: ports.hasComputeHeadroom })
+        .start({ mode: 'independent', gameUrl, limits: { concurrency, scoredAttempts: count, maxDecisionsPerAttempt: 2 } }, options), 'start');
+    const saved = await store.loadRun(run.id);
+    assert.ok(saved && saved.phase === 'completed', saved?.failure?.message);
+    const latencies = saved.attempts.flatMap(a => decisionDelays(a).model);
+    const reached = saved.attempts.filter(a => a.outcome?.stopReason === 'completed');
+    const metrics = saved.metrics!;
+    t.diagnostic(JSON.stringify({ concurrency, reached: reached.length, count, p95InputMs: p95(latencies),
+      runnerRss: metrics.peakRunnerRss, hostMemory: metrics.peakHostMemory, bytes: metrics.evidenceBytes,
+      p95StageMs: Object.fromEntries(Object.entries(metrics.timings!).map(([stage, samples]) => [stage, p95(samples)])) }));
+    assert.equal(seed, count);
+    assert.equal(reached.length, count);
+    assert.equal(latencies.length, count);
+    assert.equal(metrics.timings?.recordingFlush?.length, count);
+    assert.equal(metrics.timings?.targetCheck?.length, count);
+    assert.ok(metrics.peakHostMemory && metrics.peakRunnerRss);
+    assert.equal(metrics.evidenceBytes, reached.flatMap(a => a.evidence).reduce((sum, e) => sum + e.bytes!, 0));
+    for (const attempt of reached) {
+      assert.equal(attempt.events.length, 1);
+      const event = attempt.events[0]!;
+      assert.equal(event.action.type, 'drag');
+      const replay = resolveReplayEvidence(saved, event.id);
+      assert.ok(replay?.before.bytes && replay.after.bytes && replay.video.bytes);
+      assert.equal(replay.attemptId, attempt.id);
+    }
+  }
 });

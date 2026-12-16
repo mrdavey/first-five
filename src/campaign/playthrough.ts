@@ -1,6 +1,6 @@
 import { branchMap, landmarkKey } from './exploration.ts';
 import { describeStall, reviewForStall } from './stall.ts';
-import { findStartControl, GUIDE_CAPTION, TRAINING_CAPTION, isCanvasMenuCaption, formatGameAction, visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
+import { findStartControl, GUIDE_CAPTION, TRAINING_CAPTION, isCanvasMenuCaption, actionHint, visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
 import { evaluateObjectives, ownedObservations, isRecoveryCaption, INPUT_LIMITS } from '../contracts/index.ts';
 import type { ActionEvent, AttemptRecord, CapturedObservation, GameAction, InferenceRequest, PlayIntent, RunRecord, Scenario, ScenarioDraft, ScreenQuote } from '../contracts/index.ts';
 
@@ -197,7 +197,7 @@ export function planContext(run: RunRecord, count: number) {
     observed: bounded(outcomeSignature(attempt) ?? attempt.outcome!.observedOutcome),
     milestone: attempt.checkpoint?.scene,
     inputs: [...new Set(attempt.events.filter(e => e.result === 'applied' && e.action.type !== 'wait')
-      .map(e => e.action.type === 'click' ? 'click a visible target' : formatGameAction(e.action)))].slice(-8),
+      .map(e => e.action.type === 'click' ? 'click a visible target' : actionHint(e.action)))].slice(-8),
   }));
   const byId = new Map(finished.map(a => [a.id, a]));
   const revisited = new Set(assigned.flatMap(s => {

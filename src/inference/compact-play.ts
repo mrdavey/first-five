@@ -1,4 +1,6 @@
-import type { GameAction, InferenceRequest, VisibleControl } from '../contracts/index.ts';
+import { callModel } from './binding.ts';
+import { visibleMotion } from '../game-controls.ts';
+import type { GameAction, InferenceRequest, SdkCallObserver, VisibleControl } from '../contracts/index.ts';
 import type { GenerativeModelLike, ModelPart } from './binding.ts';
 
 type PlayRequest = Extract<InferenceRequest, { purpose: 'play' }>;
@@ -11,7 +13,7 @@ export function isContextLimit(error: unknown) {
 /** Retry the same decision with one bounded choice. No free-form output can consume the new session. */
 export async function recoverPlayDecision(
   request: PlayRequest, targets: VisibleControl[], frame: ModelPart,
-  localModel: (schema: object) => GenerativeModelLike, signal?: AbortSignal,
+  localModel: (schema: object) => GenerativeModelLike, signal?: AbortSignal, onSdkCall?: SdkCallObserver,
 ) {
   const { input } = request;
   const choices = new Map<string, GameAction>([['wait', { type: 'wait', durationMs: 400 }]]);
@@ -21,6 +23,8 @@ export async function recoverPlayDecision(
   for (const [index, target] of targets.slice(0, 12).entries()) {
     choices.set('target ' + (index + 1) + ' ' + target.label.slice(0, 36), { type: 'click', x: target.x, y: target.y });
   }
+  const motion = visibleMotion([...(input.visibleText ?? []), input.instructions ?? ''], targets);
+  if (motion) choices.set(motion.description, motion.action);
   const goal = (input.progression?.followUpTarget || input.progression?.objective || input.scenario.description).slice(0, 200);
   const evidence = (input.visibleText ?? []).join(' · ').slice(0, 420);
   for (const mode of ['visual', 'text'] as const) {
@@ -45,7 +49,7 @@ export async function recoverPlayDecision(
     const parts = mode === 'visual' ? [{ text: prompt }, frame] : [{ text: prompt }];
     let result;
     try {
-      result = await localModel(schema).generateContent(parts, { signal });
+      result = await callModel(localModel(schema), parts, signal, onSdkCall);
     } catch (error) {
       signal?.throwIfAborted();
       if (mode === 'visual' && isContextLimit(error)) continue;
@@ -65,6 +69,9 @@ export async function recoverPlayDecision(
     const output = input.progression ? {
       state: reply.state, move: action.type === 'key' ? action.key : action.type, then: 'observe', advance: false, seen: '', expect: '',
       ...(action.type === 'click' && { x: action.x, y: action.y }),
+      ...((action.type === 'move' || action.type === 'drag') && {
+        x: action.x, y: action.y, toX: action.toX, toY: action.toY, durationMs: action.durationMs, samples: action.samples,
+      }),
     } : { type: 'act', action, expectedChange: input.scenario.observableOutcome };
     return { output, contextRecovery: mode };
   }

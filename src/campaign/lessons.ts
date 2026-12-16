@@ -24,7 +24,8 @@ export function priorPlays(run: RunRecord, target: Scenario): PriorPlay[] {
       attemptId: attempt.id,
       scenario: scenario.description.slice(0, 160),
       observed: (outcome.stopReason === 'decision-limit' ? event!.observedChange! : outcome.observedOutcome).slice(0, 220),
-      ...(event ? { action: event.action, change: event.observedChange!.slice(0, 160) } : {}),
+      ...(event && { change: event.observedChange!.slice(0, 160) }),
+      ...(event && event.action.type !== 'move' && event.action.type !== 'drag' && { action: event.action }),
     };
     const words = keywords(lesson.scenario + ' ' + lesson.observed);
     const overlap = [...goals].filter(word => words.has(word)).length;

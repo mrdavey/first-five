@@ -74,8 +74,40 @@ export function visibleGameKeys(lines: readonly string[]): string[] {
   return [...keys];
 }
 
+export function motionInstruction(line: string) {
+  return /\b(?:drag|swipe|move (?:the )?(?:mouse|pointer|cursor))\b/i.test(line);
+}
+
+/** Use unique, current captions only. Ambiguous paths require the full visual player. */
+export function visibleMotion(lines: readonly string[], controls: VisibleControl[]) {
+  const matchControl = (label: string) => {
+    const matches = controls.filter(c => c.label.trim().toLowerCase() === label.trim().toLowerCase());
+    return matches.length === 1 ? matches[0] : undefined;
+  };
+  for (const line of lines) {
+    const path = line.match(/\b(drag|swipe|move (?:the )?(?:mouse|pointer|cursor)) (?:from )?(?:the )?(.+?) (?:to|onto|into) (?:the )?([^.!?]+)[.!?]?$/i);
+    if (!path) continue;
+    const from = matchControl(path[2]!), to = matchControl(path[3]!);
+    if (!from || !to || from === to) continue;
+    const type = /^move/i.test(path[1]!) ? 'move' : 'drag';
+    const action: Extract<GameAction, { type: 'move' | 'drag' }> = { type, x: from.x, y: from.y, toX: to.x, toY: to.y, samples: 12, durationMs: 300 };
+    return { action, description: path[0] };
+  }
+}
+
+export function actionHint(action: GameAction) {
+  return action.type === 'drag' || action.type === 'move'
+    ? `${action.type} between visible targets (${action.durationMs} ms)` : formatGameAction(action);
+}
+
 export function formatGameAction(action: GameAction): string {
   switch (action.type) {
+    case 'move':
+    case 'drag': {
+      const point = (x: number, y: number) => `(${Math.round(x * 100)}%, ${Math.round(y * 100)}%)`;
+      const verb = action.type === 'move' ? 'Move pointer' : action.button && action.button !== 'left' ? `Drag (${action.button})` : 'Drag';
+      return `${verb} from ${point(action.x, action.y)} to ${point(action.toX, action.toY)} in ${action.durationMs} ms`;
+    }
     case 'key': {
       const keys = action.withKey ? action.key + ' + ' + action.withKey : action.key;
       return action.holdMs

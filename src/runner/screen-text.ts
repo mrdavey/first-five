@@ -3,14 +3,14 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import Tesseract from 'tesseract.js';
 import { PNG } from 'pngjs';
-import { visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
+import { motionInstruction, visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
 import type { VisibleControl } from '../contracts/index.ts';
 
 const require = createRequire(import.meta.url);
 
 const guideNavigation = /^(?:back|skip tutorial|exit tutorial|continue tutorial|next(?: page| step)?)$/i;
 function instruction(label: string) {
-  return visibleKeyLegend(label).length > 0 ||
+  return motionInstruction(label) || visibleKeyLegend(label).length > 0 ||
     (/\b(?:press|hold|tap|use|with|move|steer|keys?)\b/i.test(label) && visibleGameKeys([label]).length > 0);
 }
 
@@ -58,7 +58,7 @@ export class ScreenTextReader {
   private priorityWaiting = false;
 
   async read(png: Buffer, width: number, height: number, pixels?: PNG, priority = false): Promise<VisibleControl[] | undefined> {
-    const key = createHash('sha256').update(png).digest('hex');
+    const key = createHash('sha256').update([width, height].join(',')).update(png).digest('hex');
     const cached = this.cache.get(key);
     if (cached) return cached;
     if (this.active?.key === key) return this.active.captions.catch(() => undefined);

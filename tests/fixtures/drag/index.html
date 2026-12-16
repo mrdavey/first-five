@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Delivery</title>
+<style>
+  body { margin: 0; background: #112436; color: white; font: 18px system-ui; text-align: center; }
+  h1 { font-size: clamp(18px, 4vw, 32px); }
+  button { position: absolute; translate: -50% -50%; border: 0; padding: 0; width: min(22vw, 120px);
+    aspect-ratio: 1; border-radius: 20%; font: bold 18px system-ui; touch-action: none; }
+  #tile { background: #fed776; cursor: grab; }
+  #dock { background: #09645a; color: white; border: 3px dashed #55ebc2; }
+</style>
+<h1>Drag Tile to Dock.</h1>
+<p role="status"></p>
+<button id="tile">Tile</button><button id="dock">Dock</button>
+<script>
+  const seed = Number(new URLSearchParams(location.search).get('seed') ?? Math.floor(Math.random() * 1000000));
+  const tile = document.querySelector('#tile');
+  const dock = document.querySelector('#dock');
+  const statusLine = document.querySelector('p');
+  tile.style.left = seed % 2 ? '20%' : '80%';
+  dock.style.left = seed % 2 ? '80%' : '20%';
+  tile.style.top = (45 + seed * 7 % 26) + '%';
+  dock.style.top = (45 + seed * 13 % 26) + '%';
+  let held = false, moved = false;
+  tile.onpointerdown = e => {
+    if (e.button !== 0) return;
+    held = true;
+    moved = false;
+    tile.setPointerCapture(e.pointerId);
+    statusLine.textContent = 'Carrying';
+  };
+  tile.onpointermove = e => {
+    if (held && (e.buttons & 1)) moved = true;
+  };
+  tile.onpointerup = e => {
+    if (!held) return;
+    held = false;
+    statusLine.textContent = moved && document.elementFromPoint(e.clientX, e.clientY) === dock ? 'Goal reached' : 'Released';
+  };
+</script>

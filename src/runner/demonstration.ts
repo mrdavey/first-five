@@ -20,6 +20,9 @@ async function openGame(gameUrl: string, sound = true, env?: NodeJS.ProcessEnv, 
     const page = await context.newPage();
     const state = new Recording(page);
     await restrictGamePage(page, new URL(gameUrl).origin, () => { void page.close().catch(() => {}); });
+    page.on('framenavigated', frame => {
+      if (frame === page.mainFrame()) void state.input({ type: 'release' }).catch(() => {});
+    });
     await page.goto(gameUrl, { waitUntil: 'domcontentloaded' });
     await page.screencast.start({ size: viewport, fps: 24, quality: 75, onFrame: ({ data }) => {
       state.receiveFrame(data.toString('base64'));
@@ -33,12 +36,17 @@ async function openGame(gameUrl: string, sound = true, env?: NodeJS.ProcessEnv, 
   }
 }
 
+type Point = { x: number; y: number };
+type Path = { start: Point; end: Point; before: string; at: number; samples: number };
+type Button = 'left' | 'middle' | 'right';
+
 class Recording {
   page: Page;
   frame = '';
   sequence = 0;
   held = new Map<string, { at: number; action: Extract<GameAction, { type: 'key' }> }>();
-  buttons = new Map<'left' | 'middle' | 'right', { at: number; moved: boolean; action: Extract<GameAction, { type: 'click' }> }>();
+  buttons = new Map<Button, Path>();
+  hover?: Path;
   actions = new Map<string, GameAction>();
   examples: DemoCapture['examples'] = [];
   pending?: { action: GameAction; before: string; at: number; after?: string };
@@ -60,7 +68,7 @@ class Recording {
     this.pending = undefined;
     const example = { action, before: jpeg(before), after: jpeg(after) };
     const match = this.examples.findIndex(item => action.type === 'key' && item.action.type === 'key' &&
-      item.action.key === action.key && Boolean(item.action.holdMs) === Boolean(action.holdMs));
+      item.action.key === action.key && item.action.withKey === action.withKey && Boolean(item.action.holdMs) === Boolean(action.holdMs));
     if (match >= 0) this.examples.splice(match, 1);
     // Keep the opening and recent distinct interactions without growing with play duration.
     if (this.examples.length === 8) this.examples.splice(1, 1);
@@ -68,7 +76,7 @@ class Recording {
   }
 
   remember(action: GameAction, before: string) {
-    const signature = action.type === 'key' ? action.key : JSON.stringify(action);
+    const signature = action.type === 'key' ? [action.key, action.withKey].join('+') : JSON.stringify(action);
     this.actions.delete(signature);
     this.actions.set(signature, action);
     // Bound coordinate-heavy games while retaining the most recent distinct inputs.
@@ -82,45 +90,77 @@ class Recording {
     if (!held) return;
     await this.page.keyboard.up(key);
     this.held.delete(key);
-    const ms = Math.min(750, Math.max(1, Math.round(performance.now() - held.at)));
-    if (ms >= 100) held.action.holdMs = ms;
+    const ms = Math.min(INPUT_LIMITS.holdMs, Math.max(1, Math.round(performance.now() - held.at)));
+    if (ms >= 100 || held.action.withKey) held.action.holdMs = ms;
   }
 
-  async releaseButton(button: 'left' | 'middle' | 'right') {
+  rememberPath(path: Path, button?: Button) {
+    const { start, end, before, samples, at } = path;
+    const ms = Math.max(1, Math.round(performance.now() - at));
+    if (Math.hypot(end.x - start.x, end.y - start.y) < 0.02) {
+      if (button) this.remember({ type: 'click', ...start, button,
+        ...(ms >= 220 && { holdMs: Math.min(ms, INPUT_LIMITS.holdMs) }) }, before);
+      return;
+    }
+    const motion = { ...start, toX: end.x, toY: end.y, durationMs: Math.min(ms, INPUT_LIMITS.motionMs),
+      samples: Math.min(INPUT_LIMITS.samples, Math.max(1, samples)) };
+    this.remember(button ? { type: 'drag', ...motion, button } : { type: 'move', ...motion }, before);
+  }
+
+  async releaseButton(button: Button, completed = false) {
     const held = this.buttons.get(button);
     if (!held) return;
-    await this.page.mouse.up({ button });
     this.buttons.delete(button);
-    const ms = Math.round(performance.now() - held.at);
-    if (!held.moved && ms >= 220) held.action.holdMs = Math.min(INPUT_LIMITS.holdMs, ms);
+    await this.page.mouse.up({ button });
+    if (completed) this.rememberPath(held, button);
+  }
+
+  async releaseAll() {
+    const results = await Promise.allSettled([
+      ...[...this.held.keys()].map(key => this.releaseKey(key)),
+      ...[...this.buttons.keys()].map(button => this.releaseButton(button)),
+    ]);
+    const error = results.find(result => result.status === 'rejected');
+    if (error) throw error.reason;
   }
 
   async input(input: DemoInput) {
     const { keyboard, mouse } = this.page;
+    if (this.hover && (input.type !== 'pointer' || input.phase !== 'move')) {
+      this.rememberPath(this.hover);
+      this.hover = undefined;
+    }
     if (input.type === 'release') {
-      for (const key of this.held.keys()) await this.releaseKey(key);
-      for (const button of this.buttons.keys()) await this.releaseButton(button);
+      await this.releaseAll();
     } else if (input.type === 'key') {
       if (input.down && !this.held.has(input.key)) {
-        const action = { type: 'key', key: input.key } as const;
+        const partner = this.held.size === 1 ? this.held.keys().next().value : undefined;
+        const action = { type: 'key', key: input.key, ...(partner && partner.toLowerCase() !== input.key.toLowerCase()
+          ? { withKey: partner, holdMs: 1 } : {}) } as const;
         this.remember(action, this.frame);
         this.held.set(input.key, { at: performance.now(), action });
         await keyboard.down(input.key);
       } else if (!input.down) await this.releaseKey(input.key);
     } else {
+      const point = { x: input.x, y: input.y };
+      const path = () => ({ start: point, end: point, at: performance.now(), samples: 0, before: this.frame });
+      if (!this.buttons.size && input.type === 'pointer' && input.phase === 'move') {
+        const hover = this.hover ??= path();
+        hover.end = point;
+        hover.samples++;
+      }
       for (const held of this.buttons.values()) {
-        if (Math.hypot(input.x - held.action.x, input.y - held.action.y) > 0.02) held.moved = true;
+        held.end = point;
+        held.samples++;
       }
       await mouse.move(input.x * (viewport.width - 1), input.y * (viewport.height - 1));
       if (input.type === 'scroll') {
         this.remember(input, this.frame);
         await mouse.wheel(input.deltaX, input.deltaY);
       } else if (input.phase === 'down' && !this.buttons.has(input.button)) {
-        const action = { type: 'click', x: input.x, y: input.y, button: input.button } as const;
-        this.remember(action, this.frame);
-        this.buttons.set(input.button, { at: performance.now(), moved: false, action });
+        this.buttons.set(input.button, path());
         await mouse.down({ button: input.button });
-      } else if (input.phase === 'up') await this.releaseButton(input.button);
+      } else if (input.phase === 'up') await this.releaseButton(input.button, true);
     }
   }
 }
@@ -136,7 +176,9 @@ export function createDemoRunner(env?: NodeJS.ProcessEnv, policy?: GamePolicy): 
     const pending = sessions.get(id);
     sessions.delete(id);
     const game = await pending?.catch(() => undefined);
-    await game?.browser.close();
+    if (game) {
+      try { await game.state.releaseAll(); } finally { await game.browser.close(); }
+    }
   }
   return {
     async openDemo(id, url, sound) {
@@ -150,7 +192,11 @@ export function createDemoRunner(env?: NodeJS.ProcessEnv, policy?: GamePolicy): 
       if (state.page.isClosed()) throw new Error('The game window closed.');
       return sequence === state.sequence ? null : { sequence: state.sequence, jpeg: state.frame };
     },
-    async demoInput(id, input) { await (await session(id)).state.input(input); },
+    async demoInput(id, input) {
+      const { state } = await session(id);
+      try { await state.input(input); }
+      catch (error) { await state.releaseAll().catch(() => {}); throw error; }
+    },
     async finishDemo(id) {
       const { state } = await session(id);
       try {

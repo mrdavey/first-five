@@ -19,9 +19,13 @@ export interface ComputeSample {
   runnerRss: number;
 }
 
-export type TimingStage = 'capture' | 'ocr' | 'queue' | 'generation' | 'targetCheck' | 'dispatch' | 'checkpoint';
+export type TimingStage = 'capture' | 'ocr' | 'queue' | 'generation' | 'targetCheck' | 'dispatch' | 'checkpoint' | 'recordingFlush';
 
 export interface RunMetrics {
+  sdkCalls?: {
+    started: number; failed: number; cancelled: number; device: number; cloud: number; unknown: number;
+    inputMetered: number; outputMetered: number; inputTokens: number; outputTokens: number;
+  };
   decisions?: { selected: number; review: number; unavailable: number; metered: number; inputTokens: number;
     fallbackReasons?: Partial<Record<DecisionFailureReason, number>> };
   timings?: Partial<Record<TimingStage, number[]>>;
@@ -40,17 +44,20 @@ export interface RunMetrics {
   recentCompute: ComputeSample[];
   peakCpuPercent?: number;
   peakRunnerRss?: number;
+  peakHostMemory?: number;
+  /** Total bytes of recorded evidence at this checkpoint, if every file has a size. */
+  evidenceBytes?: number;
 }
 
 export function decisionDelays(attempt: AttemptRecord) {
   const seen = new Set<number>();
   const model: number[] = [], rule: number[] = [], inferenceMs: number[] = [];
   for (const event of attempt.events) {
+    if (event.result !== 'applied' || event.action.type === 'wait' || !Number.isFinite(event.observationToInputMs)) continue;
     if (event.decisionNumber !== undefined) {
       if (seen.has(event.decisionNumber)) continue;
       seen.add(event.decisionNumber);
     }
-    if (event.result !== 'applied' || event.action.type === 'wait' || !Number.isFinite(event.observationToInputMs)) continue;
     if (event.inference.source === 'rule') rule.push(event.observationToInputMs);
     else {
       model.push(event.observationToInputMs);

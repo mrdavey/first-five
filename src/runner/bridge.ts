@@ -2,7 +2,7 @@ import { cpus, freemem, totalmem } from 'node:os';
 import type { Page } from 'playwright';
 import { z } from 'zod';
 import {
-  CONTROLLER_BRIDGE_BINDING, CONTROLLER_BRIDGE_VERSION, demoInputSchema, gameActionSchema, gameUrlSchema, isRecordId, summarizeRun,
+  CONTROLLER_BRIDGE_BINDING, CONTROLLER_BRIDGE_VERSION, demoInputSchema, gameActionSchema, gameUrlSchema, isRecordId, summarizeRun, viewportSchema,
 } from '../contracts/index.ts';
 import type { AttemptId, AttemptRecord, BrowserRunner, ControllerBridge, DemoRunner, EvidenceReader, RunRecord, RunHistoryStore } from '../contracts/index.ts';
 import type { DecisionTransport } from './decisions.ts';
@@ -13,7 +13,8 @@ const recordId = <K extends Parameters<typeof isRecordId>[0]>(kind: K) =>
   z.custom<`${K}_${string}`>(id => isRecordId(kind, id), `Invalid ${kind} ID.`);
 const attemptId = recordId('attempt');
 const runId = recordId('run');
-const open = z.strictObject({ runId, attemptId, gameUrl: gameUrlSchema, sound: z.boolean().optional(), readResultScreen: z.boolean().optional() });
+const open = z.strictObject({ runId, attemptId, gameUrl: gameUrlSchema, viewport: viewportSchema.optional(),
+  sound: z.boolean().optional(), readResultScreen: z.boolean().optional() });
 const execute = z.strictObject({
   attemptId, actionId: recordId('action'), beforeObservationId: recordId('observation'), action: gameActionSchema,
 });

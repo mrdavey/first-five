@@ -71,6 +71,25 @@ export function timedGameplayClick(action: Extract<GameAction, { type: 'click' }
   return { ...action, holdMs: Math.max(1, Math.min(INPUT_LIMITS.holdMs, Math.round(exact ?? basis * factor))) };
 }
 
+/** Only adjust the timing of a path that the visual player has chosen again. */
+export function timedGameplayMotion(action: Extract<GameAction, { type: 'move' | 'drag' }>, style: PlayerStyle,
+  previous: AttemptRecord['events'][number] | undefined, frame: CapturedObservation, demonstrated: GameAction[], notes?: string) {
+  if (/\b\d+(?:\.\d+)?\s*(?:ms|milliseconds?|seconds?|s)\b/i.test([notes, ...(frame.visibleText ?? [])].join(' '))) return action;
+  const sameGesture = (a: GameAction) => a.type === action.type &&
+    (a.type !== 'drag' || action.type === 'drag' && (a.button ?? 'left') === (action.button ?? 'left'));
+  const last = previous?.action;
+  if (style === 'explorer' && previous?.result === 'applied' && previous.afterObservationId === frame.observation.id &&
+      previous.observedChange === 'The captured image matched the previous frame.' &&
+      last && (last.type === 'drag' || last.type === 'move') && sameGesture(last) &&
+      last.durationMs === action.durationMs && last.x === action.x && last.y === action.y && last.toX === action.toX && last.toY === action.toY) {
+    const basis = previous.dispatchMs ?? last.durationMs;
+    return { ...action, durationMs: Math.min(INPUT_LIMITS.motionMs, Math.max(1, Math.round(basis * 1.5))) };
+  }
+  const demo = demonstrated.find(sameGesture);
+  if (style === 'practiced' && (demo?.type === 'drag' || demo?.type === 'move')) return { ...action, durationMs: demo.durationMs };
+  return action;
+}
+
 /** The runner's bounded luminance samples also work when the controller has no image decoder. */
 export function sampledSceneChange(before?: string, after?: string) {
   const size = GRID_WIDTH * GRID_HEIGHT;

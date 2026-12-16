@@ -10,12 +10,14 @@ export const progressionSchema = (controls: readonly string[], discovery = false
   type: 'object', additionalProperties: false,
   properties: {
     state: { type: 'string', enum: ['loading', 'menu', 'playing', 'won', 'lost', 'blocked'] },
-    move: { type: 'string', enum: [...controls, 'click', 'scroll', 'wait'] },
+    move: { type: 'string', enum: [...controls, 'click', 'scroll', 'move', 'drag', 'wait'] },
     then: { type: 'string', enum: discovery ? ['observe'] : [...controls, 'observe'] },
     ...(controls.length > 1 ? { withKey: { type: 'string', enum: ['none', ...controls] } } : {}),
     holdMs: { type: 'integer', minimum: 70, maximum: INPUT_LIMITS.holdMs },
     objectiveQuote: { type: 'string', maxLength: 160 }, expect: { type: 'string', maxLength: 120 }, seen: { type: 'string', maxLength: 160 }, advance: { type: 'boolean' },
-    x: { type: 'number' }, y: { type: 'number' },
+    x: { type: 'number' }, y: { type: 'number' }, toX: { type: 'number' }, toY: { type: 'number' },
+    durationMs: { type: 'integer', minimum: 1, maximum: INPUT_LIMITS.motionMs },
+    samples: { type: 'integer', minimum: 1, maximum: INPUT_LIMITS.samples },
     deltaX: { type: 'integer', minimum: -INPUT_LIMITS.scrollPx, maximum: INPUT_LIMITS.scrollPx },
     deltaY: { type: 'integer', minimum: -INPUT_LIMITS.scrollPx, maximum: INPUT_LIMITS.scrollPx },
     button: { type: 'string', enum: ['left', 'right', 'middle'] },
@@ -28,6 +30,7 @@ const replySchema = z.strictObject({
   objectiveQuote: z.string().trim().max(200).optional(), expect: z.string().trim().max(200).optional(), seen: z.string().trim().max(240), advance: z.boolean(), move: z.string(), then: z.string(),
   withKey: z.string().optional(), holdMs: z.number().int().min(70).max(INPUT_LIMITS.holdMs).optional(),
   x: z.number().optional(), y: z.number().optional(), deltaX: z.number().optional(), deltaY: z.number().optional(),
+  toX: z.number().optional(), toY: z.number().optional(), durationMs: z.number().optional(), samples: z.number().optional(),
   button: z.enum(['left', 'right', 'middle']).optional(),
 });
 
@@ -48,6 +51,10 @@ export function parseProgression(value: unknown, controls: readonly string[]) {
   const keys = reply.state === 'playing' && controls.includes(reply.move) && reply.move !== 'Enter' && reply.then !== 'observe' && reply.then !== 'Enter'
     ? [reply.move, reply.then] : [reply.move];
   const actions = keys.map((name): GameAction => {
+    if (name === 'drag' || name === 'move') return gameActionSchema.parse({
+      type: name, x: reply.x, y: reply.y, toX: reply.toX, toY: reply.toY, durationMs: reply.durationMs, samples: reply.samples,
+      ...(reply.button ? { button: reply.button } : {}),
+    });
     if (name === 'click') return gameActionSchema.parse({ type: 'click', x: reply.x, y: reply.y, ...(reply.button ? { button: reply.button } : {}) });
     if (name === 'scroll') return gameActionSchema.parse({ type: 'scroll', x: reply.x, y: reply.y, deltaX: reply.deltaX ?? 0, deltaY: reply.deltaY });
     if (name === 'wait') return { type: 'wait', durationMs: 400 };
@@ -64,7 +71,7 @@ export function invalidProgressionReason(error: unknown) {
   if (error instanceof z.ZodError) {
     const issue = error.issues[0];
     const field = issue?.path[0];
-    const fields = ['state', 'move', 'then', 'seen', 'advance', 'withKey', 'holdMs', 'x', 'y', 'button', 'deltaX', 'deltaY', 'expect', 'objectiveQuote', 'key'];
+    const fields = ['state', 'move', 'then', 'seen', 'advance', 'withKey', 'holdMs', 'x', 'y', 'toX', 'toY', 'durationMs', 'samples', 'button', 'deltaX', 'deltaY', 'expect', 'objectiveQuote', 'key'];
     if (typeof field === 'string' && fields.includes(field)) return 'Invalid or missing field: ' + field + '.';
     if (issue?.code === 'custom') return 'Invalid key combination.';
     return 'Unexpected player reply structure.';
