@@ -480,6 +480,12 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, 'setup.png') });
       await page.setViewportSize({ width: 375, height: 812 });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'Setup fits a narrow screen');
+      const mobileHeader = await page.locator('header').evaluate(el => {
+        const mark = el.querySelector('.ff-mark')!.getBoundingClientRect();
+        const actions = el.querySelector('.ff-actions')!.getBoundingClientRect();
+        return Math.min(mark.left, innerWidth - actions.right);
+      });
+      assert.ok(mobileHeader >= 12, 'Narrow header keeps the mark and controls clear of the viewport edges');
       if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, 'setup-mobile.png') });
       await page.setViewportSize({ width: 1280, height: 840 });
 
@@ -489,6 +495,11 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       await page.getByTestId('playtest-button').click();
       await page.getByTestId('form-error').waitFor({ state: 'visible' });
       assert.match(await page.getByTestId('form-error').innerText(), /HTTP or HTTPS game URL/i);
+      assert.equal(await urlInput.getAttribute('aria-invalid'), 'true');
+      assert.equal(await urlInput.getAttribute('aria-describedby'), await page.getByTestId('form-error').getAttribute('id'));
+      await urlInput.fill('https://example.org/');
+      assert.equal(await urlInput.getAttribute('aria-invalid'), 'false');
+      assert.equal(await urlInput.getAttribute('aria-describedby'), null, 'Correcting the URL clears the stale error association');
 
       // Verify default cloud frame privacy disclosure BEFORE Playtest.
       const disclosureText = await page.getByTestId('cloud-frame-disclosure').innerText();

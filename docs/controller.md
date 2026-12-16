@@ -20,4 +20,8 @@ Expand a milestone and choose a play. Use Tab and Enter to open a citation, then
 
 Choose **Retest** to keep the test and settings, then enter a new target or build label. Starting creates a new request. Editing the definition creates an untested revision and leaves earlier results intact. Compare runs only after checking the build identity, conditions, budgets, viewport and player settings.
 
-The controller groups setup, live play, review and metrics into focused views. Test settings and sharing controls remain available before starting; the sharing summary reflects the current choices.
+## Standard playtest
+
+Enter the game URL and choose **Start playtest** for automatic discovery. Choose **Demonstrate play** to teach controls first. Expand **Test settings** to set limits and hints. Check **Frame sharing** before starting. The summary shows separate choices for frames and text. The header switches between standard and portable tests and opens saved runs.
+
+The controller loads its illustration and [Geist font](../src/controller/Geist-LICENSE.txt) locally. On small screens, the artwork sits above the form so the URL field and actions can use the full width.

@@ -576,6 +576,12 @@ export function ControllerApp({
               </span>
             </label>
           )}
+          {screen === 'setup' && <button type="button" onClick={() => {
+            setStudy(!study);
+            setFormError(null);
+            setActionError(null);
+            requestAnimationFrame(() => urlRef.current?.focus());
+          }}>{study ? 'Standard playtest' : 'Portable test'}</button>}
           {deleteRuns && <button type="button" aria-haspopup="dialog" onClick={() => {
             navigation.current++;
             setHistoryOpen(true);
@@ -604,14 +610,8 @@ export function ControllerApp({
           <button type="button" aria-pressed={!showMetrics} onClick={() => setShowMetrics(false)}>{isRunning ? 'Live play' : 'Overview'}</button>
           <button type="button" aria-pressed={showMetrics} onClick={() => setShowMetrics(true)}>Metrics</button>
         </nav>}
-        {!teachingInput && <div className="ff-title-row">
+        {!teachingInput && (screen !== 'setup' || study) && <div className="ff-title-row">
           <h1 ref={headingRef} tabIndex={-1} data-testid={isRunning && scenario?.isLive && !scoredQueue ? 'current-scenario-description' : undefined}>{title}</h1>
-          {screen === 'setup' && <button type="button" onClick={() => {
-            setStudy(!study);
-            setFormError(null);
-            setActionError(null);
-            requestAnimationFrame(() => urlRef.current?.focus());
-          }}>{study ? 'Standard playtest' : 'Portable test'}</button>}
           {screen === 'review' && run?.input.portable && <button type="button" onClick={() => {
             navigation.current++;
             setAssignment(run.input.portable);
@@ -657,17 +657,25 @@ export function ControllerApp({
         )}
         {screen === 'setup' && !teachingInput && !study && (
           <form onSubmit={handleSetupSubmit} onChange={() => setFormError(null)} noValidate className="ff-stack">
-            <label htmlFor={`${formIdPrefix}-url`}>Game URL</label>
-            <div className="ff-entry">
-              <input ref={urlRef} id={`${formIdPrefix}-url`} name="gameUrl" type="url" placeholder="https://your-game.example"
-                required value={gameUrl} onChange={e => setGameUrl(e.target.value)} />
-              <div className="ff-entry-actions">
-                <button type="submit" className="ff-primary" aria-describedby={formIdPrefix + '-privacy'} data-testid="playtest-button">Start playtest</button>
-                <button type="submit" value="demonstrate" aria-describedby={formIdPrefix + '-privacy'}>Demonstrate play</button>
+            <section className="ff-launch">
+              <h1 ref={headingRef} tabIndex={-1}>{title}</h1>
+              <label htmlFor={formIdPrefix + '-url'}>Game URL</label>
+              <div className="ff-entry">
+                <input ref={urlRef} id={formIdPrefix + '-url'} name="gameUrl" type="url" placeholder="https://your-game.example"
+                  autoComplete="url" spellCheck={false} required value={gameUrl} onChange={e => setGameUrl(e.target.value)}
+                  aria-invalid={formError?.field === 'url'} aria-describedby={formError?.field === 'url' ? formIdPrefix + '-url-error' : undefined} />
+                <button type="submit" className="ff-primary" aria-describedby={formIdPrefix + '-privacy'} data-testid="playtest-button">
+                  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path fill="currentColor" d="M3 2Q3 1 4 1.5L14 7.4Q15 8 14 8.6L4 14.5Q3 15 3 14Z" /></svg>
+                  Start playtest
+                </button>
               </div>
-            </div>
-            {errorFor('url')}
-            <div>
+              {formError?.field === 'url' && <p id={formIdPrefix + '-url-error'} role="alert" className="ff-error" data-testid="form-error">{formError.message}</p>}
+              <button type="submit" className="ff-demonstrate" value="demonstrate" aria-describedby={formIdPrefix + '-privacy'}>
+                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" fill="none" strokeLinejoin="round"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-4v12l-6-4z"/></svg>
+                Demonstrate play
+              </button>
+            </section>
+            <div className="ff-options">
               <details ref={settingsRef}>
                 <summary>Test settings <span>{scoredAttemptsInput} {scoredAttemptsInput === '1' ? 'scenario' : 'scenarios'}</span></summary>
                 <div className="ff-stack">
@@ -707,7 +715,7 @@ export function ControllerApp({
                 </div>
               </details>
               <details>
-                <summary>Frame sharing <span>{allowCloudFrames ? 'On' : 'Off'} · Text {allowCloudText ? 'on' : 'off'}</span></summary>
+                <summary>Frame sharing <span>Frames {allowCloudFrames ? 'on' : 'off'} · Text {allowCloudText ? 'on' : 'off'}</span></summary>
                 <div className="ff-stack">
                   <label className="ff-checkbox"><input type="checkbox" checked={allowCloudFrames}
                     onChange={e => setAllowCloudFrames(e.target.checked)} />Share selected game frames with Cloud Gemini</label>

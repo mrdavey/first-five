@@ -54,7 +54,7 @@ export function RoundResults({ run, reader }: EvidenceProps) {
           <div><dt>Median final score</dt><dd>{formatScore(totals.median!)}</dd></div>
         </>}
       </dl>
-      <p className="ff-muted">{outcomes.rounds} scored rounds · Tester errors in {outcomes.testerStops} of {outcomes.rounds}</p>
+      <p className="ff-muted">{outcomes.rounds} scored {outcomes.rounds === 1 ? 'round' : 'rounds'} · Tester errors in {outcomes.testerStops} of {outcomes.rounds}</p>
       {run.previousResults === null && <p className="ff-muted">No earlier comparable run on record.</p>}
       {run.previousResults && <OutcomeComparison current={outcomes} previous={run.previousResults} />}
       {styles.length > 0 && <details><summary>Results by player style</summary><div className="ff-details ff-metric-table"><table>
@@ -132,7 +132,7 @@ export function Findings({ run, reader, regenerateBrief }: EvidenceProps & { reg
         ? (run.report.leads.length === 1 ? 'One observation to investigate' : `${run.report.leads.length} observations to investigate`)
         : limited ? 'Limited gameplay coverage' : 'No reproducible defects found'}</h2>}
       <details>
-        <summary>Gameplay coverage <span>{coverage.checkpoints.length} milestones</span></summary>
+        <summary>Gameplay coverage <span>{coverage.checkpoints.length} {coverage.checkpoints.length === 1 ? 'milestone' : 'milestones'}</span></summary>
         <div className="ff-stack ff-details">
           <p>{coverage.observedOutcomes} of {coverage.attempts} sessions with a recorded outcome · {coverage.visibleEndings} with a visible ending · {coverage.limitStops} budget stops</p>
           {!!coverage.longestRoute.length && <p><strong>Longest recorded route</strong> · {coverage.longestRoute.join(' → ')}</p>}
