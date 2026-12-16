@@ -242,11 +242,15 @@ export class ProgressWatch {
   observe(change: number, identical: boolean, action: GameAction, now: number, stationaryKey?: string) {
     const repeated = stationaryKey && this.stationaryKey === stationaryKey;
     this.stationaryKey = repeated ? undefined : stationaryKey;
-    if (repeated) return 'redirect';
     if (!identical) { this.frozenInputs = 0; this.frozenSince = now; }
     if (change > 0.012) { this.inputs = 0; this.quietSince = now; }
-    if (action.type !== 'wait') { this.inputs++; this.frozenInputs++; }
+    if (action.type !== 'wait') {
+      this.inputs++;
+      if (identical) this.frozenInputs++;
+    }
     if (this.frozenInputs >= 16 && now - this.frozenSince >= 45_000) return 'frozen';
+    // The playfield can be stationary even as the clock or a prompt changes.
+    if (repeated) return 'redirect';
     if (this.inputs >= 8 && now - this.quietSince >= 12_000) {
       this.inputs = 0; this.quietSince = now;
       return 'escape';

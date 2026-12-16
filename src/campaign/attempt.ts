@@ -79,7 +79,7 @@ export async function playAttempt(
   let correction: string | undefined;
   let terminal: string | undefined;
   const menus = progression ? new MenuMemory(run) : undefined;
-  const watch = new ProgressWatch(performance.now());
+  let watch = new ProgressWatch(performance.now());
   let tryEscape = false;
   const stallWatch = new StallWatch();
   let pendingReview: Promise<void> | undefined;
@@ -113,6 +113,8 @@ export async function playAttempt(
       if (!acceptEvidence) return frame;
       attempt.observations.push(frame.observation);
       if (progression) {
+        // A fresh start, retry or skipped input breaks the sequence of paired frames.
+        if (event?.result !== 'applied') watch = new ProgressWatch(performance.now());
         readBindings(attempt, frame);
         recordVisibleObjectives(attempt, frame);
       }

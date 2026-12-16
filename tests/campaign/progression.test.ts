@@ -54,6 +54,20 @@ test('a changing HUD keeps a stalled game running and gives the player chances t
   assert.equal(watch.observe(0, true, key, 126_000), 'frozen');
 });
 
+test('a stationary travel redirect cannot hide a changed frame or delay a real freeze', () => {
+  const key = { type: 'key', key: 'ArrowLeft' } as const;
+  for (const movingHud of [true, false]) {
+    const watch = new ProgressWatch(0);
+    for (let i = 1; i <= 32; i++) {
+      const changed = movingHud && i % 2 === 0;
+      const status = watch.observe(changed ? 0.001 : 0, !changed, key, i * 3000, key.key);
+      if (i === 2) assert.equal(status, 'redirect');
+      if (movingHud) assert.notEqual(status, 'frozen');
+      else if (i === 16) assert.equal(status, 'frozen');
+    }
+  }
+});
+
 test('progression honors known pointer-only games and remapped bindings', async () => {
   const { RUN_EXAMPLES } = await import('../../src/contracts/examples.ts');
   const run = structuredClone(RUN_EXAMPLES.completed);
