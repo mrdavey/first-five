@@ -568,3 +568,20 @@ test('rebuilds a legacy brief from the saved report without replaying or sending
   assert.deepEqual(result.report?.playCoverage?.untriedKeys, ['e']);
   assert.deepEqual(await bridge.loadRun(original.id), result);
 });
+
+test('report retry respects saved text opt-out even when the displayed checkpoint is stale', async () => {
+  const stale = RUN_EXAMPLES.failed;
+  const saved = { ...stale, input: { ...stale.input, allowCloudText: false, allowCloudFrames: false } };
+  const bridge = reportOnlyBridge(saved);
+  let generations = 0;
+  const service = createPlaytestService(bridge, {
+    async prepareDevice() { return { state: 'unavailable' }; },
+    async generate() { generations++; throw Error('Unexpected generation'); },
+  });
+  const result = await service.retryReport(saved.id, { signal: new AbortController().signal }, stale);
+  assert.equal(generations, 0);
+  assert.equal(result.phase, 'completed');
+  assert.equal(result.report, undefined);
+  assert.deepEqual(result.attempts, saved.attempts);
+  assert.deepEqual(result, await bridge.loadRun(saved.id));
+});

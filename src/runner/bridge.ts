@@ -89,8 +89,14 @@ export function dispatchCommand(raw: unknown, runner: LiveRunner, store: RunHist
     }
   }
   switch (method) {
-    case 'decideMove':
-      return args.length === 1 ? decisions?.decideMove(args[0]) ?? null : null;
+    case 'decideMove': {
+      if (args.length !== 1) return null;
+      const request = args[0];
+      if (request && typeof request === 'object' && 'diagnostics' in request && request.diagnostics === true) {
+        return decisions?.decideDetailed(request) ?? { reason: 'not-configured', sent: false };
+      }
+      return decisions?.decideMove(request) ?? null;
+    }
     case 'cancelDecision': {
       const parsed = z.tuple([id]).safeParse(args);
       if (parsed.success) return decisions?.cancelDecision(...parsed.data);

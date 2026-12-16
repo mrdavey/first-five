@@ -42,7 +42,7 @@ const config = { apiKey: 'local-device-only-probe-key', authDomain: 'local-devic
 
 document.querySelector('button').onclick = async () => {
   try {
-    const inference = new FirebaseInferenceAdapter({ config, binding });
+    const inference = new FirebaseInferenceAdapter({ config, binding, decisions: window.job.input.decisionIntervalMs ? bridge : undefined });
     const run = await withRunMetrics(bridge, inference, { signal: AbortSignal.timeout(window.job.timeout) },
       (runner, model, options) => createCampaign({ runner, store: runner, inference: model,
         hasComputeHeadroom: runner.hasComputeHeadroom }).start(window.job.input, options), 'start');

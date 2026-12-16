@@ -14,6 +14,7 @@ export interface ModelImage {
 
 /** An ephemeral choice about the current visible game frame. */
 export interface DecisionRequest {
+  diagnostics?: true;
   id: string;
   allowCloudFrames: true;
   image: ModelImage;
@@ -26,6 +27,15 @@ export interface DecisionAnswer {
   confidence: number;
   scene: 'playing' | 'menu' | 'review';
   sceneConfidence: number;
+  inputTokens?: number;
+}
+
+export type DecisionFailureReason = 'not-configured' | 'no-candidates' | 'requested-review' | 'low-confidence' |
+  'invalid-reply' | 'throttled' | 'timeout' | 'cancelled' | 'paused' | 'unavailable';
+
+export interface DecisionFailure {
+  reason: DecisionFailureReason;
+  sent: boolean;
   inputTokens?: number;
 }
 
@@ -166,7 +176,7 @@ export interface MoveDefinition {
 }
 
 /** Each call is single-turn. Images are inline and full recordings stay local. */
-export type InferenceRequest =
+export type InferenceRequest = { allowCloudText?: boolean } & (
   | { purpose: 'review-progress'; route: 'cloud-only'; allowCloudFrames: boolean;
       input: { frames: Array<{ elapsedMs: number; inputs: string; image: ModelImage }>;
         reference?: { role: StallTrialRole; image: ModelImage; inputs: string } } }
@@ -198,7 +208,7 @@ export type InferenceRequest =
         progression?: { style?: PlayerStyle; familiarMoves?: LearnedMove[]; objective: string; discovery?: boolean;
           travelReview?: boolean; followUpTarget?: string; memory: string; best: string; controls: string[] } } }
   | { purpose: 'follow-up' | 'report'; route: 'cloud-only'; allowCloudFrames: boolean;
-      input: InvestigationInput };
+      input: InvestigationInput });
 
 export interface InferenceOutputs {
   'review-progress': Pick<NonNullable<AttemptRecord['progressReview']>, 'state' | 'observation' | 'nextExperiment'> & { comparison?: StallTrialOutcome };
@@ -220,7 +230,7 @@ export interface InferenceReply {
 }
 
 /** Account for provider usage even when another model must finish the decision. */
-export type DecisionObserver = (result: 'selected' | 'review' | 'unavailable', inputTokens?: number) => void;
+export type DecisionObserver = (result: 'selected' | 'review' | 'unavailable', inputTokens?: number, diagnostic?: DecisionFailure) => void;
 
 export interface InferenceAdapter {
   /** Start from the Playtest click before awaiting other work that can lose user activation. */
@@ -252,7 +262,7 @@ export const CONTROLLER_BRIDGE_VERSION = 1;
 export const CONTROLLER_BRIDGE_BINDING = '__firstFiveBridge';
 
 export interface ControllerBridge extends BrowserRunner, RunHistoryStore, EvidenceReader, DemoRunner {
-  decideMove(request: DecisionRequest): Promise<DecisionAnswer | null>;
+  decideMove(request: DecisionRequest): Promise<DecisionAnswer | DecisionFailure | null>;
   cancelDecision(id: string): Promise<void>;
   listRunSummaries(): Promise<RunSummary[]>;
   previousResults(runId: RunId): Promise<PreviousResults | null>;

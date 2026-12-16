@@ -158,7 +158,7 @@ export function validateScenarioBatch(value: unknown, count: number) {
 
 /** The adapter must prevent automatic cloud fallback when it would upload a restricted frame. */
 export function requiresDeviceOnly(request: InferenceRequest): boolean {
-  return request.purpose === 'report-brief' || request.purpose === 'learn-moves' || (!request.allowCloudFrames && (request.purpose === 'play' ||
+  return request.allowCloudText === false || request.purpose === 'report-brief' || request.purpose === 'learn-moves' || (!request.allowCloudFrames && (request.purpose === 'play' ||
     (request.purpose === 'demonstration' && Boolean(request.input.frames))));
 }
 

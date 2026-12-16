@@ -1,5 +1,5 @@
 import type { AttemptRecord } from './records.ts';
-import type { InferenceRequest } from './ports.ts';
+import type { InferenceRequest, DecisionFailureReason } from './ports.ts';
 
 /** Cumulative host CPU ticks and instantaneous memory. No game or model data. */
 export interface HostCounters {
@@ -22,7 +22,8 @@ export interface ComputeSample {
 export type TimingStage = 'capture' | 'ocr' | 'queue' | 'generation' | 'targetCheck' | 'dispatch' | 'checkpoint';
 
 export interface RunMetrics {
-  decisions?: { selected: number; review: number; unavailable: number; metered: number; inputTokens: number };
+  decisions?: { selected: number; review: number; unavailable: number; metered: number; inputTokens: number;
+    fallbackReasons?: Partial<Record<DecisionFailureReason, number>> };
   timings?: Partial<Record<TimingStage, number[]>>;
   decisionTimeouts?: number;
   availableBytes?: number;

@@ -1037,7 +1037,9 @@ test('unavailable or uncertain decisions hand the same frame to full device revi
     assert.equal(reply.trace.playMode, 'review');
     assert.equal(parseProgression(reply.output, ['j', 'k']).move, 'j');
     assert.deepEqual(prefer.calls.at(-1)?.parts.at(-1)?.inlineData?.data, 'AAAA');
-    assert.deepEqual(observations, [[answer ? 'review' : 'unavailable', answer?.inputTokens]]);
+    const reason = !answer ? 'unavailable' : answer.choice === 'review' || answer.scene === 'review' ? 'requested-review'
+      : answer.choice === 'invented' ? 'invalid-reply' : 'low-confidence';
+    assert.deepEqual(observations, [[answer ? 'review' : 'unavailable', answer?.inputTokens, { reason, sent: true }]]);
   }
 });
 
@@ -1072,4 +1074,19 @@ test('Stop cancels just the in-flight decision and never runs the backup on a la
   assert.ok(requestId);
   assert.equal(cancelled, requestId);
   assert.equal(prefer.calls.length, 0);
+});
+
+test('text opt-out forces local planning and prevents Decision 2 and cloud investigation', async () => {
+  const local = fakeModel({ source: 'on_device', reply: [] });
+  const log = newLog();
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer: local, onDevice: local, selector: local }, log),
+    decisions: { async decideMove() { assert.fail('Unexpected remote decision'); }, async cancelDecision() {} } });
+  await adapter.prepareDevice(() => {});
+  const request = decisionsPlay();
+  await adapter.generate({ ...request, allowCloudText: false });
+  await adapter.generate({ purpose: 'plan', route: 'device-preferred', allowCloudFrames: true, allowCloudText: false,
+    input: { knowledge: { controls: [], objectives: [], limitations: [], triedPaths: [] }, count: 1, existing: [] } });
+  await assert.rejects(adapter.generate({ purpose: 'review-progress', route: 'cloud-only', allowCloudFrames: true,
+    allowCloudText: false, input: { frames: [] } }), /text sharing/);
+  assert.ok(log.modelParams.every(p => p.mode === 'only_on_device' || !p.onDeviceParams));
 });

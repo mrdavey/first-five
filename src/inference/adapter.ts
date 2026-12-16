@@ -512,6 +512,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     assertCloudFramePolicy(request);
     if (signal?.aborted) throw abortError();
     const deviceOnly = requiresDeviceOnly(request);
+    if (request.allowCloudText === false && request.route === 'cloud-only') throw new Error('Cloud text sharing is off.');
     if (deviceOnly && this.status.state !== 'ready') {
       if (request.purpose === 'report-brief') throw new Error('The on-device model is unavailable for the report summary.');
       if (request.purpose === 'learn-moves') throw new Error('Learning moves requires on-device inference.');
@@ -521,7 +522,8 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     if (request.purpose === 'play' && (request.input.afterDecisionTimeout || request.input.afterInvalidDecision) && this.status.state === 'ready') {
       return this.compactDecision(request, started, false, signal);
     }
-    const decisionRoute = request.purpose === 'play' && request.route === 'decision-preferred' && request.allowCloudFrames;
+    const decisionRoute = request.purpose === 'play' && request.route === 'decision-preferred' && request.allowCloudFrames && !deviceOnly;
+    if (decisionRoute && !this.decisions) onDecision?.('unavailable', undefined, { reason: 'not-configured', sent: false });
     if (decisionRoute && this.decisions) {
       const output = await selectDecision(this.decisions, request, gameplayTargets(request.input), signal, onDecision);
       signal?.throwIfAborted();
@@ -568,7 +570,8 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
         })
       : request.purpose === 'plan'
         ? this.binding.createModel(this.ensureAI(), {
-          mode: this.binding.modes.PREFER_ON_DEVICE, inCloudParams: { model: this.cloudModelName },
+          mode: deviceOnly ? this.binding.modes.ONLY_ON_DEVICE : this.binding.modes.PREFER_ON_DEVICE,
+          ...(!deviceOnly && { inCloudParams: { model: this.cloudModelName } }),
           onDeviceParams: { promptOptions: { responseConstraint: planningSchema(request.input) } },
         })
       : request.purpose === 'demonstration' || request.purpose === 'review-controls' || request.purpose === 'report-brief'

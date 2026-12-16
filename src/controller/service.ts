@@ -67,8 +67,32 @@ export function createPlaytestService(
 }
 
 function composePlaytestService(bridge: ControllerBridge, inference: InferenceAdapter): ControllerPlaytestService {
-  const campaign = createCampaign({ runner: bridge, inference, store: bridge, hasComputeHeadroom: bridge.hasComputeHeadroom,
-    loadFrame: createEvidenceFrameLoader(bridge) });
+  function permittedModel(allowCloudText?: boolean): InferenceAdapter {
+    if (allowCloudText !== false) return inference;
+    return {
+      prepareDevice: inference.prepareDevice.bind(inference),
+      async generate(request, signal, observe) {
+        if (request.route === 'cloud-only') throw new Error('Cloud text sharing is off.');
+        const restricted = { ...request, allowCloudText: false };
+        const reply = await inference.generate(restricted, signal, observe);
+        checkInferenceTrace(restricted, reply);
+        return reply;
+      },
+    };
+  }
+  function makeCampaign(allowCloudText?: boolean) {
+    return createCampaign({ runner: bridge, inference: permittedModel(allowCloudText), store: bridge,
+      hasComputeHeadroom: bridge.hasComputeHeadroom, loadFrame: createEvidenceFrameLoader(bridge) });
+  }
+  const campaign = makeCampaign();
+  async function finishEvidence(run: RunRecord, options: RunOptions) {
+    if (run.phase === 'completed' || options.signal.aborted) return run;
+    const next: RunRecord = { ...run, phase: 'completed', failure: undefined, revision: run.revision + 1,
+      updatedAt: new Date().toISOString(), followUp: { status: 'skipped', reason: 'Evidence-only finish.' } };
+    await bridge.saveRun(next, run.revision);
+    options.onCheckpoint?.(next);
+    return next;
+  }
   function createInvestigator(prepareForRetry?: () => Promise<DeviceStatus>) {
     async function requireDevice(signal?: AbortSignal) {
       if (!prepareForRetry) return;
@@ -104,6 +128,7 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
     async learn(capturing, draft, previous, options) {
       const { input } = normalizeRunInput(draft);
       const { gameUrl } = input;
+      const model = permittedModel(input.allowCloudText);
       if (previous && previous.gameUrl !== gameUrl) throw new Error('The previous demonstration belongs to another game.');
       const preparation = inference.prepareDevice(device => options?.onProgress?.({ device }), options?.signal);
       const [capture, device, prior] = await Promise.all([capturing, preparation, previous?.knowledge ?? bridge.loadGameLessons(gameUrl)]);
@@ -122,7 +147,7 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
           purpose: 'demonstration', route: 'device-preferred', allowCloudFrames: input.allowCloudFrames,
           input: { action: example.action, instructions: input.instructions?.trim(), frames, measuredMotion },
         };
-        const reply = await inference.generate(request, options?.signal);
+        const reply = await model.generate(request, options?.signal);
         checkInferenceTrace(request, reply);
         const result = parseModelOutput('demonstration', reply.output);
         const label = formatGameAction(example.action) + ' — ';
@@ -133,7 +158,7 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
           uncertainties.push(uncertain);
         }
       }
-      const reviewed = await reviewControls(inference, input, observations, uncertainties, prior ?? undefined, options?.signal);
+      const reviewed = await reviewControls(model, input, observations, uncertainties, prior ?? undefined, options?.signal);
       const confirmedKeys = capture.actions.flatMap(action => action.type === 'key' &&
         reviewed.controls.some(line => line.startsWith(formatGameAction(action) + ' — ')) ? [action.key] : []);
       const previousKeys = knowledge.keys ?? moveCandidates(knowledge, []).flatMap(({ action }) => action.type === 'key' ? [action.key] : []);
@@ -193,7 +218,12 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
         throw new Error('The demonstration must include an input from this game.');
       }
       const active = playOptions(options);
-      const played = await campaign.start(input, active);
+      const played = await makeCampaign(normalizeRunInput(input).input.allowCloudText).start(input, active);
+      if (played.input.mode === 'independent' || played.input.mode === 'directed') return played;
+      if (played.input.allowCloudText === false) {
+        if (played.phase === 'failed' || played.phase === 'stopped' && !options.finishEarly?.aborted) return played;
+        return finishEvidence(played, options);
+      }
       if (options.finishEarly?.aborted) return finishReport(played, options);
       if (options.signal.aborted || played.phase === 'stopped' || played.phase === 'failed' ||
           played.phase === 'completed') {
@@ -211,6 +241,13 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
         if (step !== 'done' && step !== null) void prepare();
         if (checkpoint && (step === 'run-follow-up' || step === 'request-follow-up' || step === 'recover-follow-up')) {
           await bridge.setGameMuted(runId, checkpoint.input.sound === false);
+        }
+        const stored = await bridge.loadRun(runId);
+        if (!stored) throw new Error('Saved run was not found.');
+        if (stored.input.mode === 'independent' || stored.input.mode === 'directed') return stored;
+        if (stored.input.allowCloudText === false) {
+          if (!getReportNextStep(stored)) throw new Error('This checkpoint is not ready for an evidence-only finish.');
+          return await finishEvidence(stored, options);
         }
         const investigator = createInvestigator(prepare);
         const result = await investigator.retryReport(runId, playOptions(options));

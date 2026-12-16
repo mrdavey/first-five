@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { DecisionAnswer, DecisionRequest } from '../contracts/index.ts';
+import type { DecisionAnswer, DecisionFailure, DecisionRequest } from '../contracts/index.ts';
 
 const DECISIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/decisions';
 const DEFAULT_TIMEOUT_MS = 1_200;
@@ -13,6 +13,7 @@ const instructions = [
 ].join(' ');
 
 const requestSchema: z.ZodType<DecisionRequest> = z.strictObject({
+  diagnostics: z.literal(true).optional(),
   id: z.uuid(),
   allowCloudFrames: z.literal(true),
   image: z.strictObject({
@@ -62,57 +63,75 @@ export function createDecisionTransport(apiKey?: string, fetchDecision = fetch, 
     throw new RangeError('decisionTimeoutMs must be an integer from 1200 to 5000.');
   }
   const pending = new Map<string, AbortController>();
-  return {
-    async decideMove(raw: unknown): Promise<DecisionAnswer | null> {
-      if (!apiKey) return null;
-      const request = requestSchema.safeParse(raw);
-      if (!request.success) return null;
-      const { id, image, context, choices } = request.data;
-      if (pending.has(id)) return null;
+  let consecutiveFailures = 0;
+  let retryAt = 0;
+  async function decideDetailed(raw: unknown): Promise<DecisionAnswer | DecisionFailure> {
+    if (!apiKey) return { reason: 'not-configured', sent: false };
+    const request = requestSchema.safeParse(raw);
+    if (!request.success) return { reason: 'invalid-reply', sent: false };
+    const { id, image, context, choices } = request.data;
+    if (pending.has(id)) return { reason: 'unavailable', sent: false };
+    if (Date.now() < retryAt) return { reason: 'paused', sent: false };
+    function failed(reason: DecisionFailure['reason'], inputTokens?: number): DecisionFailure {
+      if (reason !== 'cancelled' && ++consecutiveFailures >= 3) retryAt = Date.now() + 30_000;
+      return { reason, sent: true, ...(inputTokens !== undefined && { inputTokens }) };
+    }
+    let timedOut = false;
 
-      const abort = new AbortController();
-      pending.set(id, abort);
-      const timeout = setTimeout(() => abort.abort(), timeoutMs);
-      try {
-        const response = await fetchDecision(DECISIONS_URL, {
-          method: 'POST',
-          redirect: 'error',
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-          signal: abort.signal,
-          body: JSON.stringify({
-            model: 'gemini-decision-2',
-            input: [
-              { type: 'text', text: context || 'Use the current game screenshot.' },
-              { type: 'image', data: image.base64, mime_type: image.mimeType, resolution: 'low' },
-            ],
-            questions: {
-              next_action: { type: 'choice', instructions, criteria: choices },
-              scene: {
-                type: 'choice',
-                instructions: 'Classify the current visible game state using the screenshot, objective and player notes.',
-                criteria: {
-                  playing: 'Active gameplay where an input directly controls play.',
-                  menu: 'An interactive start screen, pause menu, tutorial prompt or level selector.',
-                  review: 'Loading, unclear, a result or end screen, a new milestone, or an error.',
-                },
+    const abort = new AbortController();
+    pending.set(id, abort);
+    const timeout = setTimeout(() => { timedOut = true; abort.abort(); }, timeoutMs);
+    try {
+      const response = await fetchDecision(DECISIONS_URL, {
+        method: 'POST',
+        redirect: 'error',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        signal: abort.signal,
+        body: JSON.stringify({
+          model: 'gemini-decision-2',
+          input: [
+            { type: 'text', text: context || 'Use the current game screenshot.' },
+            { type: 'image', data: image.base64, mime_type: image.mimeType, resolution: 'low' },
+          ],
+          questions: {
+            next_action: { type: 'choice', instructions, criteria: choices },
+            scene: {
+              type: 'choice',
+              instructions: 'Classify the current visible game state using the screenshot, objective and player notes.',
+              criteria: {
+                playing: 'Active gameplay where an input directly controls play.',
+                menu: 'An interactive start screen, pause menu, tutorial prompt or level selector.',
+                review: 'Loading, unclear, a result or end screen, a new milestone, or an error.',
               },
             },
-          }),
-        });
-        const answer = responseSchema.safeParse(await readAnswer(response, abort));
-        if (abort.signal.aborted || !answer.success) return null;
-        const { choice, confidence } = answer.data.answers.next_action;
-        if (!Object.hasOwn(choices, choice)) return null;
-        const { choice: scene, confidence: sceneConfidence } = answer.data.answers.scene;
-        const inputTokens = answer.data.usage?.total_input_tokens;
-        return { choice, confidence, scene, sceneConfidence, ...(inputTokens === undefined ? {} : { inputTokens }) };
-      } catch {
-        return null;
-      } finally {
-        clearTimeout(timeout);
-        abort.abort();
-        pending.delete(id);
-      }
+          },
+        }),
+      });
+      if (response.status === 429) return failed('throttled');
+      if (!response.ok) return failed('unavailable');
+      const answer = responseSchema.safeParse(await readAnswer(response, abort));
+      if (timedOut) return failed('timeout');
+      if (!answer.success) return failed('invalid-reply');
+      if (abort.signal.aborted) return failed('cancelled');
+      const { choice, confidence } = answer.data.answers.next_action;
+      if (!Object.hasOwn(choices, choice)) return failed('invalid-reply', answer.data.usage?.total_input_tokens);
+      consecutiveFailures = 0;
+      const { choice: scene, confidence: sceneConfidence } = answer.data.answers.scene;
+      const inputTokens = answer.data.usage?.total_input_tokens;
+      return { choice, confidence, scene, sceneConfidence, ...(inputTokens === undefined ? {} : { inputTokens }) };
+    } catch (error) {
+      return failed(timedOut ? 'timeout' : abort.signal.aborted ? 'cancelled' : error instanceof SyntaxError ? 'invalid-reply' : 'unavailable');
+    } finally {
+      clearTimeout(timeout);
+      abort.abort();
+      pending.delete(id);
+    }
+  }
+  return {
+    decideDetailed,
+    async decideMove(raw: unknown): Promise<DecisionAnswer | null> {
+      const result = await decideDetailed(raw);
+      return 'reason' in result ? null : result;
     },
     async cancelDecision(id: string): Promise<void> {
       pending.get(id)?.abort();

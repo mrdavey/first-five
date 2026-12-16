@@ -142,3 +142,18 @@ test('a longer deadline admits a slow answer and still cancels an outstanding fe
   assert.equal(signals[1]!.aborted, true);
   assert.equal(await stalled, null);
 });
+
+test('throttled calls pause for 30 seconds and resume after cooldown', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  let calls = 0;
+  const transport = createDecisionTransport('key', async () => {
+    calls++;
+    return new Response('', { status: 429 });
+  });
+  for (let i = 0; i < 3; i++) assert.deepEqual(await transport.decideDetailed(decision()), { reason: 'throttled', sent: true });
+  assert.deepEqual(await transport.decideDetailed(decision()), { reason: 'paused', sent: false });
+  assert.equal(calls, 3);
+  t.mock.timers.tick(30_000);
+  assert.deepEqual(await transport.decideDetailed(decision()), { reason: 'throttled', sent: true });
+  assert.equal(calls, 4);
+});

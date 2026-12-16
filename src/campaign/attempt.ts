@@ -385,7 +385,7 @@ export async function playAttempt(
           }
         }
       } catch (error) {
-        if (decisionDeadline.aborted && !signal.aborted) {
+        if ((decisionDeadline.aborted || (error instanceof Error && error.message === 'Decision frame expired.')) && !signal.aborted) {
           attempt.decisionTimeouts = (attempt.decisionTimeouts ?? 0) + 1;
           if (afterDecisionTimeout || attempt.decisions >= limits.maxDecisionsPerAttempt) {
             throw new Error('The player model did not respond within the decision budget.');

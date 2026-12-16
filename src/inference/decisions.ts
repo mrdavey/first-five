@@ -85,27 +85,38 @@ export async function selectDecision(
       input.afterDecisionTimeout || input.afterInvalidDecision || input.progression?.travelReview ||
       (last && last.result !== 'applied') || reviewPreviousMove(input)) return;
   const moves = candidates(input, targets);
-  if (!moves.size) return;
+  if (!moves.size) {
+    observe?.('unavailable', undefined, { reason: 'no-candidates', sent: false });
+    return;
+  }
   const choices = Object.fromEntries([...moves].map(([key, move]) => [key, move.description.slice(0, 300)]));
   choices.review = 'Need a different input, closer inspection, or confirmation of a milestone, ending or completed goal.';
   const id = crypto.randomUUID();
   const cancel = () => { void bridge.cancelDecision(id).catch(() => {}); };
-  const call = () => bridge.decideMove({ id, allowCloudFrames: true, image: input.image, context: context(input), choices });
+  const call = () => bridge.decideMove({ id, diagnostics: true, allowCloudFrames: true, image: input.image, context: context(input), choices });
   signal?.throwIfAborted();
   signal?.addEventListener('abort', cancel, { once: true });
   let answer;
   try {
     answer = await (signal ? untilAborted(signal, call) : call());
   } catch {
+    if (signal?.aborted) observe?.('unavailable', undefined, { reason: 'cancelled', sent: true });
     signal?.throwIfAborted();
   } finally {
     signal?.removeEventListener('abort', cancel);
   }
   signal?.throwIfAborted();
+  if (answer && 'reason' in answer) {
+    observe?.('unavailable', answer.inputTokens, answer);
+    if (answer.reason === 'timeout') throw new Error('Decision frame expired.');
+    return;
+  }
   const selected = answer && moves.get(answer.choice);
   if (!selected || !answer || answer.scene === 'review' ||
       !(answer.confidence >= MIN_CONFIDENCE && answer.sceneConfidence >= MIN_CONFIDENCE)) {
-    observe?.(answer ? 'review' : 'unavailable', answer?.inputTokens);
+    const reason = !answer ? 'unavailable' : answer.choice === 'review' || answer.scene === 'review' ? 'requested-review'
+      : !selected ? 'invalid-reply' : 'low-confidence';
+    observe?.(answer ? 'review' : 'unavailable', answer?.inputTokens, { reason, sent: true });
     return;
   }
   observe?.('selected', answer.inputTokens);
