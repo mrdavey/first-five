@@ -56,7 +56,7 @@ async function fixture(t: TestContext, holdNavigation = false) {
       down(key: string) { calls.push('down ' + key); keyPressed.resolve(); },
       up(key: string) { calls.push('up ' + key); },
     },
-    screenshot() {
+    async screenshot() {
       calls.push(navigated ? 'frame' : 'paint');
       if (!navigated) emitFrame();
       return Buffer.from('test frame');
@@ -108,6 +108,32 @@ test('a failed opening screenshot still flushes the recording that already start
   assert.ok(video);
   assert.deepEqual(calls, ['flush', 'close']);
   assert.deepEqual((await journal()).at(-1).video, video);
+});
+
+test('only the first game capture can wait for slow startup fonts', async t => {
+  const { runner, input, page } = await fixture(t);
+  await runner.openAttempt(input);
+  t.mock.method(page, 'screenshot', async ({ timeout }: { timeout: number }) => {
+    if (timeout < 4_000) throw Error('Timed out waiting for fonts.');
+    return Buffer.from('loaded game');
+  });
+  const frame = await runner.capture(input.attemptId);
+  assert.equal(Buffer.from(frame.image.base64, 'base64').toString(), 'loaded game');
+  await assert.rejects(runner.capture(input.attemptId), /waiting for fonts/);
+  await runner.closeAttempt(input.attemptId);
+});
+
+test('Stop closes a stalled first game capture and keeps the recording without a late frame', { timeout: 2_000 }, async t => {
+  const { runner, input, page, journal } = await fixture(t);
+  await runner.openAttempt(input);
+  const fonts = Promise.withResolvers<Buffer>();
+  t.mock.method(page, 'screenshot', () => fonts.promise);
+  const interrupted = assert.rejects(runner.capture(input.attemptId), /stopped/i);
+  const video = await runner.closeAttempt(input.attemptId);
+  await interrupted;
+  fonts.resolve(Buffer.from('too late'));
+  assert.ok(video);
+  assert.deepEqual((await journal()).map(entry => entry.type), ['open', 'close']);
 });
 
 test('a blank opening page can navigate before Chrome supplies the first recording frame', async t => {

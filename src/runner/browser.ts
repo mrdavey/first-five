@@ -44,6 +44,7 @@ class Attempt {
   journalCreated = false;
   recording = false;
   ready = false;
+  firstCapture = true;
   openedAt = 0;
   gameVersion?: string;
   failedAssetCount = 0;
@@ -78,7 +79,7 @@ class Attempt {
   }
 }
 
-/** Allow Stop to advance to evidence flush while an unfinished navigation is outstanding. */
+/** Let Stop flush the recording while Chrome is still loading the game. */
 function untilStopped<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
     const abort = () => reject(signal.reason);
@@ -302,7 +303,12 @@ export class ChromeRunner implements BrowserRunner {
   private async frame(attempt: Attempt, page: Page): Promise<CapturedObservation> {
     const time = performance.now();
     const capturedAt = new Date().toISOString();
-    const buffer = await page.screenshot({ type: 'png', timeout: 3_000 });
+    // Chrome waits for fonts before painting. Give startup one longer wait,
+    // keeping subsequent observations and the final action frame on the usual deadline.
+    const startup = attempt.firstCapture;
+    attempt.firstCapture = false;
+    const shot = page.screenshot({ type: 'png', timeout: startup ? 15_000 : 3_000 });
+    const buffer = await (startup ? untilStopped(shot, attempt.stop.signal) : shot);
     const captureMs = performance.now() - time;
     let ocrMs: number | undefined;
     if (URL.parse(page.url())?.origin !== attempt.origin) throw new Error('The game left its original origin.');
