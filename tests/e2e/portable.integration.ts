@@ -16,10 +16,11 @@ test('headless CLI seals one assignment, saves partial evidence, resumes unspent
     const home = await mkdtemp(join(tmpdir(), 'portable-trial-'));
     t.after(() => rm(home, { recursive: true, force: true }));
     let navigations = 0;
+    let observedBuild = 'v1';
     const server = createServer((req, res) => {
       if (req.url === '/favicon.ico') return res.writeHead(404).end();
       navigations++;
-      res.writeHead(200, { 'Content-Type': 'text/html', 'X-Game-Version': 'v1' });
+      res.writeHead(200, { 'Content-Type': 'text/html', 'X-Game-Version': observedBuild });
       res.end('<p>' + exampleTestSpec.milestones[0]!.condition + '</p><button onclick="document.querySelector(\'p\').textContent=\'' +
         exampleTestSpec.milestones[1]!.condition + '\'">Activate</button><script>onkeydown=()=>document.querySelector("button").click()</script>');
     });
@@ -92,4 +93,25 @@ test('headless CLI seals one assignment, saves partial evidence, resumes unspent
     bytes[10] = bytes[10]! ^ 1;
     await writeFile(join(directory, verified.media[0]!.path), bytes);
     await assert.rejects(readBundle(directory), /checksum/);
+
+    // Compare untouched study criteria across fresh, completed runs on two observed builds.
+    const bundles = [];
+    for (const version of ['v1', 'v2']) {
+      observedBuild = version;
+      const requestId = 'retest-' + version;
+      await writeFile(file, JSON.stringify({ ...request, requestId, seed: 'fixed-layout',
+        limits: { ...request.limits, scoredAttempts: 1 } }));
+      const played = (await cli(args)).at(-1);
+      assert.equal(played.phase, 'completed');
+      const output = join(home, requestId);
+      await cli(['export', played.runId, '--out', output]);
+      bundles.push(output);
+    }
+    server.closeAllConnections();
+    await new Promise<void>(done => server.close(() => done()));
+    const comparison = (await cli(['compare', ...bundles]))[0];
+    assert.equal(comparison.comparison, 'build', JSON.stringify(comparison.issues));
+    assert.deepEqual(comparison.left.settings.observed, ['v1']);
+    assert.deepEqual(comparison.right.settings.observed, ['v2']);
+    assert.equal(comparison.left.settings.testDigest, comparison.right.settings.testDigest);
   });
