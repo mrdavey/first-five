@@ -62,7 +62,7 @@ export async function playAttempt(
   let finalScreenConfirmed = false;
 
   const progression = run.input.mode === 'progression';
-  const interval = run.input.allowCloudFrames === true ? run.input.decisionIntervalMs : undefined;
+  const interval = run.input.allowCloudFrames === true && run.input.allowCloudText !== false ? run.input.decisionIntervalMs : undefined;
   let captureStarted = 0;
   const style = playerStyleFor(run, scenario);
   if (style) attempt.playerStyle = style;
@@ -215,7 +215,7 @@ export async function playAttempt(
       const request: InferenceRequest = {
         purpose: 'play',
         route: interval ? 'decision-preferred' : 'device-preferred',
-        allowCloudFrames: run.input.allowCloudFrames,
+        allowCloudFrames: run.input.allowCloudFrames, allowCloudText: run.input.allowCloudText,
         input: {
           instructions, ...(cue ? { screenCue: cue } : {}),
           knowledge: run.knowledge, discovery, ...(afterDecisionTimeout ? { afterDecisionTimeout } : {}),

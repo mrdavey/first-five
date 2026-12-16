@@ -8,7 +8,7 @@ export interface ControlObservation { input: string; effect: string }
 export async function reviewControls(inference: InferenceAdapter, input: RunInput, observations: ControlObservation[],
   uncertainties: string[], prior?: DiscoveryKnowledge, signal?: AbortSignal) {
   const request: InferenceRequest = {
-    purpose: 'review-controls', route: 'device-preferred', allowCloudFrames: Boolean(input.allowCloudFrames),
+    purpose: 'review-controls', route: 'device-preferred', allowCloudFrames: Boolean(input.allowCloudFrames), allowCloudText: input.allowCloudText,
     input: { instructions: input.instructions, observations: observations.map(row => row.input ? row.input + ' — ' + row.effect : row.effect), uncertainties, prior },
   };
   const reply = await inference.generate(request, signal);

@@ -67,24 +67,8 @@ export function createPlaytestService(
 }
 
 function composePlaytestService(bridge: ControllerBridge, inference: InferenceAdapter): ControllerPlaytestService {
-  function permittedModel(allowCloudText?: boolean): InferenceAdapter {
-    if (allowCloudText !== false) return inference;
-    return {
-      prepareDevice: inference.prepareDevice.bind(inference),
-      async generate(request, signal, observe) {
-        if (request.route === 'cloud-only') throw new Error('Cloud text sharing is off.');
-        const restricted = { ...request, allowCloudText: false };
-        const reply = await inference.generate(restricted, signal, observe);
-        checkInferenceTrace(restricted, reply);
-        return reply;
-      },
-    };
-  }
-  function makeCampaign(allowCloudText?: boolean) {
-    return createCampaign({ runner: bridge, inference: permittedModel(allowCloudText), store: bridge,
-      hasComputeHeadroom: bridge.hasComputeHeadroom, loadFrame: createEvidenceFrameLoader(bridge) });
-  }
-  const campaign = makeCampaign();
+  const campaign = createCampaign({ runner: bridge, inference, store: bridge, hasComputeHeadroom: bridge.hasComputeHeadroom,
+    loadFrame: createEvidenceFrameLoader(bridge) });
   async function finishEvidence(run: RunRecord, options: RunOptions) {
     if (run.phase === 'completed' || options.signal.aborted) return run;
     const next: RunRecord = { ...run, phase: 'completed', failure: undefined, revision: run.revision + 1,
@@ -128,7 +112,6 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
     async learn(capturing, draft, previous, options) {
       const { input } = normalizeRunInput(draft);
       const { gameUrl } = input;
-      const model = permittedModel(input.allowCloudText);
       if (previous && previous.gameUrl !== gameUrl) throw new Error('The previous demonstration belongs to another game.');
       const preparation = inference.prepareDevice(device => options?.onProgress?.({ device }), options?.signal);
       const [capture, device, prior] = await Promise.all([capturing, preparation, previous?.knowledge ?? bridge.loadGameLessons(gameUrl)]);
@@ -144,10 +127,10 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
         const frames = 'before' in example ? { before: example.before, after: example.after } : undefined;
         const measuredMotion = frames ? await measureDemoMotion(frames.before, frames.after) : undefined;
         const request: InferenceRequest = {
-          purpose: 'demonstration', route: 'device-preferred', allowCloudFrames: input.allowCloudFrames,
+          purpose: 'demonstration', route: 'device-preferred', allowCloudFrames: input.allowCloudFrames, allowCloudText: input.allowCloudText,
           input: { action: example.action, instructions: input.instructions?.trim(), frames, measuredMotion },
         };
-        const reply = await model.generate(request, options?.signal);
+        const reply = await inference.generate(request, options?.signal);
         checkInferenceTrace(request, reply);
         const result = parseModelOutput('demonstration', reply.output);
         const label = formatGameAction(example.action) + ' — ';
@@ -158,7 +141,7 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
           uncertainties.push(uncertain);
         }
       }
-      const reviewed = await reviewControls(model, input, observations, uncertainties, prior ?? undefined, options?.signal);
+      const reviewed = await reviewControls(inference, input, observations, uncertainties, prior ?? undefined, options?.signal);
       const confirmedKeys = capture.actions.flatMap(action => action.type === 'key' &&
         reviewed.controls.some(line => line.startsWith(formatGameAction(action) + ' — ')) ? [action.key] : []);
       const previousKeys = knowledge.keys ?? moveCandidates(knowledge, []).flatMap(({ action }) => action.type === 'key' ? [action.key] : []);
@@ -218,7 +201,7 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
         throw new Error('The demonstration must include an input from this game.');
       }
       const active = playOptions(options);
-      const played = await makeCampaign(normalizeRunInput(input).input.allowCloudText).start(input, active);
+      const played = await campaign.start(input, active);
       if (played.input.mode === 'independent' || played.input.mode === 'directed') return played;
       if (played.input.allowCloudText === false) {
         if (played.phase === 'failed' || played.phase === 'stopped' && !options.finishEarly?.aborted) return played;

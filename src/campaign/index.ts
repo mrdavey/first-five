@@ -126,7 +126,7 @@ export function createCampaign({
       observations: [], events: [], evidence: [], decisions: 0,
     };
     await journal.save(run => ({ attempts: [...run.attempts, started] }));
-    const canReview = scenario.kind === 'scored' && journal.run.input.allowCloudFrames && loadFrame;
+    const canReview = scenario.kind === 'scored' && journal.run.input.allowCloudFrames && journal.run.input.allowCloudText !== false && loadFrame;
     const result = await playAttempt(runner, inference, journal.run, scenario, started, limits, options,
       canReview ? async (snapshot, episode, signal) => {
         if (progressReviewsStarted >= 3 || signal.aborted) return;
@@ -181,7 +181,7 @@ export function createCampaign({
     if (!candidates.length) return [];
     try {
       const output = await generate({
-        purpose: 'learn-moves', route: 'device-preferred', allowCloudFrames: false,
+        purpose: 'learn-moves', route: 'device-preferred', allowCloudFrames: false, allowCloudText: run.input.allowCloudText,
         input: { instructions: playerInstructions(run.input.instructions, run.knowledge), controls, candidates },
       }, options);
       return resolveMoveDefinitions(parseModelOutput('learn-moves', output), candidates);
@@ -207,7 +207,7 @@ export function createCampaign({
           const reply = await generate({
             purpose: 'plan',
             route: 'device-preferred',
-            allowCloudFrames: input.allowCloudFrames,
+            allowCloudFrames: input.allowCloudFrames, allowCloudText: input.allowCloudText,
             input: { instructions: playerInstructions(input.instructions, knowledge), knowledge, count, existing },
           }, options);
           const group = validateScenarioBatch(reply, count);
@@ -263,7 +263,7 @@ export function createCampaign({
       const requestStart = performance.now();
       try {
         const output = await generate({
-          purpose: 'plan', route: 'device-preferred', allowCloudFrames: run.input.allowCloudFrames,
+          purpose: 'plan', route: 'device-preferred', allowCloudFrames: run.input.allowCloudFrames, allowCloudText: run.input.allowCloudText,
           input: { instructions: playerInstructions(run.input.instructions, run.knowledge),
             knowledge: run.knowledge!, count, existing, playthrough: retry ? {
               ...context, focus: context.focus + '\nThe earlier draft was invalid or duplicated an assigned objective. Return exactly the requested distinct goals and observable outcomes.',
@@ -397,7 +397,7 @@ export function createCampaign({
         try {
           const device = await preparation;
           options.signal.throwIfAborted();
-          if (!journal.run.input.allowCloudFrames && device.state !== 'ready') {
+          if ((!journal.run.input.allowCloudFrames || journal.run.input.allowCloudText === false) && device.state !== 'ready') {
             throw new Error('Private play needs the on-device model. Check model availability in Chrome and start again. No game frames were sent.');
           }
           const discoveryLimits = {
@@ -434,7 +434,7 @@ export function createCampaign({
                 const reply = await generate({
                   purpose: 'discovery',
                   route: 'device-preferred',
-                  allowCloudFrames: journal.run.input.allowCloudFrames,
+                  allowCloudFrames: journal.run.input.allowCloudFrames, allowCloudText: journal.run.input.allowCloudText,
                   input: { instructions: playerInstructions(journal.run.input.instructions, journal.run.knowledge), attempts: [...summaries] },
                 }, options);
                 parsedKnowledge = parseModelOutput('discovery', reply);
@@ -483,7 +483,9 @@ export function createCampaign({
             (scenario, signal, onInputTiming) => playScenario(journal, scenario, journal.run.limits, { ...options, signal, onInputTiming }),
             hasComputeHeadroom);
           options.signal.throwIfAborted();
-          await journal.save({ phase: 'investigating' });
+          await journal.save(journal.run.input.allowCloudText === false
+            ? { phase: 'completed', followUp: { status: 'skipped', reason: 'Evidence-only finish.' } }
+            : { phase: 'investigating' });
           options.signal.throwIfAborted();
         } catch (error) {
           if (options.signal.aborted) {
@@ -506,6 +508,7 @@ export function createCampaign({
     },
     async playFollowUp(run, options) {
       if (active) throw new Error('A campaign is already active.');
+      if (run.input.allowCloudText === false) throw new Error('Cloud text sharing is off.');
       if (run.followUp.status !== 'requested') throw new Error('A saved follow-up request is required.');
       const { scenario, attemptId } = run.followUp.request;
       const saved = run.attempts.find(({ id }) => id === attemptId);

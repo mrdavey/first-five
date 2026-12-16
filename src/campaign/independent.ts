@@ -140,6 +140,7 @@ export async function playIndependent(
       const player = playerRequest(frame, attempt, allowCloud, !!input.decisionIntervalMs, brief,
         deliver ? scheduled?.text : undefined, retry);
       check();
+      player.allowCloudText = input.allowCloudText;
       const decisionNumber = ++attempt.decisions;
       if (deliver && trial.hint) {
         trial.hint.deliveredMs = elapsed();
