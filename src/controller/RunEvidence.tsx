@@ -1,7 +1,9 @@
-import { resolveReplayEvidence } from '../contracts/index.ts';
+import { studyResults } from '../investigator/study.ts';
+import { ExportPreview, ResultsExport } from './PortableTest.tsx';
+import { resolveReplayEvidence, verifiedStudyTrials, type AttemptRecord, type VerifiedMilestone } from '../contracts/index.ts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AttemptKind, EvidenceId, EvidenceReader, EventId, RunRecord, ScoredOutcomes } from '../contracts/index.ts';
-import { deriveAttemptRows, deriveSelectableFindings, formatStopReason, formatVideoOffset } from './view-model.ts';
+import { formatDurationMs, formatGameAction, deriveAttemptRows, deriveSelectableFindings, formatStopReason, formatVideoOffset } from './view-model.ts';
 import type { AttemptRowView } from './view-model.ts';
 import { briefChoices, recordedBrief } from '../investigator/report-brief.ts';
 import { describePlayCoverage } from '../investigator/play-coverage.ts';
@@ -215,7 +217,7 @@ function FrameDisclosure({ runId, frameId, reader, label, alt, quote }: {
     <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>{label}</button>
     {open && <>
       {quote && <p><q>{quote}</q></p>}
-      {src ? <div className="ff-stage"><img src={src} alt={alt} /></div>
+      {src ? <div className="ff-stage"><img src={src} alt={alt} onError={() => setSrc('')} /></div>
         : <p role="status">{src === '' ? 'Frame unavailable.' : 'Opening frame…'}</p>}
     </>}
   </div>;
@@ -316,4 +318,80 @@ export function RecordedAttempts({ run, reader }: EvidenceProps) {
       ))}</div>
     </div>
   );
+}
+
+function StudyCitation({ run, reader, attempt, point }: EvidenceProps & { attempt: AttemptRecord; point: VerifiedMilestone }) {
+  const replay = point.eventId && resolveReplayEvidence(run, point.eventId);
+  if (replay && replay.attemptId === attempt.id) {
+    return <EvidenceReplay runId={run.id} reader={reader} replay={replay} />;
+  }
+  // An interrupted recording may still have an owned observation or frame pair.
+  const event = attempt.events.find(e => e.id === point.eventId && e.afterObservationId === point.observationId);
+  const after = attempt.observations.find(o => o.id === point.observationId);
+  const before = event && attempt.observations.find(o => o.id === event.beforeObservationId);
+  return <div className="ff-stack">
+    {event && <>
+      <p>{formatGameAction(event.action)} · Recording unavailable.</p>
+      <p>Expected · {event.expectedChange}</p>
+      <p>Observed · {event.observedChange ?? point.quote}</p>
+    </>}
+    <div className="ff-actions">
+      {reader && before && <FrameDisclosure runId={run.id} frameId={before.frameId} reader={reader} label="Before frame" alt="Before the cited input" />}
+      {reader && after && <FrameDisclosure runId={run.id} frameId={after.frameId} reader={reader} label={event ? 'After frame' : 'Source frame'} alt={point.quote} />}
+    </div>
+  </div>;
+}
+
+export function StudyResults({ run, reader }: EvidenceProps) {
+  const [selected, setSelected] = useState('');
+  const groups = useMemo(() => studyResults(run), [run]);
+  const trials = useMemo(() => verifiedStudyTrials(run), [run]);
+  const assignment = run.input.portable;
+  if (!assignment) return null;
+  const { test, request } = assignment;
+  const conditions = new Map(run.scenarios.map(s => [s.id, s.conditionId]));
+  return <section className="ff-stack" aria-label="Study results">
+    <p className="ff-accent">{test.testId} · Revision {test.revision} · {request.mode} · Build {request.build.id}</p>
+    <h2>{test.question}</h2>
+    {request.sharedProgress && <p className="ff-notice">The game shares server progress. Players may have started from different states.</p>}
+    {groups.map(group => {
+      const { conditionId } = group;
+      const plays = run.attempts.filter(a => conditions.get(a.scenarioId) === conditionId);
+      return <section className="ff-stack ff-attempt ff-condition" aria-label={conditionId} key={conditionId}>
+        <h3>{conditionId}</h3>
+        <dl className="ff-stats">
+          <div><dt>Verified / assigned</dt><dd>{group.verified} / {group.requested}</dd></div>
+          <div><dt>Effects / tried</dt><dd>{group.effects} / {group.attempted}</dd></div>
+          <div><dt>Median success · n = {group.timed}</dt><dd>{group.medianMs === null ? 'Unavailable' : formatDurationMs(group.medianMs)}</dd></div>
+        </dl>
+        <p>{group.started} started · {group.notStarted} pending or skipped · {group.reached} reached the cue · {group.finished} finished · {group.stopped} stopped</p>
+        <p>{group.failed} observed failures · {group.unresolved} unresolved · {group.losses} ordinary losses</p>
+        {conditionId === test.hint?.conditionId && <p>{group.eligible} eligible for a hint · {group.delivered} delivered · {group.acknowledged} acknowledged · {group.beforeHint} successes without delivery · {group.afterHint} after delivery</p>}
+        {test.milestones.map(m => {
+          const citations = plays.flatMap((attempt, i) => {
+            const facts = trials.get(attempt.id);
+            if (!facts) return [];
+            const points = [...facts.milestones, ...facts.failures].filter(item => item.id === m.id);
+            return points.map(point => ({ attempt, number: i + 1, point, failed: facts.failures.includes(point) }));
+          });
+          return <details key={m.id}>
+            <summary>{m.condition} <span>{citations.filter(c => !c.failed).length} verified</span></summary>
+            {!citations.length ? <p>No matching evidence.</p> : <div className="ff-stack">
+              {citations.map(({ attempt, number, point, failed }) => {
+                const key = JSON.stringify([conditionId, attempt.id, point.id, point.observationId]);
+                return <div key={key}>
+                  <button type="button" aria-expanded={selected === key} onClick={() => setSelected(selected === key ? '' : key)}>
+                    Play {number} · {failed ? 'Failed' : 'Verified'} · {formatDurationMs(point.elapsedMs)} · <q>{point.quote}</q>
+                  </button>
+                  {selected === key && <StudyCitation run={run} reader={reader} attempt={attempt} point={point} />}
+                </div>;
+              })}
+            </div>}
+          </details>;
+        })}
+      </section>;
+    })}
+    <ResultsExport key={run.id + run.revision} run={run} />
+    <ExportPreview data={test} name={test.testId + '-r' + test.revision + '.json'} label="test" />
+  </section>;
 }

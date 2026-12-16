@@ -206,3 +206,22 @@ progress { width: 100%; height: 7px; }
 .ff-history-list label:focus-within { outline: 1px solid var(--accent); }
 .ff-history-list strong, .ff-history-list small { display: block; }
 .ff-history-list small { color: var(--muted); }
+
+.ff-test-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); }
+.ff-test-grid > *, .ff-stack > *, .ff-focus > *, .ff-field > * { min-width: 0; }
+.ff-field input, .ff-field select { max-width: 100%; }
+.ff-json { margin: 0; font: 14px/1.55 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+pre.ff-json { max-height: 45vh; overflow: auto; background: var(--bg-panel); padding: var(--control-inset); border-radius: 7px; }
+.ff-run-nav, .ff-session-heading { flex-wrap: wrap; }
+.ff-metric-table { overflow-x: auto; }
+.ff-live .ff-title-row { position: sticky; top: 0; background: var(--bg-page); z-index: 1; padding-block: 8px; }
+@media (max-width: 640px) {
+  .ff-live .ff-title-row { position: static; }
+  .ff-checkbox { min-height: 44px; }
+}
+.ff-study-select, .ff-study-select select { width: 100%; max-width: 100%; }
+.ff-condition summary, .ff-condition button, .ff-condition dd { overflow-wrap: anywhere; }
+.ff-condition button { max-width: 100%; text-align: start; }
+@media (max-width: 510px) {
+  .ff-condition .ff-stats > div:last-child { grid-column: 1 / -1; }
+}

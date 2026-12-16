@@ -179,6 +179,8 @@ export function formatStopReason(reason: AttemptStopReason | null): string {
     case 'game-ended': return 'Results screen';
     case 'no-progress': return 'No visible progress';
     case 'decision-limit': return 'Decision limit';
+    case 'input-limit': return 'Input limit';
+    case 'startup-limit': return 'Startup limit';
     case 'time-limit': return 'Time limit';
     case 'cancelled': return 'Cancelled';
     case 'model-error': return 'Model error';
@@ -320,7 +322,17 @@ export function describeDeviceStatus(status: DeviceStatus | null): DeviceStatusD
   }
 }
 
-export function describeCloudFramePolicy(allowCloudFrames: boolean, interval?: 500 | 1000): CloudFramePolicyView {
+export function describeCloudFramePolicy(allowCloudFrames: boolean, interval?: 500 | 1000, allowCloudText = true): CloudFramePolicyView {
+  if (!allowCloudText) {
+    return {
+      allowCloudFrames,
+      badge: 'Cloud text off',
+      headline: 'On-device play only. Text, frames and videos stay on this device. Results include recorded evidence without a cloud report.',
+      playFramesRule: 'Cloud play needs both frame and text sharing.',
+      cloudInvestigationRule: 'Cloud planning, follow-ups and reporting are off.',
+      videoRule: 'Videos stay local.',
+    };
+  }
   if (!allowCloudFrames) {
     return {
       allowCloudFrames: false,
@@ -337,8 +349,8 @@ export function describeCloudFramePolicy(allowCloudFrames: boolean, interval?: 5
     allowCloudFrames: true,
     badge: 'Cloud frames ON (selected frames authorized)',
     headline: interval
-      ? `Gemini Decision 2 can receive ${interval === 500 ? 'two screenshots' : 'one screenshot'} per second per player. Cloud Gemini can review frames. Videos stay local.`
-      : 'Cloud Gemini can use live screenshots for fallback play and selected frames for analysis. Videos stay on this device.',
+      ? `Gemini Decision 2 can receive ${interval === 500 ? 'two screenshots' : 'one screenshot'} per second per player. Cloud Gemini can review frames and gameplay text. Videos stay local.`
+      : 'Cloud Gemini can use live screenshots for fallback play and selected frames for analysis. Gameplay text may also be shared. Videos stay on this device.',
     playFramesRule: interval
       ? 'Google receives the current frame, goal, control hints and recent actions. On the free tier, Google may use them to improve its products.'
       : 'If the on-device model is unavailable, cloud play may use live screenshots.',
@@ -380,10 +392,11 @@ export function deriveRunProgress(run: RunRecord | null): RunProgressView {
   const coverage = safeCoverage(run);
   const phase = describePhase(run.phase);
   const scoredTarget = run.limits.scoredAttempts;
-  const discoveryTarget = run.demonstration ? 1 : DISCOVERY_ATTEMPT_COUNT;
+  const independent = run.input.mode === 'independent' || run.input.mode === 'directed';
+  const discoveryTarget = independent ? 0 : run.demonstration ? 1 : DISCOVERY_ATTEMPT_COUNT;
 
   // Compute progress across discovery + scored + investigation/report milestones.
-  const totalSteps = discoveryTarget + scoredTarget + 2;
+  const totalSteps = discoveryTarget + scoredTarget + (independent || run.input.allowCloudText === false ? 0 : 2);
   let completedSteps = Math.min(discoveryTarget, coverage.discoveryAttempts)
     + Math.min(scoredTarget, coverage.scoredAttempts);
   if (run.phase === 'follow-up' || run.phase === 'reporting' || (run.phase === 'investigating' && coverage.followUpAttempts > 0)) {
@@ -497,6 +510,7 @@ export function deriveInferenceSummary(
   liveTrace: InferenceTrace | null,
   deviceStatus: DeviceStatus | null,
   allowCloudFramesDraft = DEFAULT_ALLOW_CLOUD_FRAMES,
+  allowCloudTextDraft = true,
 ): InferenceSummaryView {
   const counts = { device: 0, cloud: 0 };
   let usedCloudFallback = false;
@@ -549,7 +563,9 @@ export function deriveInferenceSummary(
   const effectiveAllowCloudFrames = run ? run.input.allowCloudFrames : allowCloudFramesDraft;
 
   let fallbackNotice: string | null = null;
-  if (localUnavailable && !effectiveAllowCloudFrames) {
+  if (localUnavailable && (run ? run.input.allowCloudText === false : !allowCloudTextDraft)) {
+    fallbackNotice = 'Local Gemini Nano is unavailable. Cloud play is off because sharing gameplay text is off.';
+  } else if (localUnavailable && !effectiveAllowCloudFrames) {
     fallbackNotice =
       'Local Gemini Nano is unavailable and cloud frame sharing is off: game screenshots stay local and are never sent to Cloud Gemini. Any permitted cloud fallback remains text-only.';
   } else if (localUnavailable && effectiveAllowCloudFrames) {
