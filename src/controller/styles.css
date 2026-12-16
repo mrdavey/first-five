@@ -225,3 +225,67 @@ pre.ff-json { max-height: 45vh; overflow: auto; background: var(--bg-panel); pad
 @media (max-width: 510px) {
   .ff-condition .ff-stats > div:last-child { grid-column: 1 / -1; }
 }
+
+/* Shared controller surfaces */
+:root {
+  color-scheme: light;
+  --bg-page: #f6f8f6;
+  --bg-panel: #fff;
+  --border: #dce4df;
+  --text: #112b25;
+  --secondary: #39554d;
+  --muted: #60766e;
+  --accent: #246b55;
+  font-family: Geist, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+body { background: var(--bg-page); }
+button, select, input:not([type="checkbox"]), textarea { border-radius: 9px; }
+button { transition: border-color .15s, background-color .15s, color .15s; }
+button:hover:enabled { background-color: #eef5ef; }
+button[aria-pressed="true"] { background-color: #e6f4e9; }
+:focus-visible { outline-color: #27805c; }
+.ff-shell { max-width: 1280px; }
+.ff-header { min-height: 76px; }
+.ff-brand { font-size: 21px; gap: 10px; letter-spacing: -.045em; }
+.ff-mark { display: block; width: 36px; height: 36px; background: url('./mark.svg') center / contain no-repeat; }
+.ff-brand-badge { font-size: 11px; font-weight: 650; letter-spacing: .02em; color: #547067; background: #eaf1ec; border: 1px solid #dce8df; border-radius: 99px; padding: 3px 8px; }
+.ff-focus { max-width: 920px; margin-top: clamp(32px, 6vh, 64px); gap: 24px; }
+.ff-setup { max-width: 920px; }
+.ff-primary { background: #bafa62; color: #132a1c; border-color: #bafa62; }
+.ff-primary:hover:enabled { background: #a9eb52; border-color: #a9eb52; }
+.ff-error, .ff-stop { color: #a2342f; }
+.ff-notice { border-color: #b57d2d; background: #fff9ec; border-radius: 0 8px 8px 0; padding: 12px 16px; }
+.ff-stage figcaption { background: #fff; }
+.ff-run-nav button[aria-pressed="true"] { color: #174c3a; background: transparent; }
+.ff-session, .ff-confirm, .ff-session-dialog { box-shadow: 0 12px 36px rgb(17 43 37 / 7%); }
+.ff-session-dialog::backdrop { background: rgb(10 31 25 / 65%); }
+.ff-stats div { padding: 16px 18px; }
+.ff-stats dd { font-weight: 700; letter-spacing: -.035em; }
+.ff-standard { position: relative; max-width: 1080px; gap: 0; }
+.ff-standard::before { content: ''; position: absolute; inset: 0 0 auto; height: 300px; border-radius: 18px; background: #0c2928 url('./quest.svg') center / cover no-repeat; z-index: -1; }
+.ff-standard > .ff-title-row { padding: 44px 48px 20px; color: #fff; }
+.ff-standard > .ff-title-row h1 { font-size: clamp(34px, 4vw, 48px); margin: 0; }
+.ff-standard > .ff-title-row button { color: #fff; background: rgb(255 255 255 / 9%); border-color: rgb(255 255 255 / 28%); }
+.ff-standard > form { padding: 0 48px; }
+.ff-standard > form > label { color: #d9e8dd; font-size: 14px; }
+.ff-standard .ff-entry { max-width: 720px; margin: 0; }
+.ff-standard .ff-entry input { min-height: 50px; background: white; color: #112b25; border-color: white; }
+.ff-standard .ff-entry-actions button { min-height: 50px; }
+.ff-standard .ff-entry-actions button:not(.ff-primary) { color: #fff; background: #285046; border-color: #507368; }
+.ff-standard > form > div:not(.ff-entry) { margin-top: 100px; }
+.ff-standard details { background: white; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 10px; }
+.ff-standard details summary { padding: 12px 16px; }
+.ff-standard > form > .ff-muted { padding-bottom: 24px; }
+@media (max-width: 700px) {
+  .ff-standard::before { height: 340px; background-image: linear-gradient(90deg, rgb(12 41 40 / 90%), rgb(12 41 40 / 38%)), url('./quest.svg'); background-position: 67% center; }
+  .ff-standard > .ff-title-row { padding: 28px 24px 20px; align-items: start; gap: 16px; }
+  .ff-standard > form { padding: 0 24px; }
+  .ff-standard .ff-entry-actions { flex-wrap: nowrap; }
+  .ff-standard .ff-entry-actions button { white-space: normal; }
+  .ff-standard > form > div:not(.ff-entry) { margin-top: 40px; }
+}
+@media (prefers-reduced-motion: reduce) { button { transition: none; } }
+.ff-standard { isolation: isolate; }
+.ff-session-screen { color: #a8bdb4; }
+.ff-stats { background: #fff; gap: 0; }
+.ff-stats div { border: 1px solid var(--border); margin: -1px 0 0 -1px; }

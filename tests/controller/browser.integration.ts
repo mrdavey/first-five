@@ -8,6 +8,7 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { PNG } from 'pngjs';
 import type { Browser, Page } from 'playwright';
 import { createServer as createViteServer } from 'vite';
 import type { ViteDevServer } from 'vite';
@@ -469,7 +470,18 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       assert.equal(await page.getByTestId('attempts-section').count(), 0);
       assert.equal(await page.getByLabel('Scenarios', { exact: true }).isVisible(), false);
       assert.match(await page.locator('summary').first().innerText(), /20 scenarios/);
+      // The white setup heading needs the dark hero behind it, even when artwork fails to load.
+      const hero = await page.locator('main').boundingBox();
+      assert.ok(hero);
+      const setupImage = PNG.sync.read(await page.screenshot());
+      const heroPixel = (Math.floor(hero.y + 24) * setupImage.width + Math.floor(hero.x + 24)) * 4;
+      assert.ok((setupImage.data[heroPixel] ?? 255) < 100 && (setupImage.data[heroPixel + 1] ?? 255) < 120,
+        'Setup hero has a dark backdrop for its light heading');
       if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, 'setup.png') });
+      await page.setViewportSize({ width: 375, height: 812 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'Setup fits a narrow screen');
+      if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, 'setup-mobile.png') });
+      await page.setViewportSize({ width: 1280, height: 840 });
 
       // Verify invalid URL validation rejects bad input before calling PlaytestService.
       const urlInput = page.getByLabel('Game URL');
@@ -1159,7 +1171,7 @@ test('manage history selects, confirms and permanently deletes runs on desktop a
         await confirmation.getByRole('button', { name: 'Delete 2 runs' }).click();
         await history.getByText('Deleted 2 runs.').waitFor();
         await page.keyboard.press('Escape');
-        await page.getByRole('heading', { name: width === 375 ? 'Playtest report' : 'Start a playtest' }).waitFor();
+        await page.getByRole('heading', { name: width === 375 ? 'Playtest report' : 'New playtest' }).waitFor();
         await page.reload();
         await page.getByLabel('Recent runs').selectOption(ids[2]);
         await manage.click();

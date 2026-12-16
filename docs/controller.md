@@ -19,3 +19,5 @@ Expand a milestone and choose a play. Use Tab and Enter to open a citation, then
 **Preview results** checks the saved evidence and shows the exact JSON file before download. It omits the target URL and media. You can download individual recordings and frames from an action. Keep those files private until you have reviewed them. The standard playtest's raw run JSON is a local diagnostic file and can include private data.
 
 Choose **Retest** to keep the test and settings, then enter a new target or build label. Starting creates a new request. Editing the definition creates an untested revision and leaves earlier results intact. Compare runs only after checking the build identity, conditions, budgets, viewport and player settings.
+
+The controller groups setup, live play, review and metrics into focused views. Test settings and sharing controls remain available before starting; the sharing summary reflects the current choices.

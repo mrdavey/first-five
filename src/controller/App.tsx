@@ -539,7 +539,7 @@ export function ControllerApp({
     reporting: 'Writing the report', completed: 'Finishing the report',
     stopped: 'Stopping the playtest', failed: 'Resuming the playtest',
   };
-  const title = showMetrics && run ? 'Run metrics' : screen === 'setup' ? (study ? 'Portable test' : 'Start a playtest')
+  const title = showMetrics && run ? 'Run metrics' : screen === 'setup' ? (study ? 'Portable test' : 'New playtest')
     : screen === 'live' ? (playing && scenario?.isLive && !scoredQueue ? scenario.scenario.description : liveTitles[run?.phase ?? 'setup'])
     : run?.report ? 'Playtest report'
     : run?.phase === 'completed' ? 'Playtest results'
@@ -560,7 +560,7 @@ export function ControllerApp({
   return (
     <div className="ff-shell">
       <header className="ff-header">
-        <span className="ff-brand"><span className="ff-mark" aria-hidden="true">/////</span>First Five</span>
+        <span className="ff-brand"><span className="ff-mark" aria-hidden="true" />First Five <span className="ff-brand-badge">Engine</span></span>
         {screen !== 'live' && !teachingInput && <div className="ff-actions">
           {savedRuns.length > 0 && (
             <label className="ff-history">Recent runs
@@ -595,7 +595,7 @@ export function ControllerApp({
           if (run && deleted.has(run.id)) await handleSelectSavedRun('');
           return pending;
         }} />}
-      <main className={`ff-focus ff-${teachingInput ? 'demonstration' : screen}`} key={destination}>
+      <main className={`ff-focus ff-${teachingInput ? 'demonstration' : screen}${screen === 'setup' && !teachingInput && !study ? ' ff-standard' : ''}`} key={destination}>
         {screen !== 'setup' && <div className="ff-context">
           <span className="ff-status" role="status" data-testid="run-phase-badge">{phaseLabel}</span>
           <span>{game}</span>
