@@ -70,6 +70,8 @@ With frame sharing off, First Five needs a local Gemini Nano model to read game 
 
 Choose **Start playtest** in the Chrome window opened by `npm start` and keep the controller open. If you chose to demonstrate, **Finished demonstrating** also prepares the model. During download the controller shows the model status. In **Run details**, **On-device model ready** means this profile can use the model. If the model is already installed, the controller can go straight to ready.
 
+If private setup fails with less than 22 GB free, the alert shows how much space the runner measured at setup. Opening a saved failure shows the original measurement. After freeing space, start the playtest again with the same sharing settings.
+
 If the controller shows **On-device model unavailable**, open `chrome://on-device-internals` in another tab of that same window. Check **Model Status** for errors and **Broker State** for the **Gemma 4** Prompt API entry. The launcher already selects “Gemma 4 for Built-in AI” for this profile. If Chrome hides internal pages, enable them in `chrome://chrome-urls`. After resolving any hardware, storage or connection issue, restart First Five and retry. [Chrome troubleshooting](https://developer.chrome.com/docs/ai/get-started#troubleshoot_localhost) · [Hackathon model setting](https://firebasehybridaihackathon.devpost.com/details/faqs)
 
 ## Try a sample game

@@ -787,6 +787,7 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
                   ...examples.setup,
                   id: 'run_local_blocked',
                   phase: 'failed',
+                  metrics: { partial: false, requests: {}, computeSamples: 1, recentCompute: [], availableBytes: 850_000_000 },
                   input: {
                     gameUrl: input.gameUrl,
                     allowCloudFrames: false,
@@ -924,6 +925,8 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
       const setupAlert = page.getByTestId('failure-retry-banner');
       await setupAlert.waitFor({ state: 'visible' });
       assert.match(await setupAlert.innerText(), /screenshot was not sent to the cloud/i);
+      assert.match(await setupAlert.innerText(), /22 GB/);
+      assert.ok(await setupAlert.evaluate(el => el.scrollWidth <= el.clientWidth));
       assert.equal(await page.getByLabel('Game URL').inputValue(), 'http://localhost:4173/tap-a');
       assert.equal(await page.getByLabel('Share selected game frames with Cloud Gemini').isChecked(), false);
       assert.ok(await page.getByRole('button', { name: 'Start playtest' }).isEnabled());

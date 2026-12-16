@@ -268,6 +268,30 @@ function reportOnlyBridge(run: RunRecord): ControllerBridge {
   };
 }
 
+test('reopening a failed private start distinguishes low space from unknown or sufficient space', async () => {
+  const bridge = reportOnlyBridge(RUN_EXAMPLES.setup);
+  bridge.readHostCounters = async () => ({
+    idle: 0, total: 1, totalMemory: 1, freeMemory: 1, runnerRss: 1, availableBytes: 1_250_000_000,
+  });
+  const service = createPlaytestService(bridge, {
+    async prepareDevice() { return { state: 'unavailable' }; },
+    async generate() { throw Error('Unexpected model call'); },
+  });
+  const result = await service.start({ gameUrl: 'https://game.example/', allowCloudFrames: false },
+    { signal: new AbortController().signal });
+  const run = (await bridge.loadRun(result.id))!;
+  assert.equal(run.failure?.stage, 'setup');
+  assert.equal(run.attempts.length, 0);
+  const advice = () => deriveInferenceSummary(run, null, null).setupAdvice;
+  assert.match(advice() ?? '', /1.2 GB.*22 GB/);
+  run.metrics!.availableBytes = 22_000_000_000;
+  assert.doesNotMatch(advice() ?? '', /GB/);
+  delete run.metrics!.availableBytes;
+  assert.match(advice() ?? '', /on-device-internals/);
+  run.failure!.message = 'The browser could not launch.';
+  assert.equal(advice(), null);
+});
+
 test('review picks the newest recorded frame when a later session finishes first', () => {
   const run = structuredClone(RUN_EXAMPLES.completed);
   const earlier = run.attempts.find(attempt => attempt.id === 'attempt_help')!;

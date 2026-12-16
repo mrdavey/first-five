@@ -89,6 +89,7 @@ export interface InferenceSummaryView {
   sourceCounts: { device: number; cloud: number };
   usedCloudFallback: boolean;
   localUnavailable: boolean;
+  setupAdvice: string | null;
   fallbackNotice: string | null;
 }
 
@@ -558,7 +559,16 @@ export function deriveInferenceSummary(
   const localUnavailable =
     deviceStatus?.state === 'unavailable' ||
     deviceStatus?.state === 'failed' ||
-    Boolean(run?.failure && /on-device model is unavailable/i.test(run.failure.message));
+    Boolean(run?.failure && /on-device model is unavailable|private play needs (?:the on-device model|an available local player)/i.test(run.failure.message));
+
+  let setupAdvice: string | null = null;
+  if (localUnavailable && run?.failure?.stage === 'setup' &&
+      (!run.input.allowCloudFrames || run.input.allowCloudText === false)) {
+    const bytes = run.metrics?.availableBytes;
+    setupAdvice = bytes !== undefined && bytes >= 0 && bytes < 22_000_000_000
+      ? `At setup, the runner had ${Math.floor(bytes / 100_000_000) / 10} GB free. Chrome needs at least 22 GB free on its profile drive. Free up space and try again.`
+      : 'Check Model Status at chrome://on-device-internals in this Chrome window, then try again.';
+  }
 
   const effectiveAllowCloudFrames = run ? run.input.allowCloudFrames : allowCloudFramesDraft;
 
@@ -590,6 +600,7 @@ export function deriveInferenceSummary(
     sourceCounts: counts,
     usedCloudFallback,
     localUnavailable,
+    setupAdvice,
     fallbackNotice,
   };
 }

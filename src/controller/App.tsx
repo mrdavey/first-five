@@ -744,6 +744,7 @@ export function ControllerApp({
         {!isRunning && (actionError || run?.failure || retryState.canRetry) && (
           <section className="ff-notice" role="alert" data-testid="failure-retry-banner">
             <p>{actionError ?? run?.failure?.message ?? retryState.reason}</p>
+            {!actionError && inferenceSummary.setupAdvice && <p>{inferenceSummary.setupAdvice}</p>}
             {retryState.canRetry && <>
               <p>{retryState.stepLabel}. Completed attempts are saved.</p>
               <button className="ff-primary" type="button" onClick={handleRetryReport} data-testid="retry-report-button">Retry report</button>
