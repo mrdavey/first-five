@@ -83,6 +83,10 @@ export function DemonstrationPanel({ service, input, onEditInstructions, onCance
     });
     return next;
   }
+  function release() {
+    pressed.current.clear();
+    send({ type: 'release' });
+  }
   function key(event: KeyboardEvent, down: boolean) {
     if (event.key === 'Tab' || event.metaKey || event.ctrlKey || event.altKey) return;
     const key = pressed.current.get(event.code) ?? (event.key === ' ' ? 'Space' : event.key);
@@ -120,7 +124,11 @@ export function DemonstrationPanel({ service, input, onEditInstructions, onCance
       send({ type: 'scroll', ...point(event.clientX, event.clientY), deltaX: delta(event.deltaX), deltaY: delta(event.deltaY) });
     }
     element.addEventListener('wheel', wheel, { passive: false });
-    return () => element.removeEventListener('wheel', wheel);
+    window.addEventListener('blur', release);
+    return () => {
+      element.removeEventListener('wheel', wheel);
+      window.removeEventListener('blur', release);
+    };
   }, [phase]);
 
   async function done() {
@@ -175,8 +183,8 @@ export function DemonstrationPanel({ service, input, onEditInstructions, onCance
     {phase === 'opening' && <p role="status">Opening game…</p>}
     {phase === 'playing' && <img className="ff-demo-game" ref={viewport} tabIndex={0} draggable={false}
       alt="Playable game" src={'data:image/jpeg;base64,' + frame}
-      onKeyDown={e => key(e, true)} onKeyUp={e => key(e, false)} onBlur={() => { pressed.current.clear(); send({ type: 'release' }); }}
-      onContextMenu={e => e.preventDefault()} onPointerCancel={() => send({ type: 'release' })}
+      onKeyDown={e => key(e, true)} onKeyUp={e => key(e, false)} onBlur={release}
+      onContextMenu={e => e.preventDefault()} onPointerCancel={release}
       onPointerDown={e => pointer(e, 'down')} onPointerUp={e => pointer(e, 'up')} onPointerMove={e => pointer(e, 'move')} />}
     {phase === 'learning' && <div className="ff-stack"><p role="status">{device?.state === 'downloading'
       ? 'Downloading Gemini Nano · ' + Math.round(device.progress * 100) + '%' : 'Reviewing your inputs and their effects…'}</p>

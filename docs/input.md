@@ -14,7 +14,7 @@ Use `"type":"move"` for the same path without a button. Each coordinate ranges f
 
 Before dispatch, the runner checks the current viewport and compares the pixels at both endpoints with the decision frame. A changed target requires a fresh observation. Stop, lost focus or navigation interrupts held input and releases the keys or button. A release during a cancelled drag may still trigger an in-game effect. Inspect the recording when reviewing an interruption.
 
-Demonstrations reduce movement to endpoints, elapsed time and a bounded sample count. A displacement under 2% of a normalized viewport unit counts as a click when a button was pressed. Curved paths and continuous analog movement are outside this representation. In progression mode a practiced player can use a demonstrated duration on a freshly chosen path. After an identical frame, an explorer can vary the duration if visual review selects the same path again. Independent players never receive shared moves.
+Switching away from the demonstration window releases held keys and mouse buttons. Demonstrations reduce movement to endpoints, elapsed time and a bounded sample count. A displacement under 2% of a normalized viewport unit counts as a click when a button was pressed. Curved paths and continuous analog movement are outside this representation. In progression mode a practiced player can use a demonstrated duration on a freshly chosen path. After an identical frame, an explorer can vary the duration if visual review selects the same path again. Independent players never receive shared moves.
 
 ## Compare workers
 
