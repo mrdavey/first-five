@@ -616,7 +616,13 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       await page.getByRole('button', { name: 'Metrics', exact: true }).tap();
       await page.getByRole('heading', { name: 'Compute' }).waitFor();
       assert.equal(await page.getByRole('table', { name: 'Model requests by purpose' }).isVisible(), true);
+      await page.getByText('Input timing by source', { exact: true }).press('Enter');
+      const sources = page.getByRole('table', { name: /Scored play, from screenshot/ });
+      assert.ok(await sources.locator('tbody tr').count() > 0, 'Saved scored inputs populate the timing table');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.setViewportSize({ width: 1280, height: 840 });
+      assert.equal(await sources.evaluate(el => el.scrollWidth <= el.parentElement!.clientWidth), true);
+      await page.setViewportSize({ width: 375, height: 812 });
       await page.getByRole('button', { name: 'Overview', exact: true }).tap();
       await page.setViewportSize({ width: 1280, height: 840 });
       const lead = await page.getByTestId('select-finding-1').boundingBox();

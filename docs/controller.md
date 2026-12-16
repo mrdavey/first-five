@@ -10,6 +10,10 @@ Start the [local controller](setup.md) and choose **Portable test**. The standar
 
 **Stop** saves partial evidence. **Metrics** shows model and local activity, remaining limits at the latest checkpoint, hint delivery and stop reasons. The controller can show a recorded action even when its video is missing.
 
+## Check input timing
+
+Open **Metrics** and expand **Input timing by source**. The median and 95th percentile measure elapsed time from the screenshot to the first applied input of each scored decision. The table separates local rules, actual model names and play modes. A review can include an earlier selection request. Its total is not the provider’s own response time. Stale actions, waits and repeated inputs do not create samples.
+
 ## Read the results
 
 Each condition shows verified successes over assigned plays, confirmed effects over plays with an eligible input, and median elapsed time among successes. Times start at the first usable frame or the configured start cue. A missing cue alone does not establish a defect. A player can lose a round and still reach a milestone.

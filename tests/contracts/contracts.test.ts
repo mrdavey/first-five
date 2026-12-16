@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   CONTROLLER_BRIDGE_VERSION, DEFAULT_RUN_LIMITS, INPUT_LIMITS, assertCloudFramePolicy, createId,
-  decisionDelays, gameActionSchema, getFollowUpBudget, getFollowUpRequests, getReportCoverage, getReportNextStep, isRecordId, modelOutputSchemas, normalizeRunInput,
+  decisionDelays, inputTimings, timingSummary, gameActionSchema, getFollowUpBudget, getFollowUpRequests, getReportCoverage, getReportNextStep, isRecordId, modelOutputSchemas, normalizeRunInput,
   parseModelOutput, parseReportCorrection, requiresDeviceOnly, resolveReplayEvidence, validateReportDraft,
   validateScenarioBatch,
 } from '../../src/contracts/index.ts';
@@ -366,6 +366,27 @@ test('a saved repeated click keeps its own measured delay without counting anoth
   assert.deepEqual(delays.inferenceMs, [first.inference.durationMs]);
   assert.deepEqual(delays.rule, [87]);
   assert.equal(saved.events[1]!.learnedFromEvent, saved.events[0]!.id);
+});
+
+test('input timing separates the actual player from review and ignores stale and repeated inputs', () => {
+  const attempt = structuredClone(PROGRESSION_EXAMPLE);
+  const event = { ...attempt.events[0]!, decisionNumber: 1, observationToInputMs: 200,
+    inference: { model: 'choice', source: 'cloud', route: 'decision-preferred', playMode: 'decision', durationMs: 170 } } as const;
+  attempt.events = [
+    { ...event, result: 'stale', observationToInputMs: 5000 },
+    { ...event, action: { type: 'wait', durationMs: 100 } },
+    event, { ...event, observationToInputMs: 999 },
+    { ...event, decisionNumber: 2, observationToInputMs: 830,
+      inference: { ...event.inference, model: 'full', playMode: 'review' } },
+    { ...event, decisionNumber: 3, observationToInputMs: -10 },
+    { ...event, decisionNumber: 3, observationToInputMs: 30 },
+  ];
+  assert.deepEqual(inputTimings([attempt, { ...attempt, events: [{ ...event, observationToInputMs: 81 }] }]), [
+    { label: 'choice · cloud · decision', samples: 2, median: 140.5, p95: 200 },
+    { label: 'full · cloud · review', samples: 1, median: 830, p95: 830 },
+  ]);
+  assert.deepEqual(timingSummary([]), { samples: 0, median: null, p95: null });
+  assert.deepEqual(decisionDelays(attempt).model, [200, 830]);
 });
 
 test('frame comparisons keep an explicit inconclusive outcome and reuse the saved trial assignment', async () => {

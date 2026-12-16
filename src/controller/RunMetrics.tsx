@@ -1,4 +1,5 @@
 import { useMemo, type ReactNode } from 'react';
+import { timingSummary } from '../contracts/index.ts';
 import type { AttemptRecord, RunLimits, RunMetrics, RunRecord } from '../contracts/index.ts';
 import { formatRunTime, recordingEstimate, savedElapsedMs } from './metrics.ts';
 import { measurePlay, p95 } from '../investigator/performance.ts';
@@ -26,7 +27,7 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
   const compute = metrics?.recentCompute.at(-1);
   const play = useMemo(() => {
     const actions = { move: 0, drag: 0, key: 0, click: 0, scroll: 0, wait: 0 };
-    const delays = [...performance.model];
+    const { median } = timingSummary(performance.model);
     let stale = 0;
     let fastInputs = 0;
     let ended = 0;
@@ -41,9 +42,6 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
         actions[event.action.type]++;
       }
     }
-    delays.sort((a, b) => a - b);
-    const middle = Math.floor(delays.length / 2);
-    const median = delays.length ? (delays[middle]! + delays[Math.floor((delays.length - 1) / 2)]!) / 2 : undefined;
     return { actions, ended, median, recorded, stale, fastInputs };
   }, [run.attempts, performance]);
   return <div className="ff-metrics">
@@ -125,9 +123,21 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
         {metrics?.evidenceBytes !== undefined && <Stat label="Saved evidence">{memory(metrics.evidenceBytes)}</Stat>}
         <Stat label="Recorded inputs">{play.recorded}</Stat>
         {!!play.fastInputs && <Stat label="Inputs from fast device choices">{play.fastInputs}</Stat>}
-        <Stat label="Median scored model input">{play.median === undefined ? '—' : formatDurationMs(play.median)}</Stat>
+        <Stat label="Median scored model input">{play.median === null ? '—' : formatDurationMs(play.median)}</Stat>
       </dl>
       <p className="ff-muted">{play.actions.key} key inputs · {play.actions.click} clicks · {play.actions.move} pointer moves · {play.actions.drag} drags · {play.actions.scroll} scrolls · {play.actions.wait} waits · {play.stale} stale inputs skipped</p>
+      {performance.bySource.length > 0 && <details>
+        <summary>Input timing by source</summary>
+        <div className="ff-metric-table"><table>
+          <caption>Scored play, from screenshot to first input. Review includes the initial choice.</caption>
+          <thead><tr><th scope="col">Source</th><th scope="col">Samples</th>
+            <th scope="col">Median</th><th scope="col">p95</th></tr></thead>
+          <tbody>{performance.bySource.map(row => <tr key={row.label}>
+            <th scope="row">{row.label}</th><td>{row.samples}</td>
+            <td>{formatDurationMs(row.median!)}</td><td>{formatDurationMs(row.p95!)}</td>
+          </tr>)}</tbody>
+        </table></div>
+      </details>}
       {run.input.portable && <details><summary>Play limits and stops</summary>
         <ol>{run.attempts.map(attempt => <li key={attempt.id}>
           <PlayStatus attempt={attempt} limits={run.limits} />
