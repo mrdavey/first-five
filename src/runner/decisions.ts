@@ -29,12 +29,13 @@ const requestSchema: z.ZodType<DecisionRequest> = z.strictObject({
 });
 
 const confidenceScore = z.number().min(0).max(1);
+const usageSchema = z.object({ total_input_tokens: z.number().int().nonnegative().optional().catch(undefined) }).optional().catch(undefined);
 const responseSchema = z.object({
   answers: z.object({
     next_action: z.object({ type: z.literal('choice'), choice: z.string(), confidence: confidenceScore }),
     scene: z.object({ type: z.literal('choice'), choice: z.enum(['playing', 'menu', 'review']), confidence: confidenceScore }),
   }),
-  usage: z.object({ total_input_tokens: z.number().int().nonnegative().optional().catch(undefined) }).optional().catch(undefined),
+  usage: usageSchema,
 });
 
 async function readAnswer(response: Response, abort: AbortController): Promise<unknown> {
@@ -109,9 +110,13 @@ export function createDecisionTransport(apiKey?: string, fetchDecision = fetch, 
       });
       if (response.status === 429) return failed('throttled');
       if (!response.ok) return failed('unavailable');
-      const answer = responseSchema.safeParse(await readAnswer(response, abort));
+      const rawAnswer = await readAnswer(response, abort);
+      const answer = responseSchema.safeParse(rawAnswer);
       if (timedOut) return failed('timeout');
-      if (!answer.success) return failed('invalid-reply');
+      if (!answer.success) {
+        const metering = z.object({ usage: usageSchema }).safeParse(rawAnswer);
+        return failed('invalid-reply', metering.success ? metering.data.usage?.total_input_tokens : undefined);
+      }
       if (abort.signal.aborted) return failed('cancelled');
       const { choice, confidence } = answer.data.answers.next_action;
       if (!Object.hasOwn(choices, choice)) return failed('invalid-reply', answer.data.usage?.total_input_tokens);

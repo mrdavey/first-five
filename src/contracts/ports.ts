@@ -74,6 +74,7 @@ export interface CapturedObservation {
 }
 
 export interface OpenAttempt {
+  viewport?: { width: number; height: number };
   sound?: boolean;
   readResultScreen?: boolean;
   runId: RunId;
@@ -232,10 +233,14 @@ export interface InferenceReply {
 /** Account for provider usage even when another model must finish the decision. */
 export type DecisionObserver = (result: 'selected' | 'review' | 'unavailable', inputTokens?: number, diagnostic?: DecisionFailure) => void;
 
+export type SdkCallObserver = (event: { status: 'started' | 'failed' | 'cancelled' } | {
+  status: 'returned'; source?: 'device' | 'cloud'; inputTokens?: number; outputTokens?: number;
+}) => void;
+
 export interface InferenceAdapter {
   /** Start from the Playtest click before awaiting other work that can lose user activation. */
   prepareDevice(onStatus: (status: DeviceStatus) => void, signal?: AbortSignal): Promise<DeviceStatus>;
-  generate(request: InferenceRequest, signal?: AbortSignal, onDecision?: DecisionObserver): Promise<InferenceReply>;
+  generate(request: InferenceRequest, signal?: AbortSignal, onDecision?: DecisionObserver, onSdkCall?: SdkCallObserver): Promise<InferenceReply>;
 }
 
 /** Save whole snapshots atomically. New runs start at revision zero with previousRevision null. */

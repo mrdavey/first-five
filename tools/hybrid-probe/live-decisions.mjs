@@ -36,7 +36,7 @@ async function execute(row) {
     }
     return { ...row, game, phase, reached, detected, falseFindings, missedReachedDefect: game === 'relay-b' && reached > 0 && !detected,
       confirmedQuestions: performance?.questions ?? null, questionsPerMinute: performance?.perMinute ?? null,
-      routes, provider: metrics?.decisions, stops: attempts?.map(a => a.stop?.stopReason), seeds, model, decisionModel, chrome,
+      routes, provider: metrics?.decisions, sdkCalls: metrics?.sdkCalls, stops: attempts?.map(a => a.stop?.stopReason), seeds, model, decisionModel, chrome,
       latency, machine, fixtures, revision, failure, folder };
   }));
 }

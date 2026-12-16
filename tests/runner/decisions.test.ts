@@ -157,3 +157,10 @@ test('throttled calls pause for 30 seconds and resume after cooldown', async t =
   assert.deepEqual(await transport.decideDetailed(decision()), { reason: 'throttled', sent: true });
   assert.equal(calls, 4);
 });
+
+test('malformed answers preserve reported provider usage without accepting an input', async () => {
+  const transport = createDecisionTransport('key', async () => Response.json({
+    answers: { next_action: nextAction }, usage: { total_input_tokens: 16 },
+  }));
+  assert.deepEqual(await transport.decideDetailed(decision()), { reason: 'invalid-reply', sent: true, inputTokens: 16 });
+});

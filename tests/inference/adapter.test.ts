@@ -35,6 +35,7 @@ function fakeModel(options: {
   delayMs?: number;
   progress?: number[];
   progressError?: Error;
+  inputTokens?: number;
 } = {}) {
   const model = {
     calls: [] as Call[],
@@ -56,6 +57,7 @@ function fakeModel(options: {
       return {
         response: {
           text: () => text,
+          usageMetadata: { promptTokenCount: options.inputTokens },
           ...(options.source === undefined ? {} : { inferenceSource: options.source }),
         },
       };
@@ -403,7 +405,7 @@ test('Nano selects only from the learned labels on-device and reuses the enum mo
 
 test('review, invalid labels and unsupported enum inference run full play on the same private frame', async () => {
   for (const response of [{ text: 'review' }, { text: 'invented' }, { fail: new Error('unsupported') }]) {
-    const selector = fakeModel({ ...response, source: 'on_device' });
+    const selector = fakeModel({ ...response, source: 'on_device', inputTokens: 17 });
     const finish = { type: 'finish', outcome: 'completed', detail: 'The goal is visible.' };
     const onDevice = fakeModel({ reply: finish, source: 'on_device' });
     const adapter = new FirebaseInferenceAdapter({
@@ -412,7 +414,11 @@ test('review, invalid labels and unsupported enum inference run full play on the
     await adapter.prepareDevice(() => {});
     const request = playRequest(false);
     request.input.moves = [learnedRight];
-    const reply = await adapter.generate(request);
+    const calls: Array<{ status: string; inputTokens?: number }> = [];
+    const reply = await adapter.generate(request, undefined, undefined, event => calls.push(event));
+    assert.deepEqual(calls.map(c => c.status), ['started', response.fail ? 'failed' : 'returned', 'started', 'returned']);
+    assert.equal(calls[1]?.inputTokens, response.fail ? undefined : 17);
+    assert.equal(calls[3]?.inputTokens, undefined);
     assert.deepEqual(reply.output, finish);
     assert.equal(reply.trace.playMode, 'review');
     assert.deepEqual(selector.calls[0]?.parts.at(-1), onDevice.calls[0]?.parts.at(-1));

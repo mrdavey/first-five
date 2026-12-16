@@ -1,3 +1,4 @@
+import type { SdkCallObserver } from '../contracts/index.ts';
 import type { FirebaseApp } from 'firebase/app';
 import { getApps, initializeApp } from 'firebase/app';
 import { initializeAppCheck, ReCaptchaEnterpriseProvider, ReCaptchaV3Provider } from 'firebase/app-check';
@@ -36,6 +37,7 @@ export interface ModelResponse {
   text(): string;
   /** SDK-reported value: 'on_device' or 'in_cloud'. */
   inferenceSource?: string;
+  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
 }
 
 export interface GenerativeModelLike {
@@ -44,6 +46,22 @@ export interface GenerativeModelLike {
     parts: ModelPart[],
     options?: { signal?: AbortSignal },
   ): Promise<{ response: ModelResponse }>;
+}
+
+export async function callModel(model: GenerativeModelLike, parts: ModelPart[], signal?: AbortSignal, observe?: SdkCallObserver) {
+  signal?.throwIfAborted();
+  observe?.({ status: 'started' });
+  try {
+    const reply = await model.generateContent(parts, { signal });
+    const { inferenceSource, usageMetadata } = reply.response;
+    const count = (n?: number) => n !== undefined && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+    observe?.({ status: 'returned', source: inferenceSource === 'on_device' ? 'device' : inferenceSource === 'in_cloud' ? 'cloud' : undefined,
+      inputTokens: count(usageMetadata?.promptTokenCount), outputTokens: count(usageMetadata?.candidatesTokenCount) });
+    return reply;
+  } catch (error) {
+    observe?.({ status: signal?.aborted ? 'cancelled' : 'failed' });
+    throw error;
+  }
 }
 
 export interface HybridParamsLike {
