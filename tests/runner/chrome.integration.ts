@@ -1123,3 +1123,42 @@ test('canvas result OCR distinguishes instructions and confirms a settled score 
     assert.equal((await capture()).observation.result, undefined);
   } finally { await runner.shutdown(); await browser.close(); await rm(root, { recursive: true, force: true }); }
 });
+
+test('a context policy can supply an offline game to attempts and demonstrations', { timeout: 30_000 }, async t => {
+  const controllerUrl = await serve(t, (_, response) => response.writeHead(200, { 'content-type': 'text/html' }).end());
+  const root = await mkdtemp(join(tmpdir(), 'first-five-routes-'));
+  let session: Awaited<ReturnType<typeof launchController>> | undefined;
+  t.after(async () => {
+    try { await session?.close(); }
+    finally { await rm(root, { recursive: true, force: true }); }
+  });
+  const gameUrl = 'https://offline.invalid/';
+  session = await launchController({
+    controllerUrl, root, headless: true,
+    gamePolicy: {
+      args: ['--host-resolver-rules=MAP * ~NOTFOUND'],
+      async install(context, url) {
+        if (url !== gameUrl) throw Error('Game unavailable');
+        await context.setOffline(true);
+        await context.route('**/*', route => route.request().url() === gameUrl
+          ? route.fulfill({ contentType: 'text/html', body: '<script src="/paint.js"></script>' })
+          : route.fulfill({ contentType: 'text/javascript', body: "document.documentElement.style.background = 'rgb(224,16,16)'" }));
+      },
+    },
+  });
+  const runId = createId('run');
+  const attemptId = createId('attempt');
+  const { page } = session;
+  await assert.rejects(call(page, 'openAttempt', { runId, attemptId: createId('attempt'), gameUrl: controllerUrl }), /Game unavailable/);
+  await call(page, 'openAttempt', { runId, attemptId, gameUrl });
+  const capture = await call(page, 'capture', attemptId);
+  looksLike(await pixel(page, 'data:image/png;base64,' + capture.image.base64), colors.fresh);
+  await call(page, 'closeAttempt', attemptId);
+
+  const id = crypto.randomUUID();
+  await call(page, 'openDemo', id, gameUrl, false);
+  const frame = await call(page, 'demoFrame', id, 0);
+  assert.ok(frame);
+  looksLike(await pixel(page, 'data:image/jpeg;base64,' + frame.jpeg), colors.fresh);
+  await call(page, 'closeDemo', id);
+});

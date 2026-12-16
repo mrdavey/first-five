@@ -4,17 +4,20 @@ import type { Page } from 'playwright';
 import type { DemoCapture, DemoInput, DemoRunner, GameAction, ModelImage } from '../contracts/index.ts';
 
 import { chromeLaunchEnv } from './chrome-args.ts';
-import { gameViewport as viewport, restrictGamePage } from './game-page.ts';
+import { gameViewport as viewport, restrictGamePage, type GamePolicy } from './game-page.ts';
 const jpeg = (base64: string): ModelImage => ({ mimeType: 'image/jpeg', base64 });
 
-async function openGame(gameUrl: string, sound = true) {
+async function openGame(gameUrl: string, sound = true, env?: NodeJS.ProcessEnv, policy?: GamePolicy) {
   const browser = await chromium.launch({
-    channel: 'chrome', headless: true, chromiumSandbox: true, env: chromeLaunchEnv(),
+    channel: 'chrome', headless: true, chromiumSandbox: true, env: chromeLaunchEnv(env),
     // The player hears the game directly through the local Chrome audio output.
-    ...(sound ? { ignoreDefaultArgs: ['--mute-audio'] } : { args: ['--mute-audio'] }),
+    ignoreDefaultArgs: sound ? ['--mute-audio'] : [],
+    args: [...(policy?.args ?? [])],
   });
   try {
-    const page = await browser.newPage({ viewport, acceptDownloads: false });
+    const context = await browser.newContext({ viewport, acceptDownloads: false, serviceWorkers: policy ? 'block' : undefined });
+    if (policy) await policy.install(context, gameUrl);
+    const page = await context.newPage();
     const state = new Recording(page);
     await restrictGamePage(page, new URL(gameUrl).origin, () => { void page.close().catch(() => {}); });
     await page.goto(gameUrl, { waitUntil: 'domcontentloaded' });
@@ -122,7 +125,7 @@ class Recording {
   }
 }
 
-export function createDemoRunner(): DemoRunner & { shutdown(): Promise<void> } {
+export function createDemoRunner(env?: NodeJS.ProcessEnv, policy?: GamePolicy): DemoRunner & { shutdown(): Promise<void> } {
   const sessions = new Map<string, ReturnType<typeof openGame>>();
   function session(id: string) {
     const result = sessions.get(id);
@@ -138,7 +141,7 @@ export function createDemoRunner(): DemoRunner & { shutdown(): Promise<void> } {
   return {
     async openDemo(id, url, sound) {
       if (sessions.size) throw new Error('A demonstration is already open.');
-      const opening = openGame(url, sound);
+      const opening = openGame(url, sound, env, policy);
       sessions.set(id, opening);
       try { await opening; } catch (error) { sessions.delete(id); throw error; }
     },

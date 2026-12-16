@@ -45,8 +45,8 @@ export interface ChromeModelLaunchArgs {
   args: string[];
 }
 
-export function chromeLaunchEnv(): NodeJS.ProcessEnv {
-  const { FIRST_FIVE_DECISIONS_API_KEY: _privateKey, ...env } = process.env;
+export function chromeLaunchEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const { FIRST_FIVE_DECISIONS_API_KEY: _privateKey, ...env } = source;
   return env;
 }
 

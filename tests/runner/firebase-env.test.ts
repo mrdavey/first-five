@@ -50,3 +50,9 @@ test('controller and game Chrome processes do not inherit the Decisions API key'
     else process.env[name] = previous;
   }
 });
+
+test('a supplied Chrome environment replaces the parent environment and still excludes the Decisions key', () => {
+  const env = { LANG: 'en', FIRST_FIVE_DECISIONS_API_KEY: 'test' };
+  assert.deepEqual(controllerLaunchOptions(true, env).env, { LANG: 'en' });
+  assert.deepEqual(gameBrowserLaunchOptions(true, env).env, { LANG: 'en' });
+});

@@ -2,6 +2,8 @@
 
 First Five runs a React controller in a dedicated desktop Chrome profile. The Node launcher builds the Vite client, serves it on loopback, and gives the trusted controller page a Playwright bridge. A separate headless Chrome process hosts a fresh browser context for each automated game attempt. The controller displays its live frames. Games receive ordinary keyboard and mouse input, including secondary clicks and game-defined context menus. Running the game headless prevents a desktop browser menu from holding a session open after recording.
 
+Node callers can pass a restricted `chromeEnv` to `launchController` for every browser. An optional trusted `gamePolicy` supplies game-only Chrome switches and an async `install(context, gameUrl)` hook. Attempts and demonstrations block service workers and await that hook before creating their first tab. Main-frame navigation checks run before context routes. The controller keeps its own network configuration. Local starts omit both options.
+
 | Component | Responsibility |
 | --- | --- |
 | `src/contracts` | Shared records, input validation, inference routes and evidence references |

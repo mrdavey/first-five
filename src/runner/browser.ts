@@ -1,7 +1,7 @@
 import { openGameAudioTab } from './game-audio.ts';
 import { PNG } from 'pngjs';
 import { sampleLuminance } from '../scene-sample.ts';
-import { gameViewport as viewport, restrictGamePage } from './game-page.ts';
+import { gameViewport as viewport, restrictGamePage, type GamePolicy } from './game-page.ts';
 import { describeControlSurfaces, locateMarkers } from './control-appearance.ts';
 import { ScreenTextReader } from './screen-text.ts';
 import { findStartControl, isCanvasMenuCaption, isClockCaption } from '../game-controls.ts';
@@ -149,11 +149,13 @@ export class ChromeRunner implements BrowserRunner {
   private readonly screenText = new ScreenTextReader();
   private readonly finished = new Map<AttemptId, VideoEvidence | null>();
 
+  private readonly gamePolicy?: GamePolicy;
   private readonly audioExtension?: string;
   private readonly mutedRuns = new Map<RunId, boolean>();
   private audioChange = Promise.resolve();
 
-  constructor(browser: Browser, root: string, audioExtension?: string) {
+  constructor(browser: Browser, root: string, audioExtension?: string, gamePolicy?: GamePolicy) {
+    this.gamePolicy = gamePolicy;
     this.audioExtension = audioExtension;
     this.browser = browser;
     this.root = root;
@@ -213,8 +215,11 @@ export class ChromeRunner implements BrowserRunner {
     }) + '\n', { flag: 'wx', mode: 0o600 });
     attempt.journalCreated = true;
     signal.throwIfAborted();
-    const context = await this.browser.newContext({ viewport, deviceScaleFactor: 1, acceptDownloads: false });
+    const context = await this.browser.newContext({
+      viewport, deviceScaleFactor: 1, acceptDownloads: false, serviceWorkers: this.gamePolicy ? 'block' : undefined,
+    });
     attempt.context = context;
+    if (this.gamePolicy) await this.gamePolicy.install(context, url);
     signal.throwIfAborted();
     const tab = this.audioExtension ? await openGameAudioTab(context, this.audioExtension) : undefined;
     const page = tab?.page ?? await context.newPage();
