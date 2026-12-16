@@ -7,3 +7,8 @@ export * from './validation.ts';
 export * from './cloud-evidence.ts';
 export * from './metrics.ts';
 export * from './visible-failure.ts';
+export * from './portable.ts';
+export * from './portable-json.ts';
+export * from './portable-examples.ts';
+export * from './portable-progress.ts';
+export * from './portable-evidence.ts';

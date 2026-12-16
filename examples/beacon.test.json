@@ -1,0 +1,25 @@
+{
+  "schema": "TestSpec",
+  "version": 1,
+  "testId": "beacon-intro",
+  "revision": 1,
+  "question": "Can a newcomer activate the beacon?",
+  "milestones": [
+    {
+      "id": "beacon-visible",
+      "condition": "The beacon panel is visible.",
+      "evidence": "observation"
+    },
+    {
+      "id": "beacon-active",
+      "after": "beacon-visible",
+      "condition": "The panel changes from inactive to active after an applied input.",
+      "evidence": "input-effect"
+    }
+  ],
+  "hint": {
+    "conditionId": "one-hint",
+    "onMilestone": "beacon-visible",
+    "text": "Try the switch beside the beacon."
+  }
+}
