@@ -4,6 +4,8 @@ Frame sharing permits a visual cloud player. Text sharing permits sending instru
 
 Decision 2 requires explicit frame sharing, text permission, a configured Node API key and a saved 500 or 1,000 ms interval. The bridge sends the current frame, short context and listed choices. Both confidence scores must reach 0.60. Ambiguous answers return to full review. The default deadline is 1,200 ms. A timeout needs a fresh frame. Three consecutive provider failures pause requests for 30 seconds. Saved metrics distinguish provider responses, reasons for fallback and reported input tokens. Missing token counts remain unknown.
 
+The deadline includes reading the response body. An expired frame is discarded even when the provider returns a late answer or rate limit. Any input tokens reported in a late answer still count. A prior cancellation stays cancelled and does not count toward the failure pause.
+
 ## Paired live benchmark
 
 From the repository root, use the same Chrome installation and a prepared local benchmark profile across the entire comparison. Set FIRST_FIVE_DECISIONS_API_KEY in the Node environment and run:

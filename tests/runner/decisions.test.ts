@@ -164,3 +164,21 @@ test('malformed answers preserve reported provider usage without accepting an in
   }));
   assert.deepEqual(await transport.decideDetailed(decision()), { reason: 'invalid-reply', sent: true, inputTokens: 16 });
 });
+
+test('a late provider reply cannot revive an expired frame or replace cancellation with throttling', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const cancel of [false, true]) {
+    for (const throttled of [false, true]) {
+      const response = Promise.withResolvers<Response>();
+      const transport = createDecisionTransport('key', () => response.promise);
+      const request = decision();
+      const pending = transport.decideDetailed(request);
+      if (cancel) await transport.cancelDecision(request.id);
+      t.mock.timers.tick(1200);
+      response.resolve(throttled ? new Response('', { status: 429 }) :
+        Response.json({ answers: { next_action: nextAction, scene }, usage: { total_input_tokens: 17 } }));
+      assert.deepEqual(await pending, { reason: cancel ? 'cancelled' : 'timeout', sent: true,
+        ...(!throttled && { inputTokens: 17 }) });
+    }
+  }
+});

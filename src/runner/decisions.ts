@@ -38,7 +38,7 @@ const responseSchema = z.object({
   usage: usageSchema,
 });
 
-async function readAnswer(response: Response, abort: AbortController): Promise<unknown> {
+async function readAnswer(response: Response): Promise<unknown> {
   if (!response.ok || !response.body) return null;
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -48,10 +48,7 @@ async function readAnswer(response: Response, abort: AbortController): Promise<u
       const { done, value } = await reader.read();
       if (done) return JSON.parse(Buffer.concat(chunks, bytes).toString('utf8'));
       bytes += value.byteLength;
-      if (bytes > MAX_RESPONSE_BYTES) {
-        abort.abort();
-        return null;
-      }
+      if (bytes > MAX_RESPONSE_BYTES) return null;
       chunks.push(value);
     }
   } finally {
@@ -77,11 +74,16 @@ export function createDecisionTransport(apiKey?: string, fetchDecision = fetch, 
       if (reason !== 'cancelled' && ++consecutiveFailures >= 3) retryAt = Date.now() + 30_000;
       return { reason, sent: true, ...(inputTokens !== undefined && { inputTokens }) };
     }
-    let timedOut = false;
-
     const abort = new AbortController();
     pending.set(id, abort);
-    const timeout = setTimeout(() => { timedOut = true; abort.abort(); }, timeoutMs);
+    const deadline = performance.now() + timeoutMs;
+    const expired = new DOMException('Decision timeout', 'TimeoutError');
+    const timeout = setTimeout(() => abort.abort(expired), timeoutMs);
+    // The first abort reason wins even if a response settles after the deadline.
+    function interruption() {
+      if (abort.signal.aborted) return abort.signal.reason === expired ? 'timeout' : 'cancelled';
+      if (performance.now() >= deadline) return 'timeout';
+    }
     try {
       const response = await fetchDecision(DECISIONS_URL, {
         method: 'POST',
@@ -108,16 +110,14 @@ export function createDecisionTransport(apiKey?: string, fetchDecision = fetch, 
           },
         }),
       });
-      if (response.status === 429) return failed('throttled');
-      if (!response.ok) return failed('unavailable');
-      const rawAnswer = await readAnswer(response, abort);
+      if (!response.ok) return failed(interruption() ?? (response.status === 429 ? 'throttled' : 'unavailable'));
+      const rawAnswer = await readAnswer(response);
       const answer = responseSchema.safeParse(rawAnswer);
-      if (timedOut) return failed('timeout');
-      if (!answer.success) {
+      const interrupted = interruption();
+      if (interrupted || !answer.success) {
         const metering = z.object({ usage: usageSchema }).safeParse(rawAnswer);
-        return failed('invalid-reply', metering.success ? metering.data.usage?.total_input_tokens : undefined);
+        return failed(interrupted ?? 'invalid-reply', metering.success ? metering.data.usage?.total_input_tokens : undefined);
       }
-      if (abort.signal.aborted) return failed('cancelled');
       const { choice, confidence } = answer.data.answers.next_action;
       if (!Object.hasOwn(choices, choice)) return failed('invalid-reply', answer.data.usage?.total_input_tokens);
       consecutiveFailures = 0;
@@ -125,7 +125,7 @@ export function createDecisionTransport(apiKey?: string, fetchDecision = fetch, 
       const inputTokens = answer.data.usage?.total_input_tokens;
       return { choice, confidence, scene, sceneConfidence, ...(inputTokens === undefined ? {} : { inputTokens }) };
     } catch (error) {
-      return failed(timedOut ? 'timeout' : abort.signal.aborted ? 'cancelled' : error instanceof SyntaxError ? 'invalid-reply' : 'unavailable');
+      return failed(interruption() ?? (error instanceof SyntaxError ? 'invalid-reply' : 'unavailable'));
     } finally {
       clearTimeout(timeout);
       abort.abort();
