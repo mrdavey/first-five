@@ -37,8 +37,41 @@ async function execute(row) {
     return { ...row, game, phase, reached, detected, falseFindings, missedReachedDefect: game === 'relay-b' && reached > 0 && !detected,
       confirmedQuestions: performance?.questions ?? null, questionsPerMinute: performance?.perMinute ?? null,
       routes, provider: metrics?.decisions, sdkCalls: metrics?.sdkCalls, stops: attempts?.map(a => a.stop?.stopReason), seeds, model, decisionModel, chrome,
-      latency, machine, fixtures, revision, failure, folder };
+      latency, modelSamples: performance?.model ?? [], ruleSamples: performance?.rule ?? [],
+      machine, fixtures, revision, failure, folder };
   }));
+}
+
+function latency(values) {
+  if (!values.length) return { count: 0, median: null, p95: null };
+  const sorted = [...values].sort((a, b) => a - b);
+  return { count: sorted.length, median: (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2,
+    p95: sorted[Math.ceil(sorted.length * .95) - 1] };
+}
+
+export function summarize(protocol, completed) {
+  const scored = completed.filter(row => !row.warmup);
+  const groups = [];
+  for (const game of protocol.games) for (const arm of arms) {
+    const rows = scored.filter(row => row.game === game && row.arm === arm);
+    const scheduled = protocol.rows.filter(row => !row.warmup && row.arm === arm).length;
+    const reviewed = rows.filter(row => Number.isInteger(row.falseFindings));
+    const paired = rows.filter(row => {
+      const siblings = scored.filter(s => s.game === game && s.trial === row.trial);
+      const key = point => JSON.stringify([point.seeds, point.fixtures, point.machine, point.chrome]);
+      return new Set(siblings.map(s => s.arm)).size === arms.length && row.seeds?.length === protocol.rounds + 2 &&
+        siblings.every(s => key(s) === key(row));
+    });
+    const attempts = rows.flatMap(row => row.stops ?? []);
+    groups.push({ game, arm, scheduled, recorded: rows.length, failed: rows.filter(r => r.phase === 'failed').length,
+      missing: scheduled - rows.length, paired: paired.length, reached: rows.filter(r => r.reached > 0).length,
+      detected: rows.filter(r => r.detected).length, missedReachedDefects: rows.filter(r => r.missedReachedDefect).length,
+      falseFindings: reviewed.reduce((n, r) => n + r.falseFindings, 0), unaudited: scheduled - reviewed.length,
+      scoredSlots: scheduled * protocol.rounds, recordedStops: attempts.length,
+      testerStops: attempts.filter(reason => reason === 'model-error' || reason === 'browser-error').length,
+      modelLatencyMs: latency(rows.flatMap(r => r.modelSamples ?? [])), ruleLatencyMs: latency(rows.flatMap(r => r.ruleSamples ?? [])) });
+  }
+  return groups;
 }
 
 async function main() {
@@ -55,7 +88,7 @@ async function main() {
   const completed = [];
   for (const row of rows) {
     completed.push(...await execute(row));
-    await writeFile(join(root, 'results.json'), JSON.stringify({ protocolHash, completed }, null, 2));
+    await writeFile(join(root, 'results.json'), JSON.stringify({ protocolHash, completed, aggregates: summarize(protocol, completed) }, null, 2));
   }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
