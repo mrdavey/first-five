@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { portableAssignmentSchema, portableDefaults, portableRunInput } from './portable.ts';
 import { DEFAULT_ALLOW_CLOUD_FRAMES, DEFAULT_RUN_LIMITS, DISCOVERY_ATTEMPT_COUNT, MAX_RUN_LIMITS, getFollowUpBudget, getFollowUpRequests, isRecordId } from './records.ts';
 import type { InferenceOutputs, InferenceRequest, ReportCorrectionFeedback } from './ports.ts';
 import type {
@@ -6,12 +7,18 @@ import type {
   ReportDraft, RunInput, RunLimits, RunRecord,
 } from './records.ts';
 
-export const INPUT_LIMITS = { holdMs: 750, waitMs: 2_000, scrollPx: 1_200 } as const;
+export const INPUT_LIMITS = { holdMs: 750, waitMs: 2_000, scrollPx: 1_200, motionMs: 2_000, samples: 60 } as const;
 export const MAX_FINDINGS = 3;
 export const MAX_INSTRUCTION_LENGTH = 8_000;
 
 const text = z.string().trim().min(1).max(2_000);
 const unit = z.number().min(0).max(1);
+const motion = {
+  x: unit, y: unit, toX: unit, toY: unit,
+  durationMs: z.number().int().min(1).max(INPUT_LIMITS.motionMs),
+  samples: z.number().int().min(1).max(INPUT_LIMITS.samples),
+};
+const hasDistance = (path: Extract<GameAction, { type: 'move' | 'drag' }>) => path.x !== path.toX || path.y !== path.toY;
 const pixels = z.number().int().min(-INPUT_LIMITS.scrollPx).max(INPUT_LIMITS.scrollPx);
 const gameKey = z.string().regex(/^(?:[a-zA-Z0-9.,;'/\x60=\[\]\\-]|Arrow(?:Up|Down|Left|Right)|Space|Enter|Escape|Tab|Backspace|Delete|Shift|Home|End|PageUp|PageDown)$/);
 
@@ -25,6 +32,9 @@ export const gameActionSchema: z.ZodType<GameAction> = z.discriminatedUnion('typ
     holdMs: z.number().int().min(1).max(INPUT_LIMITS.holdMs).optional(),
   }),
   z.strictObject({ type: z.literal('scroll'), x: unit, y: unit, deltaX: pixels, deltaY: pixels }),
+  z.strictObject({ type: z.literal('move'), ...motion }).refine(hasDistance, 'Choose distinct endpoints.'),
+  z.strictObject({ type: z.literal('drag'), ...motion, button: z.enum(['left', 'middle', 'right']).optional() })
+    .refine(hasDistance, 'Choose distinct endpoints.'),
   z.strictObject({
     type: z.literal('wait'), durationMs: z.number().int().min(1).max(INPUT_LIMITS.waitMs),
   }),
@@ -42,7 +52,9 @@ export const gameUrlSchema = z.string().trim().max(4_096).transform((value, ctx)
 const runInputSchema: z.ZodType<RunInput> = z.strictObject({
   gameUrl: gameUrlSchema,
   sound: z.boolean().optional(),
-  mode: z.enum(['progression', 'scenarios']).optional(),
+  mode: z.enum(['progression', 'scenarios', 'independent', 'directed']).optional(),
+  portable: portableAssignmentSchema.optional(),
+  allowCloudText: z.boolean().optional(),
   instructions: z.string().trim().max(MAX_INSTRUCTION_LENGTH).optional(),
   allowCloudFrames: z.boolean().optional(),
   decisionIntervalMs: z.union([z.literal(500), z.literal(1000)]).optional(),
@@ -50,22 +62,54 @@ const runInputSchema: z.ZodType<RunInput> = z.strictObject({
     concurrency: z.union([z.literal('auto'), z.number().int().positive()]).optional(),
     scoredAttempts: z.number().int().min(1).max(MAX_RUN_LIMITS.scoredAttempts).optional(),
     maxFollowUps: z.number().int().min(0).max(MAX_RUN_LIMITS.maxFollowUps).optional(),
-    maxDecisionsPerAttempt: z.number().int().min(1).max(MAX_RUN_LIMITS.maxDecisionsPerAttempt).optional(),
+    maxDecisionsPerAttempt: z.number().int().min(1).max(600).optional(),
+    maxInputsPerAttempt: z.number().int().positive().max(1200).optional(),
+    maxStartupMs: z.number().int().positive().max(120_000).optional(),
     maxAttemptMs: z.number().int().min(1).max(MAX_RUN_LIMITS.maxAttemptMs).optional(),
   }).optional(),
 });
 
 export function normalizeRunInput(value: unknown): Pick<RunRecord, 'input' | 'limits'> {
-  const { gameUrl, sound, mode = 'progression', instructions, allowCloudFrames, decisionIntervalMs, limits } = runInputSchema.parse(value);
+  const { gameUrl, sound, mode, instructions, allowCloudFrames, allowCloudText, decisionIntervalMs, limits, portable } = runInputSchema.parse(value);
+  if (portable || mode === 'independent' || mode === 'directed') {
+    const request = portable?.request;
+    const trialMode = request?.mode ?? mode;
+    if (!trialMode || (mode && mode !== trialMode) || (trialMode === 'directed' && !portable?.test.playerBrief) || instructions) {
+      throw Error('Independent play uses a neutral objective. Directed play requires an approved player brief.');
+    }
+    const sealedLimits = portable ? portableRunInput(portable).limits : undefined;
+    if (request && (gameUrl !== gameUrlSchema.parse(request.gameUrl) ||
+        (allowCloudText !== undefined && allowCloudText !== request.permissions.cloudText) ||
+        (allowCloudFrames !== undefined && allowCloudFrames !== request.permissions.cloudFrames) ||
+        (decisionIntervalMs !== undefined && decisionIntervalMs !== request.decisionIntervalMs) ||
+        Object.entries(limits ?? {}).some(([key, val]) => val !== sealedLimits?.[key as keyof RunLimits]))) {
+      throw Error('Run settings conflict with the approved request.');
+    }
+    const settings = sealedLimits ?? limits;
+    if (settings?.maxFollowUps) throw Error('Independent play does not support follow-ups.');
+    const frames = request?.permissions.cloudFrames ?? allowCloudFrames ?? false;
+    const shareText = request?.permissions.cloudText ?? allowCloudText ?? false;
+    const interval = request?.decisionIntervalMs ?? decisionIntervalMs;
+    if (interval && (!frames || !shareText || request?.player.route === 'device-only')) throw Error('Shared decisions require permission to send text and frames.');
+    return {
+      input: { gameUrl, mode: trialMode, allowCloudFrames: frames, allowCloudText: shareText,
+        ...(portable ? { portable } : {}), ...(sound !== undefined ? { sound } : {}), ...(interval ? { decisionIntervalMs: interval } : {}) },
+      limits: { ...portableDefaults, ...settings },
+    };
+  }
+  if ((limits?.maxDecisionsPerAttempt ?? 0) > MAX_RUN_LIMITS.maxDecisionsPerAttempt || limits?.maxInputsPerAttempt || limits?.maxStartupMs) {
+    throw Error('Extended budgets require independent or directed play.');
+  }
   const resolved: RunLimits = {
     concurrency: limits?.concurrency ?? DEFAULT_RUN_LIMITS.concurrency,
     scoredAttempts: limits?.scoredAttempts ?? DEFAULT_RUN_LIMITS.scoredAttempts,
     maxFollowUps: limits?.maxFollowUps ?? DEFAULT_RUN_LIMITS.maxFollowUps,
-    maxDecisionsPerAttempt: limits?.maxDecisionsPerAttempt ?? (mode === 'progression' ? 100 : DEFAULT_RUN_LIMITS.maxDecisionsPerAttempt),
-    maxAttemptMs: limits?.maxAttemptMs ?? (mode === 'progression' ? 300_000 : DEFAULT_RUN_LIMITS.maxAttemptMs),
+    maxDecisionsPerAttempt: limits?.maxDecisionsPerAttempt ?? (mode !== 'scenarios' ? 100 : DEFAULT_RUN_LIMITS.maxDecisionsPerAttempt),
+    maxAttemptMs: limits?.maxAttemptMs ?? (mode !== 'scenarios' ? 300_000 : DEFAULT_RUN_LIMITS.maxAttemptMs),
   };
   return {
-    input: { gameUrl, ...(sound !== undefined ? { sound } : {}), mode, allowCloudFrames: allowCloudFrames ?? DEFAULT_ALLOW_CLOUD_FRAMES,
+    input: { gameUrl, ...(sound !== undefined ? { sound } : {}), mode: mode ?? 'progression', allowCloudFrames: allowCloudFrames ?? DEFAULT_ALLOW_CLOUD_FRAMES,
+      ...(allowCloudText !== undefined ? { allowCloudText } : {}),
       ...(allowCloudFrames !== false && decisionIntervalMs ? { decisionIntervalMs } : {}), ...(instructions ? { instructions } : {}) },
     limits: resolved,
   };
@@ -121,11 +165,11 @@ export const modelOutputSchemas: { [Purpose in keyof InferenceOutputs]: z.ZodTyp
   plan: z.array(scenario).min(1).max(MAX_RUN_LIMITS.scoredAttempts),
   play: z.discriminatedUnion('type', [
     z.strictObject({
-      type: z.literal('act'), action: gameActionSchema, expectedChange: text, previousObservedChange: text.optional(),
+      type: z.literal('act'), action: gameActionSchema, expectedChange: text, previousObservedChange: text.optional(), acknowledgedHint: z.boolean().optional(),
     }),
     z.strictObject({
       type: z.literal('finish'), outcome: z.enum(['completed', 'loss', 'blocked']), detail: text,
-      previousObservedChange: text.optional(),
+      previousObservedChange: text.optional(), acknowledgedHint: z.boolean().optional(),
     }),
   ]),
   'follow-up': scenario.extend({
@@ -294,7 +338,8 @@ function nextFollowUpStep(run: RunRecord): ReportNextStep | null {
 
 /** A retry starts at the first missing investigation checkpoint. */
 export function getReportNextStep(run: RunRecord): ReportNextStep | null {
-  if (run.phase === 'completed' && run.report) return 'done';
+  if (run.phase === 'completed' && (run.report || run.input.allowCloudText === false ||
+      run.input.mode === 'independent' || run.input.mode === 'directed')) return 'done';
   if (run.phase === 'failed' &&
       (!run.failure?.retryable || !['investigation', 'report'].includes(run.failure.stage))) return null;
   if (!['investigating', 'follow-up', 'reporting', 'failed'].includes(run.phase)) return null;

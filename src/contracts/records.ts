@@ -41,6 +41,8 @@ export const DEFAULT_MANUAL_CONCURRENCY = 5;
 export type PlayConcurrency = 'auto' | number;
 
 export interface RunLimits {
+  maxInputsPerAttempt?: number;
+  maxStartupMs?: number;
   /** Absent on older checkpoints. New runs default to Auto. */
   concurrency?: PlayConcurrency;
   scoredAttempts: number;
@@ -53,7 +55,9 @@ export interface RunLimits {
 export interface RunInput {
   gameUrl: string;
   sound?: boolean;
-  mode?: 'progression' | 'scenarios';
+  mode?: 'progression' | 'scenarios' | 'independent' | 'directed';
+  portable?: import('./portable.ts').PortableAssignment;
+  allowCloudText?: boolean;
   instructions?: string;
   /** Present only when the player requested Gemini Decision 2 for shared frames. */
   decisionIntervalMs?: 500 | 1000;
@@ -79,6 +83,7 @@ export type PlayIntent = 'advance' | 'explore' | 'vary' | 'recover' | 'reproduce
 export type StallTrialRole = 'reapproach' | 'open-route' | 'alternate-approach';
 export type StallTrialOutcome = 'stalled' | 'escaped' | 'advanced' | 'inconclusive';
 export interface Scenario extends ScenarioDraft {
+  conditionId?: string;
   stallTrial?: { basisAttemptId: AttemptId; role: StallTrialRole };
   /** Assigned as workers become available, using only completed attempts for evidence. */
   intent?: PlayIntent;
@@ -109,6 +114,8 @@ export interface DiscoveryKnowledge {
 
 export type GameAction =
   | { type: 'key'; key: string; withKey?: string; holdMs?: number }
+  | { type: 'move'; x: number; y: number; toX: number; toY: number; durationMs: number; samples: number }
+  | { type: 'drag'; x: number; y: number; toX: number; toY: number; durationMs: number; samples: number; button?: 'left' | 'middle' | 'right' }
   | { type: 'click'; x: number; y: number; button?: 'left' | 'middle' | 'right'; holdMs?: number }
   | { type: 'scroll'; x: number; y: number; deltaX: number; deltaY: number }
   | { type: 'wait'; durationMs: number };
@@ -122,7 +129,7 @@ export interface LearnedMove {
 export type PlayerDecision = (
   | { type: 'act'; action: GameAction; expectedChange: string }
   | { type: 'finish'; outcome: 'completed' | 'loss' | 'blocked'; detail: string }
-) & { previousObservedChange?: string };
+) & { previousObservedChange?: string; acknowledgedHint?: boolean };
 
 export type InferenceRoute = 'device-preferred' | 'decision-preferred' | 'cloud-only';
 export type InferenceSource = 'device' | 'cloud';
@@ -144,6 +151,9 @@ export type EvidenceFile = { bytes?: number } & (
   | { id: EvidenceId; attemptId: AttemptId; kind: 'video'; mimeType: 'video/webm' | 'video/mp4' });
 
 export interface Observation {
+  /** Monotonic time from the first usable frame. Startup and late captures are unscored. */
+  playMs?: number;
+  captions?: string[];
   /** Optional version declared by the game server on its entry document. */
   gameVersion?: string;
   /** Exact visible system error from rendered text or local OCR. */
@@ -199,7 +209,7 @@ export interface ActionEvent extends ActionExecution {
 }
 
 export type AttemptStopReason =
-  | 'completed' | 'loss' | 'blocked' | 'decision-limit' | 'time-limit'
+  | 'completed' | 'loss' | 'blocked' | 'decision-limit' | 'time-limit' | 'input-limit' | 'startup-limit'
   | 'game-ended' | 'no-progress' | 'cancelled' | 'model-error' | 'browser-error';
 
 export interface AttemptOutcome {
@@ -237,7 +247,32 @@ export interface ActionLesson {
   kind: 'observed' | 'setback' | 'unchanged';
 }
 
+export interface VerifiedMilestone {
+  id: string;
+  elapsedMs: number;
+  observationId: ObservationId;
+  eventId?: EventId;
+  quote: string;
+}
+
+export interface TrialRecord {
+  startupMs: number;
+  startObservationId?: ObservationId;
+  elapsedMs: number;
+  inputs: number;
+  hint?: {
+    eligibleMs?: number;
+    observationId?: ObservationId;
+    deliveredMs?: number;
+    decisionNumber?: number;
+    acknowledgedMs?: number;
+  };
+  milestones: VerifiedMilestone[];
+  failures?: VerifiedMilestone[];
+}
+
 export interface AttemptRecord {
+  trial?: TrialRecord;
   /** Automatically assigned to adaptive scored plays. */
   playerStyle?: PlayerStyle;
   actionLessons?: ActionLesson[];

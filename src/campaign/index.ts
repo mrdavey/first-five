@@ -1,7 +1,7 @@
 import { formatGameAction, visibleGameKeys } from '../game-controls.ts';
 import { playerInstructions, requirementFor } from '../contracts/index.ts';
 import {
-  createId, mergeKnowledge, DISCOVERY_ATTEMPT_COUNT, getReportNextStep, normalizeRunInput, parseModelOutput,
+  canonicalJson, createId, verifyAssignment, mergeKnowledge, DISCOVERY_ATTEMPT_COUNT, getReportNextStep, normalizeRunInput, parseModelOutput,
   RUN_SCHEMA_VERSION, validateScenarioBatch,
 } from '../contracts/index.ts';
 import type {
@@ -14,6 +14,7 @@ import { reviewProgress } from './review-progress.ts';
 import type { FrameLoader } from '../investigator/types.ts';
 import { groundedGoalOptions, planContext } from './playthrough.ts';
 import { planningFailureReason } from './planning-diagnostic.ts';
+import { independentSlots, playIndependent } from './independent.ts';
 import { playScoredQueue } from './queue.ts';
 import { playAttempt, summarizeAttempt } from './attempt.ts';
 import { checkInferenceTrace, errorMessage, isModelDecodeError, untilAborted } from './model.ts';
@@ -51,6 +52,8 @@ export interface Campaign {
   prepareDevice(options: RunOptions): Promise<DeviceStatus>;
   /** Run discovery and scoring, leaving a durable checkpoint for the investigator. */
   start(input: RunInput, options: RunOptions): Promise<RunRecord>;
+  /** Reopen only unspent independent slots, preserving interrupted attempts. */
+  resume(run: RunRecord, options: RunOptions): Promise<RunRecord>;
   /** Play the investigator's saved scenario in the reserved attempt. */
   playFollowUp(run: RunRecord, options: RunOptions): Promise<RunRecord>;
 }
@@ -292,11 +295,83 @@ export function createCampaign({
     return admit(drafts, requests.length ? diagnostic : undefined);
   }
 
+  async function independent(initial: RunRecord, options: RunOptions, resume = false) {
+    if (active) throw Error('A campaign is already active.');
+    if (options.demonstration) throw Error('Independent and directed trials cannot use demonstrations.');
+    active = true;
+    try {
+      const portable = initial.input.portable;
+      if (portable) await verifyAssignment(portable);
+      const saved = (resume || portable) ? await store.loadRun(initial.id) : null;
+      if (saved && canonicalJson(saved.input.portable?.request ?? null) !== canonicalJson(portable?.request ?? null)) {
+        throw Error('Conflicting request ID. Use a new request ID for different settings.');
+      }
+      if (saved && (!resume || saved.phase === 'completed')) return saved;
+      if (resume && !saved) throw Error('Saved trial not found.');
+      const journal = createJournal(saved ?? initial, store, options);
+      if (!saved) {
+        try { await journal.initialize(); }
+        catch (error) {
+          const existing = portable && await store.loadRun(initial.id);
+          if (existing?.input.portable && canonicalJson(existing.input.portable.request) === canonicalJson(portable?.request)) return existing;
+          throw error;
+        }
+      }
+      const run = journal.run;
+      const spent = new Set(run.attempts.map(a => a.scenarioId));
+      const slots = run.scenarios.filter(s => !spent.has(s.id));
+      // Acquire the durable revision before any preparation or navigation.
+      await journal.save({ phase: 'scored', failure: undefined, attempts: run.attempts.map(a => a.outcome ? a : {
+        ...a, outcome: { stopReason: 'cancelled', observedOutcome: 'Interrupted before completion.', endedAt: run.updatedAt },
+      }) });
+      try {
+        options.signal.throwIfAborted();
+        const device = slots.length && await prepareDevice(options);
+        if (device && (!run.input.allowCloudFrames || !run.input.allowCloudText) && device.state !== 'ready') {
+          throw Error('Private play needs an available local player.');
+        }
+        const save = (row: AttemptRecord) => journal.save(current => ({
+          attempts: current.attempts.map(item => item.id === row.id ? row : item),
+        }));
+        await playScoredQueue(slots, run.limits.concurrency ?? 'auto', options.signal, async (scenario, signal, onInputTiming) => {
+          signal.throwIfAborted();
+          const started: AttemptRecord = { id: createId('attempt'), scenarioId: scenario.id, startedAt: new Date().toISOString(),
+            observations: [], events: [], evidence: [], decisions: 0 };
+          await journal.save(current => ({ attempts: [...current.attempts, started] }));
+          const attempt = await playIndependent(runner, inference, run, scenario, started, { ...options, signal, onInputTiming }, save);
+          await save(attempt);
+          return attempt;
+        }, hasComputeHeadroom);
+        await journal.save({ phase: 'completed' });
+      } catch (error) {
+        await journal.save(options.signal.aborted ? { phase: 'stopped' } : {
+          phase: 'failed', failure: { stage: 'campaign', message: errorMessage(error), retryable: true },
+        });
+      }
+      return journal.run;
+    } finally {
+      active = false;
+    }
+  }
+
   return {
     prepareDevice,
+    async resume(run, options) {
+      if (run.input.mode !== 'independent' && run.input.mode !== 'directed') throw Error('Only independent or directed runs can resume.');
+      return independent(run, options, true);
+    },
     async start(input, options) {
       if (active) throw new Error('A campaign is already active.');
       const normalized = normalizeRunInput(input);
+      if (normalized.input.mode === 'independent' || normalized.input.mode === 'directed') {
+        const request = normalized.input.portable?.request;
+        const time = new Date().toISOString();
+        return independent({
+          ...normalized, id: request ? `run_${request.requestId}` : createId('run'),
+          schemaVersion: RUN_SCHEMA_VERSION, revision: 0, phase: 'setup', createdAt: time, updatedAt: time,
+          scenarios: independentSlots(normalized), attempts: [], followUp: { status: 'skipped', reason: 'Independent trials.' },
+        }, options);
+      }
       progressReviewsStarted = 0;
       const taught = includeInstructedKeys(options.demonstration?.knowledge, playerInstructions(normalized.input.instructions, options.demonstration?.knowledge));
       const time = new Date().toISOString();

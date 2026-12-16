@@ -4,7 +4,7 @@ import { open, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Page, Route } from 'playwright';
-import { gameUrlSchema, isRecordId, RUN_SCHEMA_VERSION } from '../contracts/index.ts';
+import { canonicalJson, gameUrlSchema, isRecordId, normalizeRunInput, RUN_SCHEMA_VERSION, verifiedStudyTrials, verifyAssignment } from '../contracts/index.ts';
 import type { DiscoveryKnowledge, EvidenceId, EvidenceReader, RunId, RunRecord, RunSummary, RunHistoryStore } from '../contracts/index.ts';
 
 const mediaPrefix = '/__first_five_evidence/';
@@ -36,8 +36,34 @@ export async function findSavedMedia(root: string, runId: string, evidenceId: st
 
 function readCheckpoint(snapshot: unknown): RunRecord {
   const run = JSON.parse(String(snapshot)) as RunRecord;
+  if (run.schemaVersion !== RUN_SCHEMA_VERSION) throw Error('Unsupported checkpoint version.');
   // Old checkpoints without a saved permission keep their screenshots local on read and retry.
   run.input.allowCloudFrames = run.input.allowCloudFrames === true;
+  return run;
+}
+
+async function validateStudy(run: RunRecord) {
+  const portable = run.input.portable;
+  if (!portable) return run;
+  const { request, test } = await verifyAssignment(portable);
+  const normalized = normalizeRunInput(run.input);
+  const seen = new Set<string>();
+  if (run.id !== 'run_' + request.requestId || canonicalJson(normalized.input) !== canonicalJson(run.input) ||
+      canonicalJson(normalized.limits) !== canonicalJson(run.limits) || run.scenarios.length !== normalized.limits.scoredAttempts ||
+      run.scenarios.some((s, index) => {
+        if (seen.has(s.id)) return true;
+        seen.add(s.id);
+        return s.kind !== 'scored' || s.conditionId !== (request.alternate && index % 2 ? test.hint!.conditionId : request.conditionId);
+      })) throw Error('Checkpoint conflicts with approved settings or assignments.');
+  const evidence = verifiedStudyTrials(run);
+  for (const a of run.attempts) {
+    const verified = evidence.get(a.id);
+    if (!seen.delete(a.scenarioId) || !verified || (a.trial && (
+      canonicalJson(a.trial.milestones) !== canonicalJson(verified.milestones) ||
+      canonicalJson(a.trial.failures ?? []) !== canonicalJson(verified.failures)))) {
+      throw Error('Unverified trial evidence or duplicate assignment.');
+    }
+  }
   return run;
 }
 
@@ -93,12 +119,23 @@ export class LocalRunStore implements RunHistoryStore, EvidenceReader {
           run.revision === previousRevision + 1)) {
       throw new Error('Invalid run ID, schema version, or checkpoint revision.');
     }
+    const independent = run.input.mode === 'independent' || run.input.mode === 'directed';
     const snapshot = JSON.stringify(run);
+    if (run.input.portable) run = await validateStudy(readCheckpoint(snapshot));
     this.database.exec('BEGIN IMMEDIATE');
     try {
-      const previous = previousRevision === null || !run.knowledge ? undefined :
+      if (previousRevision !== null) {
+        const prior = this.database.prepare(`SELECT json_extract(snapshot,'$.schemaVersion') AS version,
+          json_extract(snapshot,'$.input.portable') AS portable FROM runs WHERE id=?`).get(run.id);
+        if (prior && prior.version !== RUN_SCHEMA_VERSION) throw Error('Unsupported checkpoint version.');
+        if (prior && (prior.portable || run.input.portable) &&
+            canonicalJson(JSON.parse(String(prior.portable))) !== canonicalJson(run.input.portable ?? null)) {
+          throw Error('The approved test and request cannot change.');
+        }
+      }
+      const previous = previousRevision === null || !run.knowledge || independent ? undefined :
         this.database.prepare("SELECT json_extract(snapshot,'$.knowledge') AS knowledge FROM runs WHERE id=?").get(run.id);
-      const changed = run.knowledge && previous?.knowledge !== JSON.stringify(run.knowledge);
+      const changed = !independent && run.knowledge && previous?.knowledge !== JSON.stringify(run.knowledge);
       const priorLessons = changed ? this.readLessons(gameUrlSchema.parse(run.input.gameUrl)) : undefined;
       const result = previousRevision === null
         ? this.database.prepare(`
@@ -148,6 +185,7 @@ export class LocalRunStore implements RunHistoryStore, EvidenceReader {
     const old = this.database.prepare(`
       SELECT json_extract(r.snapshot,'$.knowledge') AS knowledge FROM run_history h JOIN runs r ON r.id=h.id
       WHERE h.url=? AND json_extract(r.snapshot,'$.knowledge') IS NOT NULL
+        AND coalesce(json_extract(r.snapshot,'$.input.mode'),'') NOT IN ('independent','directed')
       ORDER BY h.updated_at DESC, h.id LIMIT 1`).get(url);
     return old ? JSON.parse(String(old.knowledge)) : null;
   }
@@ -159,7 +197,7 @@ export class LocalRunStore implements RunHistoryStore, EvidenceReader {
   async loadRun(runId: RunId): Promise<RunRecord | null> {
     if (!isRecordId('run', runId)) throw new Error('Invalid run ID.');
     const row = this.database.prepare('SELECT snapshot FROM runs WHERE id=?').get(runId);
-    return row ? readCheckpoint(row.snapshot) : null;
+    return row ? validateStudy(readCheckpoint(row.snapshot)) : null;
   }
 
   async previousResults(runId: RunId) {
@@ -185,8 +223,8 @@ export class LocalRunStore implements RunHistoryStore, EvidenceReader {
   }
 
   async listRuns(): Promise<RunRecord[]> {
-    return this.database.prepare('SELECT snapshot FROM runs ORDER BY updated_at DESC, id').all()
-      .map(row => readCheckpoint(row.snapshot));
+    return Promise.all(this.database.prepare('SELECT snapshot FROM runs ORDER BY updated_at DESC, id').all()
+      .map(row => validateStudy(readCheckpoint(row.snapshot))));
   }
 
   async deleteRuns(runIds: RunId[]): Promise<number> {
@@ -199,11 +237,13 @@ export class LocalRunStore implements RunHistoryStore, EvidenceReader {
       const legacyGame = this.database.prepare(`
         SELECT json_extract(snapshot,'$.input.gameUrl') AS url FROM runs
         WHERE id=? AND json_extract(snapshot,'$.knowledge') IS NOT NULL
+          AND coalesce(json_extract(snapshot,'$.input.mode'),'') NOT IN ('independent','directed')
           AND NOT EXISTS (SELECT 1 FROM lessons.games WHERE url=json_extract(snapshot,'$.input.gameUrl'))`);
       const preserveLessons = this.database.prepare(`
         INSERT INTO lessons.games(url, knowledge)
         SELECT ?, json_extract(snapshot,'$.knowledge') FROM runs
         WHERE json_extract(snapshot,'$.input.gameUrl')=? AND json_extract(snapshot,'$.knowledge') IS NOT NULL
+          AND coalesce(json_extract(snapshot,'$.input.mode'),'') NOT IN ('independent','directed')
         ORDER BY updated_at DESC LIMIT 1`);
       for (const id of new Set(runIds)) {
         const game = legacyGame.get(id);
