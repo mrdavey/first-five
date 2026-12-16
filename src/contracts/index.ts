@@ -12,3 +12,4 @@ export * from './portable-json.ts';
 export * from './portable-examples.ts';
 export * from './portable-progress.ts';
 export * from './portable-evidence.ts';
+export * from './portable-compare.ts';

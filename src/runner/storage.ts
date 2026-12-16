@@ -74,10 +74,9 @@ export class LocalRunStore implements RunHistoryStore, EvidenceReader {
   constructor(root: string) {
     this.root = root;
     mkdirSync(root, { recursive: true, mode: 0o700 });
-    this.database = new DatabaseSync(join(root, 'checkpoints.sqlite'));
+    this.database = new DatabaseSync(join(root, 'checkpoints.sqlite'), { timeout: 5000 });
     this.database.prepare('ATTACH DATABASE ? AS lessons').run(join(root, 'game-lessons.sqlite'));
     this.database.exec(`
-      PRAGMA busy_timeout=5000;
       PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS lessons.games (url TEXT PRIMARY KEY, knowledge TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS pending_folder_deletions (id TEXT PRIMARY KEY);

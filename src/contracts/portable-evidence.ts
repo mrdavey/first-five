@@ -41,6 +41,10 @@ const media = z.strictObject({
 const shape = z.strictObject({
   schema: z.literal('EvidenceBundle'), version: z.literal(1), test: testSpecSchema, request: requestFields.omit({ gameUrl: true }),
   engineVersion: label, runId: id('run'), revision: count, phase: portablePhase, attempts: z.array(attempt).max(1000),
+  sdkCalls: z.strictObject({
+    started: count, failed: count, cancelled: count, device: count, cloud: count, unknown: count,
+    inputMetered: count, outputMetered: count, inputTokens: count, outputTokens: count,
+  }).optional(),
   elapsedMs: count.optional(), usage: z.strictObject({ metered: count, inputTokens: count, calls: count }).optional(),
   media: z.array(media).max(2048), mediaPolicy: z.enum(['omitted', 'selection']),
 });
@@ -75,7 +79,7 @@ export const evidenceBundleSchema = shape.superRefine((bundle, ctx) => {
     const left = slots.get(a.conditionId);
     if (!left) problem('Attempt exceeds the assigned condition budget.');
     else slots.set(a.conditionId, left - 1);
-    if (a.decisions > request.limits.maxDecisionsPerAttempt || (a.inputs ?? 0) > request.limits.maxInputsPerAttempt) {
+    if (a.decisions > request.limits.maxDecisionsPerAttempt || a.events.length > (a.inputs ?? 0) || (a.inputs ?? 0) > request.limits.maxInputsPerAttempt) {
       problem('Attempt exceeds its limits.');
     }
     const frames = new Map(a.observations.map((frame, i) => [frame.id, i]));
@@ -132,7 +136,7 @@ export const evidenceBundleSchema = shape.superRefine((bundle, ctx) => {
     const frame = owner?.observations.find(f => f.frameId === file.id);
     if (!owner || selected.has(file.id) || file.path !== 'media/' + file.id + '.' + ext ||
         (image ? !frame || file.startMs !== undefined || file.endMs !== undefined :
-          seen.has(file.id) || file.startMs === undefined || file.endMs === undefined || file.endMs <= file.startMs)) {
+          seen.has(file.id) || file.startMs === undefined || file.endMs === undefined || file.endMs <= file.startMs || file.endMs - file.startMs > 120_000)) {
       problem('Invalid media name, type, owner or range.');
       continue;
     }
@@ -186,6 +190,7 @@ export function evidenceBundle(run: RunRecord): EvidenceBundle {
   return evidenceBundleSchema.parse(JSON.parse(JSON.stringify({
     schema: 'EvidenceBundle', version: 1, engineVersion: sealed.engineVersion, runId: run.id, revision: run.revision,
     phase: run.phase, elapsedMs: run.metrics?.elapsedMs ?? undefined, test: sealed.test, request, attempts,
+    sdkCalls: run.metrics?.sdkCalls,
     usage: usage && { metered: usage.metered, inputTokens: usage.inputTokens, calls: usage.selected + usage.review + usage.unavailable },
     media: [], mediaPolicy: 'omitted',
   })));

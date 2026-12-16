@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { portableAssignmentSchema, portableDefaults, portableRunInput } from './portable.ts';
+import { portableAssignmentSchema, portableDefaults, portableGameKey as gameKey, portableRunInput } from './portable.ts';
 import { DEFAULT_ALLOW_CLOUD_FRAMES, DEFAULT_RUN_LIMITS, DISCOVERY_ATTEMPT_COUNT, MAX_RUN_LIMITS, getFollowUpBudget, getFollowUpRequests, isRecordId } from './records.ts';
 import type { InferenceOutputs, InferenceRequest, ReportCorrectionFeedback } from './ports.ts';
 import type {
@@ -20,7 +20,6 @@ const motion = {
 };
 const hasDistance = (path: Extract<GameAction, { type: 'move' | 'drag' }>) => path.x !== path.toX || path.y !== path.toY;
 const pixels = z.number().int().min(-INPUT_LIMITS.scrollPx).max(INPUT_LIMITS.scrollPx);
-const gameKey = z.string().regex(/^(?:[a-zA-Z0-9.,;'/\x60=\[\]\\-]|Arrow(?:Up|Down|Left|Right)|Space|Enter|Escape|Tab|Backspace|Delete|Shift|Home|End|PageUp|PageDown)$/);
 
 export const gameActionSchema: z.ZodType<GameAction> = z.discriminatedUnion('type', [
   z.strictObject({

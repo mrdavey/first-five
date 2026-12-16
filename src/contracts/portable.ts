@@ -9,11 +9,12 @@ export const sha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
 const unsafe = /[\u0000-\u001f]|(?:[a-z]+:\/\/|javascript:|data:|<\/?\w|\$\(|```|\b(?:exec|eval|fetch|querySelector)\s*\(|\b(?:curl|wget|sudo|bash|powershell|bearer)\s|\b(?:token|password|api[_ -]?key|secret)\s*[:=]|\S+@\S+\.\S+|(?:^|\s)(?:\/|[a-z]:\\))/i;
 const prose = z.string().min(1).max(500).refine(text => text === text.trim() && !unsafe.test(text),
   'Use plain text without URLs, commands, secrets or personal data.');
+export const portableGameKey = z.string().regex(/^(?:[a-zA-Z0-9.,;'/`=\[\]\\-]|Arrow(?:Up|Down|Left|Right)|Space|Enter|Escape|Tab|Backspace|Delete|Shift|Home|End|PageUp|PageDown)$/);
 const milestone = z.strictObject({
   id: portableId, condition: prose, evidence: z.enum(['observation', 'input-effect']),
   after: portableId.optional(), visibleText: prose.optional(), beforeText: prose.optional(), failureText: prose.optional(),
-  key: z.string().regex(/^[A-Za-z0-9]{1,16}$/).optional(),
-}).refine(m => m.evidence === 'input-effect' || (!m.key && !m.beforeText), 'Only an input effect can specify a key or before text.');
+  key: portableGameKey.optional(),
+}).refine(m => m.evidence === 'input-effect' || (!m.key && !m.beforeText && !m.failureText), 'Only an input effect can specify a key, before text or failure text.');
 const hint = z.strictObject({
   conditionId: portableId.refine(value => value !== 'unaided'), text: prose,
   onMilestone: portableId.optional(), afterMs: z.int().min(0).max(600_000).optional(),
@@ -61,7 +62,7 @@ const modes = z.enum(['independent', 'directed']);
 const inputs = z.enum(['key', 'click', 'scroll', 'wait', 'move', 'drag']);
 const gameUrl = z.string().max(4096).refine(value => {
   const url = URL.parse(value);
-  return /^https?:\/\/[^\s\\]+$/i.test(value) && !!url && !url.username && !url.password;
+  return /^https?:\/\/[^/\s?#\\][^\s\\]*$/i.test(value) && !!url && !url.username && !url.password;
 }, 'Supply an HTTP(S) game URL without credentials.');
 export const requestFields = z.strictObject({
   schema: z.literal('RunRequest'), version: z.literal(1), requestId: portableId, testDigest: sha256Schema,
@@ -139,6 +140,7 @@ export function capabilities(configuredRoutes: Capabilities['configuredRoutes'] 
   });
 }
 export function negotiate(request: RunRequest, available: Capabilities) {
+  runRequestSchema.parse(request);
   const { configuredRoutes, modes, inputs, decisionsConfigured, maximum, features } = capabilitiesSchema.parse(available);
   const requireChoice = (path: string, value: string, choices: string[]) => {
     if (!choices.includes(value)) throw Error(path + ' unsupported. Available choices: ' + (choices.join(', ') || 'none configured'));
