@@ -13,8 +13,11 @@ export const FIXTURE_URLS = Object.freeze({
 });
 
 const ROUTES = new Map([
+  ['/track-a', path.join(HERE, 'track', 'index.html')],
+  ['/track-b', path.join(HERE, 'track', 'index.html')],
   ['/relay-a', path.join(HERE, 'relay', 'index.html')],
   ['/relay-b', path.join(HERE, 'relay', 'index.html')],
+  ['/drag', path.join(HERE, 'drag', 'index.html')],
   ['/keyboard', path.join(HERE, 'keyboard', 'index.html')],
   ['/tap-a', path.join(HERE, 'mouse-working', 'index.html')],
   ['/tap-b', path.join(HERE, 'mouse-broken', 'index.html')],
@@ -58,6 +61,8 @@ if (isMain) {
   server.listen(port, '127.0.0.1', () => {
     const base = `http://127.0.0.1:${server.address().port}`;
     console.log(`Fixture server ready at ${base}`);
+    console.log('  /track-a, /track-b    compare sprint behavior');
+    console.log('  /drag      move a tile to a dock');
     console.log('  /keyboard  keyboard movement, reset-sensitive state, ordinary loss');
     console.log('  /tap-a     mouse game, Help close works');
     console.log('  /tap-b     mouse game, Help close stays open');
