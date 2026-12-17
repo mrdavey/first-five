@@ -49,6 +49,7 @@ class Attempt {
   recording = false;
   ready = false;
   firstCapture = true;
+  retriedFontLoad = false;
   openedAt = 0;
   gameVersion?: string;
   failedAssetCount = 0;
@@ -408,14 +409,29 @@ export class ChromeRunner implements BrowserRunner {
         .finally(() => { attempt.watchingFocus = false; });
     }
     const viewport = page.viewportSize() ?? attempt.viewport;
-    const time = performance.now();
-    const capturedAt = new Date().toISOString();
-    // Chrome waits for fonts before painting. Give startup one longer wait,
-    // keeping subsequent observations and the final action frame on the usual deadline.
+    let time = performance.now();
+    let capturedAt = new Date().toISOString();
+    // Chrome waits for fonts before painting. Give startup one longer wait.
+    // Keep action-target checks on the short deadline, including during loads.
     const startup = attempt.firstCapture;
     attempt.firstCapture = false;
     const shot = page.screenshot({ type: 'png', timeout: startup ? 15_000 : 3_000 });
-    const buffer = await (startup ? untilStopped(shot, attempt.stop.signal) : shot);
+    let buffer: Buffer;
+    try {
+      buffer = await (startup ? untilStopped(shot, attempt.stop.signal) : shot);
+    } catch (error) {
+      // Some builds load the level's fonts only after the menu. Retry
+      // observation once per attempt, never the preceding input.
+      if (startup || attempt.retriedFontLoad || !(error instanceof Error) ||
+          error.name !== 'TimeoutError' || !/waiting for fonts to load/i.test(error.message)) throw error;
+      attempt.stop.signal.throwIfAborted();
+      attempt.retriedFontLoad = true;
+      await attempt.surface?.verify();
+      assertGamePage(attempt);
+      time = performance.now();
+      capturedAt = new Date().toISOString();
+      buffer = await untilStopped(page.screenshot({ type: 'png', timeout: 10_000 }), attempt.stop.signal);
+    }
     const captureMs = performance.now() - time;
     let ocrMs: number | undefined;
     if (URL.parse(page.url())?.origin !== attempt.origin) throw new Error('The game left its original origin.');

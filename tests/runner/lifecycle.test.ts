@@ -124,6 +124,24 @@ test('only the first game capture can wait for slow startup fonts', async t => {
   await runner.closeAttempt(input.attemptId);
 });
 
+test('a delayed level font can recover one fresh observation without duplicating the preceding action', async t => {
+  const { runner, input, page, journal } = await fixture(t);
+  await runner.openAttempt(input);
+  const first = await runner.capture(input.attemptId);
+  await runner.execute({ attemptId: input.attemptId, actionId: createId('action'),
+    beforeObservationId: first.observation.id, action: { type: 'wait', durationMs: 1 } });
+  t.mock.method(page, 'screenshot', async ({ timeout }: { timeout: number }) => {
+    if (timeout < 4_000) throw Object.assign(Error('page.screenshot: Timeout 3000ms exceeded. waiting for fonts to load...'),
+      { name: 'TimeoutError' });
+    return Buffer.from('new level');
+  });
+  const second = await runner.capture(input.attemptId);
+  assert.equal(Buffer.from(second.image.base64, 'base64').toString(), 'new level');
+  await assert.rejects(runner.capture(input.attemptId), /waiting for fonts/);
+  await runner.closeAttempt(input.attemptId);
+  assert.deepEqual((await journal()).map(e => e.type), ['open', 'frame', 'action', 'frame', 'close']);
+});
+
 test('Stop closes a stalled first game capture and keeps the recording without a late frame', { timeout: 2_000 }, async t => {
   const { runner, input, page, journal } = await fixture(t);
   await runner.openAttempt(input);
