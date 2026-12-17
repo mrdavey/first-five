@@ -10,6 +10,8 @@ test('batches bounded gameplay controls and returns to the model at menus, waits
   assert.equal(parse('ArrowRight', 'Space').actions.length, 2);
   assert.equal(parse('ArrowRight', 'Space', 'menu').actions.length, 1);
   assert.equal(parse('click').actions.length, 1);
+  assert.deepEqual(parse('wait', 'observe', 'loading').actions, [{ type: 'wait', durationMs: 2000 }]);
+  assert.deepEqual(parse('wait').actions, [{ type: 'wait', durationMs: 400 }]);
   assert.equal(parse('ArrowRight', 'Enter').actions.length, 1);
   assert.throws(() => parse('ArrowRight', 'click'));
   for (const invalid of ['Control+L', 'Space 5000', 'click 1.5 0', 'wait>wait>wait>wait']) {

@@ -66,7 +66,9 @@ export function parseProgression(value: unknown, controls: readonly string[]) {
     });
     if (name === 'click') return gameActionSchema.parse({ type: 'click', x: reply.x, y: reply.y, ...(reply.button ? { button: reply.button } : {}) });
     if (name === 'scroll') return gameActionSchema.parse({ type: 'scroll', x: reply.x, y: reply.y, deltaX: reply.deltaX ?? 0, deltaY: reply.deltaY });
-    if (name === 'wait') return { type: 'wait', durationMs: 400 };
+    // A level may load long after the title menu. Keep quick observations
+    // for active play, and conserve decisions during an explicit load.
+    if (name === 'wait') return { type: 'wait', durationMs: reply.state === 'loading' ? INPUT_LIMITS.waitMs : 400 };
     if (!controls.includes(name)) throw new Error('Choose a listed key.');
     // Holding a key alongside itself produces a single physical key press.
     return gameActionSchema.parse({ type: 'key', key: name, ...(withKey && withKey !== name ? { withKey } : {}), holdMs: reply.holdMs ?? (name === 'Enter' ? 70 : 220) });
