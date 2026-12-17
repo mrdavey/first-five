@@ -1,6 +1,7 @@
 import { callModel } from './binding.ts';
 import { reviewPreviousMove, selectDecision, type DecisionsBridge } from './decisions.ts';
 import { isContextLimit, recoverPlayDecision } from './compact-play.ts';
+import { objectPrompt, objectSchema, readObjects } from './pointer-targets.ts';
 import { findStartControl, isCanvasMenuCaption, isClockCaption, motionInstruction } from '../game-controls.ts';
 import { describePointerChange } from './frame-change.ts';
 import { styleInstruction } from '../campaign/player-style.ts';
@@ -482,6 +483,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
   private onDeviceModel: GenerativeModelLike | null = null;
   private cloudModel: GenerativeModelLike | null = null;
   private reviewModel?: GenerativeModelLike;
+  private objectModel?: GenerativeModelLike;
   private controlSelector?: { vocabulary: string; model: GenerativeModelLike };
   private moveSelector?: { vocabulary: string; model: GenerativeModelLike };
   private status: DeviceStatus = { state: 'checking' };
@@ -539,7 +541,8 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     const decisionRoute = request.purpose === 'play' && request.route === 'decision-preferred' && request.allowCloudFrames && !deviceOnly;
     if (decisionRoute && !this.decisions) onDecision?.('unavailable', undefined, { reason: 'not-configured', sent: false });
     if (decisionRoute && this.decisions) {
-      const output = await selectDecision(this.decisions, request, gameplayTargets(request.input), signal, onDecision);
+      const output = await selectDecision(this.decisions, request, gameplayTargets(request.input), signal, onDecision,
+        () => this.locateObjects(request.input.image, signal, onSdkCall));
       signal?.throwIfAborted();
       if (output) {
         return { output, trace: { route: request.route, source: 'cloud', model: 'gemini-decision-2',
@@ -685,6 +688,26 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     return { output, trace: { source, route: request.route, durationMs: this.now() - started,
       ...(source === 'cloud' ? { model: this.cloudModelName, playMode: 'review' } : {}),
       ...(afterContextLimit || contextRecovery === 'text' ? { contextRecovery } : {}) } };
+  }
+
+  private async locateObjects(image: ModelImage, signal?: AbortSignal, onSdkCall?: SdkCallObserver) {
+    try {
+      // The bridge accepts at most 4 MiB of encoded image data.
+      if (image.base64.length > 4 * 1024 * 1024) return [];
+      const parts = [{ text: objectPrompt }, imagePart(image)];
+      this.objectModel ??= this.binding.createModel(this.ensureAI(), {
+        mode: this.binding.modes.PREFER_ON_DEVICE,
+        onDeviceParams: { promptOptions: { responseConstraint: objectSchema } },
+        inCloudParams: cloudDecision(this.cloudModelName, objectSchema),
+      });
+      const { response } = await callModel(this.objectModel, parts, signal, onSdkCall);
+      signal?.throwIfAborted();
+      if (response.inferenceSource !== 'on_device' && response.inferenceSource !== 'in_cloud') return [];
+      return readObjects(decodeModelOutput(response.text()));
+    } catch {
+      signal?.throwIfAborted();
+      return [];
+    }
   }
 
   private async reviewMove(parts: ModelPart[], signal?: AbortSignal, onSdkCall?: SdkCallObserver) {

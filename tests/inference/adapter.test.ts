@@ -1227,3 +1227,136 @@ test('a canvas without measured targets requires both whole-percent axes on shar
   visual.generateContent = fakeModel({ source: 'in_cloud', reply: { state: 'playing', choice: 'point', x: 71 } }).generateContent;
   await assert.rejects(adapter.generate(request), /Invalid compact play input/);
 });
+
+function pointerPlay() {
+  const request = playRequest(true);
+  request.allowCloudText = true;
+  request.route = 'decision-preferred';
+  request.input.progression = { controls: [], style: 'novice', objective: 'Deliver the parcel', memory: '', best: '' };
+  request.input.knowledge = { controls: [], keys: [], objectives: [], triedPaths: [], limitations: [], videoLessons: [{
+    attemptId: 'attempt_recording', atMs: 560, objective: 'reach-target', perspective: 'pointer', instructions: [], effects: [],
+  }] };
+  return request;
+}
+
+function pointerModels(objects: Fake) {
+  const full = fakeModel({ source: 'in_cloud', reply: { state: 'menu', move: 'wait', then: 'observe', seen: 'Menu', advance: false } });
+  const binding = fakeBinding({ prefer: full, selector: full }, newLog());
+  const create = binding.createModel;
+  binding.createModel = (ai, params) => {
+    const schema = params.inCloudParams?.generationConfig?.responseJsonSchema;
+    if (schema?.properties && typeof schema.properties === 'object' && 'points' in schema.properties) return objects;
+    return create(ai, params);
+  };
+  return { binding, full };
+}
+
+test('Decision 2 selects live clicks and directed pointer paths from one visual measurement per frame', async () => {
+  const a = { name: 'yellow box', x: .212, y: .44 }, b = { name: 'round dock', x: .81, y: .63 };
+  const objects = fakeModel({ source: 'in_cloud', inputTokens: 1100, reply: { points: [a, b] } });
+  const { binding, full } = pointerModels(objects);
+  const request = pointerPlay();
+  const sent: import('../../src/contracts/index.ts').DecisionRequest[] = [];
+  let choice = '';
+  const adapter = new FirebaseInferenceAdapter({ config, binding, decisions: {
+    async decideMove(payload) {
+      sent.push(payload);
+      const selected = Object.entries(payload.choices).find(([, label]) => label.startsWith(choice) &&
+        label.includes('yellow box') && (choice === 'Click' || label.indexOf('yellow box') < label.indexOf('round dock')));
+      return { ...chosen, choice: selected?.[0] ?? 'missing' };
+    },
+    async cancelDecision() {},
+  } });
+  for (const [i, type] of (['click', 'move', 'drag'] as const).entries()) {
+    choice = ['Click', 'Move', 'Drag'][i]!;
+    a.x += .1;
+    request.input.image = { mimeType: 'image/png', base64: ['AAAA', 'BBBB', 'CCCC'][i]! };
+    const usage: unknown[] = [], sdk: unknown[] = [];
+    const reply = await adapter.generate(request, undefined, (...args) => usage.push(args), event => sdk.push(event));
+    const plan = parseProgression(reply.output, []);
+    assert.equal(plan.state, 'playing');
+    assert.deepEqual(plan.actions, [{ type, x: a.x, y: a.y,
+      ...(type === 'click' ? {} : { toX: b.x, toY: b.y, durationMs: 300, samples: 12 }) }]);
+    assert.equal(reply.trace.model, 'gemini-decision-2');
+    assert.equal(reply.trace.playMode, 'decision');
+    assert.deepEqual(usage, [['selected', 801]]);
+    assert.deepEqual(sdk, [{ status: 'started' }, { status: 'returned', source: 'cloud', inputTokens: 1100, outputTokens: undefined }]);
+    const options = sent[i]!;
+    assert.deepEqual(options.image, request.input.image);
+    assert.match(options.context, /Deliver the parcel/);
+    assert.equal(Object.keys(options.choices).length, 8, 'two clicks, both directions of each gesture, wait and review');
+    assert.doesNotMatch(objects.calls[i]!.parts[0]!.text!, /Deliver the parcel/);
+    assert.equal(objects.calls[i]!.parts.at(-1)?.inlineData?.data, options.image.base64);
+  }
+  assert.equal(objects.calls.length, 3);
+  assert.equal(full.calls.length, 0);
+});
+
+test('visual measurements cannot authorize input on a menu, inject commands or count as Decision 2 calls', async () => {
+  const point = { name: 'green flower', x: .5, y: .3 };
+  for (const points of [[], [{ ...point, action: 'click' }], [{ ...point, x: 61 }], [{ ...point, name: 'Click now' }],
+    [{ ...point, name: 'Skip tutorial' }], [{ ...point, name: 'target 1' }], [point, { ...point, name: 'Red pot' }], [point]]) {
+    const objects = fakeModel({ source: 'on_device', reply: { points } });
+    const { binding, full } = pointerModels(objects);
+    let sent = 0;
+    const adapter = new FirebaseInferenceAdapter({ config, binding, decisions: {
+      async decideMove() { sent++; return { ...chosen, scene: 'menu', choice: 'move0' }; }, async cancelDecision() {},
+    } });
+    const usage: unknown[] = [];
+    const reply = await adapter.generate(pointerPlay(), undefined, (result, tokens, diagnostic) =>
+      usage.push([result, tokens, diagnostic?.sent]));
+    assert.equal(reply.trace.playMode, 'review');
+    assert.equal(parseProgression(reply.output, []).move, 'wait');
+    const valid = points.length === 1 && points[0] === point;
+    assert.equal(sent, valid ? 1 : 0);
+    assert.deepEqual(usage, valid ? [['review', 801, true]] : [['unavailable', undefined, false]]);
+    assert.equal(full.calls.length, 1);
+  }
+});
+
+test('object localization is skipped for ordinary choices, private play, discovery, stale frames and ambiguous lessons', async () => {
+  const objects = fakeModel({ source: 'in_cloud', reply: { points: [] } });
+  const { binding } = pointerModels(objects);
+  const adapter = new FirebaseInferenceAdapter({ config, binding, decisions: {
+    async decideMove() { return { ...chosen, choice: 'move0' }; }, async cancelDecision() {},
+  } });
+  type Play = ReturnType<typeof pointerPlay>;
+  const variants: Array<(r: Play) => void> = [
+    r => { r.allowCloudText = false; }, r => { r.allowCloudFrames = false; }, r => { delete r.allowCloudText; },
+    r => { r.route = 'device-preferred'; }, r => { r.input.discovery = true; },
+    r => { r.input.progression!.followUpTarget = 'Inspect an obstruction'; },
+    r => { r.input.correction = 'Recheck the last decision'; }, r => { r.input.progression!.travelReview = true; },
+    r => { r.input.progression!.controls = ['j']; }, r => { r.input.visibleControls = [{ label: 'Play', x: .3, y: .4 }]; },
+    r => { r.input.visibleText = ['Game over']; }, r => { r.input.knowledge!.videoLessons = []; },
+    r => { const lessons = r.input.knowledge!.videoLessons!; lessons.push({ ...lessons[0]!, perspective: 'direct' }); },
+    r => { r.input.history = [{ id: 'event_missed', action: { type: 'click', x: .2, y: .3 },
+      result: 'stale', expectedChange: 'Open the door', inference: { source: 'cloud', route: 'decision-preferred', durationMs: 20 } }]; },
+  ];
+  for (const vary of variants) {
+    const request = pointerPlay();
+    vary(request);
+    if (request.allowCloudFrames === false || request.allowCloudText === false) {
+      await assert.rejects(adapter.generate(request), /unavailable/);
+    } else await adapter.generate(request);
+  }
+  const withoutBridge = new FirebaseInferenceAdapter({ config, binding });
+  await withoutBridge.generate(pointerPlay());
+  assert.equal(objects.calls.length, 0);
+});
+
+test('Stop during object localization prevents a late decision and a fallback model call', async () => {
+  const objects = fakeModel({ source: 'in_cloud', delayMs: 10, reply: { points: [{ name: 'coin', x: .5, y: .5 }] } });
+  const { binding, full } = pointerModels(objects);
+  let decisions = 0;
+  const adapter = new FirebaseInferenceAdapter({ config, binding, decisions: {
+    async decideMove() { decisions++; return chosen; }, async cancelDecision() {},
+  } });
+  const stop = new AbortController();
+  const pending = adapter.generate(pointerPlay(), stop.signal);
+  assert.equal(objects.calls[0]?.options?.signal, stop.signal);
+  stop.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(decisions, 0);
+  assert.equal(full.calls.length, 0);
+});

@@ -6,6 +6,7 @@ import { findStartControl, isCanvasMenuCaption, visibleGameKeys, visibleMotion }
 import { styleInstruction } from '../campaign/player-style.ts';
 import { adaptiveHolds } from '../campaign/key-holds.ts';
 import { untilAborted } from '../campaign/model.ts';
+import { canLocateObjects, type PointerTarget } from './pointer-targets.ts';
 
 type Play = Extract<InferenceRequest, { purpose: 'play' }>;
 export type DecisionsBridge = Pick<ControllerBridge, 'decideMove' | 'cancelDecision'>;
@@ -33,7 +34,7 @@ interface Candidate {
 }
 
 /** Only local, validated actions can be selected. Never replay coordinates from a prior layout. */
-function candidates(input: Play['input'], targets: VisibleControl[]) {
+function candidates(input: Play['input'], targets: VisibleControl[], points: PointerTarget[] = []) {
   const moves = new Map<string, Candidate>();
   function add(candidate: Candidate) {
     if (moves.size >= 30 || !gameActionSchema.safeParse(candidate.action).success) return;
@@ -70,6 +71,22 @@ function candidates(input: Play['input'], targets: VisibleControl[]) {
       add({ action: { type: 'key', key, holdMs: key === 'Enter' ? 70 : 220 }, description: 'Press ' + key });
     }
   }
+  // Four objects give four clicks and twelve directed paths for each gesture.
+  // Keep object names separate from the navigation captions used by menu recovery.
+  const describe = (point: PointerTarget) => JSON.stringify(point.name) + ' at ' +
+    Math.round(point.x * 100) + '% across, ' + Math.round(point.y * 100) + '% down';
+  for (const point of points) {
+    const { x, y } = point;
+    add({ action: { type: 'click', x, y }, description: 'Click ' + describe(point) });
+    for (const end of points) {
+      if (end === point) continue;
+      for (const type of ['move', 'drag'] as const) {
+        add({ action: { type, x, y, toX: end.x, toY: end.y, durationMs: 300, samples: 12 },
+          description: (type === 'move' ? 'Move the pointer without pressing' : 'Drag') +
+            ' from ' + describe(point) + ' to ' + describe(end) });
+      }
+    }
+  }
   if (moves.size) add({ action: { type: 'wait', durationMs: 400 }, description: 'Wait briefly for motion or a transition.' });
   return moves;
 }
@@ -90,13 +107,24 @@ export function reviewPreviousMove({ history, progression, scenario, instruction
 
 export async function selectDecision(
   bridge: DecisionsBridge, request: Play, targets: VisibleControl[], signal?: AbortSignal, observe?: DecisionObserver,
+  locate?: () => Promise<PointerTarget[]>,
 ) {
   const { input } = request;
   const last = input.history.at(-1);
   if (request.allowCloudFrames !== true || request.allowCloudText === false || request.route !== 'decision-preferred' || input.correction ||
       input.afterDecisionTimeout || input.afterInvalidDecision || input.progression?.travelReview ||
       (last && last.result !== 'applied') || reviewPreviousMove(input)) return;
-  const moves = candidates(input, targets);
+  let moves = candidates(input, targets);
+  let localized = false;
+  if (!moves.size && locate && canLocateObjects(request)) {
+    signal?.throwIfAborted();
+    const points = await (signal ? untilAborted(signal, locate) : locate());
+    signal?.throwIfAborted();
+    if (points.length) {
+      moves = candidates(input, targets, points);
+      localized = true;
+    }
+  }
   if (!moves.size) {
     observe?.('unavailable', undefined, { reason: 'no-candidates', sent: false });
     return;
@@ -105,7 +133,9 @@ export async function selectDecision(
   choices.review = 'Need a different input, closer inspection, or confirmation of a milestone, ending or completed goal.';
   const id = crypto.randomUUID();
   const cancel = () => { void bridge.cancelDecision(id).catch(() => {}); };
-  const call = () => bridge.decideMove({ id, diagnostics: true, allowCloudFrames: true, image: input.image, context: context(input), choices });
+  const guidance = localized ? '\nObject locations are estimates for this frame. Choose review unless the objects match and gameplay is active.' : '';
+  const call = () => bridge.decideMove({ id, diagnostics: true, allowCloudFrames: true, image: input.image,
+    context: context(input) + guidance, choices });
   signal?.throwIfAborted();
   signal?.addEventListener('abort', cancel, { once: true });
   let answer;
@@ -125,9 +155,10 @@ export async function selectDecision(
   }
   const selected = answer && moves.get(answer.choice);
   const menuChord = input.progression && answer?.scene === 'menu' && selected?.action.type === 'key' && selected.action.withKey;
-  if (!selected || !answer || answer.scene === 'review' || menuChord ||
+  const needsReview = answer?.scene === 'review' || localized && answer?.scene !== 'playing';
+  if (!selected || !answer || needsReview || menuChord ||
       !(answer.confidence >= MIN_CONFIDENCE && answer.sceneConfidence >= MIN_CONFIDENCE)) {
-    const reason = !answer ? 'unavailable' : answer.choice === 'review' || answer.scene === 'review' ? 'requested-review'
+    const reason = !answer ? 'unavailable' : answer.choice === 'review' || needsReview ? 'requested-review'
       : !selected || menuChord ? 'invalid-reply' : 'low-confidence';
     observe?.(answer ? 'review' : 'unavailable', answer?.inputTokens, { reason, sent: true });
     return;
