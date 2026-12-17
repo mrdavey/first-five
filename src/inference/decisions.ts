@@ -33,6 +33,18 @@ interface Candidate {
   expectedChange?: string;
 }
 
+// Keep equivalent directional bindings from competing for the same choice.
+// This labels existing candidates only. Never introduce a key from video.
+function keyMeaning(input: Play['input'], key: string) {
+  const known = input.knowledge;
+  const trial = known?.effects?.find(e => e.key === key);
+  const directions = new Set(known?.videoLessons?.flatMap(v =>
+    v.instructions.filter(i => i.key === key).map(i => i.effect)));
+  if (trial && trial.effect !== 'automatic' && trial.effect !== 'unclear') directions.add(trial.effect);
+  if (directions.size !== 1 || trial?.effect === 'unclear' || trial?.effect === 'automatic') return;
+  return [...directions][0];
+}
+
 /** Only local, validated actions can be selected. Never replay coordinates from a prior layout. */
 function candidates(input: Play['input'], targets: VisibleControl[], points: PointerTarget[] = []) {
   const moves = new Map<string, Candidate>();
@@ -66,9 +78,17 @@ function candidates(input: Play['input'], targets: VisibleControl[], points: Poi
       if (!action.withKey) offered.add(action.key);
       add({ action, description: move.label + ' ' + JSON.stringify(action), expectedChange: move.expectedChange });
     }
+    const directions = new Set<string>();
+    const group = input.progression?.style && !input.instructions && !input.discovery && !input.progression.followUpTarget;
     for (const key of new Set(known)) {
       if (offered.has(key)) continue;
-      add({ action: { type: 'key', key, holdMs: key === 'Enter' ? 70 : 220 }, description: 'Press ' + key });
+      const meaning = group ? keyMeaning(input, key) : undefined;
+      if (meaning === 'left' || meaning === 'right') {
+        if (directions.has(meaning)) continue;
+        directions.add(meaning);
+      }
+      add({ action: { type: 'key', key, holdMs: key === 'Enter' ? 70 : 220 },
+        description: meaning ? 'Press ' + key + ' for ' + meaning : 'Press ' + key });
     }
   }
   // Keep all gestures inside the choice budget even when there are many sprites.

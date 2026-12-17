@@ -1251,6 +1251,33 @@ function pointerModels(objects: Fake) {
   return { binding, full };
 }
 
+test('equivalent directions share a choice without adding keys or hiding requested inputs', async () => {
+  const request = pointerPlay();
+  const i = request.input;
+  i.progression!.controls = ['j', 'k', 'ArrowRight', 'ArrowLeft'];
+  i.knowledge!.videoLessons = [{ attemptId: 'attempt_directions', perspective: 'direct', objective: 'collect',
+    atMs: 120, effects: [], instructions: [
+      { key: 'j', effect: 'left', atMs: 120 }, { key: 'ArrowLeft', effect: 'left', atMs: 120 },
+      { key: 'k', effect: 'right', atMs: 120 }, { key: 'ArrowRight', effect: 'right', atMs: 120 },
+      { key: 'u', effect: 'jump', atMs: 120 },
+    ] }];
+  const sent: string[][] = [];
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({}, newLog()), decisions: {
+    async decideMove(r) { sent.push(Object.values(r.choices).filter(c => c.startsWith('Press '))); return chosen; },
+    async cancelDecision() {},
+  } });
+  const reply = await adapter.generate(request);
+  assert.deepEqual(sent[0], ['Press j for left', 'Press k for right']);
+  assert.equal(parseProgression(reply.output, i.progression!.controls).move, 'k');
+  i.instructions = 'Try each displayed binding.';
+  await adapter.generate(request);
+  assert.deepEqual(sent[1], ['Press j', 'Press k', 'Press ArrowRight', 'Press ArrowLeft']);
+  delete i.instructions;
+  i.knowledge!.videoLessons[0]!.instructions[1]!.effect = 'jump';
+  await adapter.generate(request);
+  assert.deepEqual(sent[2], ['Press j for left', 'Press k for right', 'Press ArrowLeft for jump']);
+});
+
 test('Decision 2 selects live clicks and directed pointer paths from one visual measurement per frame', async () => {
   const a = { name: 'yellow box', x: .212, y: .44 }, b = { name: 'round dock', x: .81, y: .63 };
   const objects = fakeModel({ source: 'in_cloud', inputTokens: 1100, reply: { points: [a, b] } });

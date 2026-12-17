@@ -33,6 +33,8 @@ An embedding host can set `RunOptions.reviewDiscovery` to interpret a closed rec
 
 ## Screenshot decisions
 
+During unaided scored play, the quick selector labels known keys with their observed or displayed effects. Keys mapped to the same left or right movement share a single choice. The full player retains every binding. Explicit instructions, follow-ups and contradictory evidence prevent grouping.
+
 The adaptive player can choose a stationary pointer hold on a live gameplay object. It records a bounded click duration and applies the same fresh-target check as a tap. Menu selection cannot use this action. A second missed input asks the player to wait for motion or locate a stable target.
 
 The launcher reads `FIRST_FIVE_DECISIONS_API_KEY` in Node. Only a capability flag and allowlisted Firebase configuration enter the Vite build. The trusted controller sends one frame and a bounded choice map over the existing bridge. The runner validates explicit sharing permission, the image, context and option IDs. It calls the [Decisions API](https://aistudio.google.com/docs/decisions-api) at a fixed URL. No key, raw API response or request prompt enters the checkpoint.
