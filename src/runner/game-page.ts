@@ -45,8 +45,11 @@ function coversViewport(node: Element, { width, height, point }: typeof gameView
   for (const x of [1, width / 2, width - 2]) for (const y of [1, height / 2, height - 2]) {
     if (!hit(x, y)) return false;
   }
-  // Also check small host controls between samples, before exposing a screenshot.
-  for (const other of document.body.querySelectorAll('*')) {
+  // Ordinary host content sits behind a fullscreen surface, even if its CSS
+  // visibility is unchanged. Other top-layer elements can still cover the game.
+  const fullscreen = document.fullscreenElement;
+  if (fullscreen && (!fullscreen.contains(node) || document.querySelector('dialog[open], :popover-open'))) return false;
+  for (const other of (fullscreen ?? document.body).querySelectorAll('*')) {
     if (other.contains(node)) continue;
     const box = other.getBoundingClientRect();
     const left = Math.max(box.left, 0), top = Math.max(box.top, 0);
@@ -91,6 +94,8 @@ export async function gameSurface(page: Page, frame: Frame, viewport: typeof gam
   for (const { owner } of layers) {
     await owner.evaluate(element => (element as HTMLElement).focus({ preventScroll: true }));
   }
+  // Chrome can focus the embedding element before its child document gets focus.
+  await frame.evaluate(() => { if (!document.hasFocus()) window.focus(); });
   await verify();
   return { frame, verify, contains };
 }

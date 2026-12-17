@@ -1339,7 +1339,7 @@ test('trusted full-viewport game frames receive ordinary input and reject host o
   const host = await serve(t, (_, response) => response.writeHead(200, {
     'content-type': 'text/html', 'x-game-version': 'host-1',
   }).end(`<!doctype html><body><h1>Game over</h1><button>Retry</button>
-    <iframe style="position:fixed;inset:0;width:100vw;height:100vh;border:0" src="${child}/"></iframe>`));
+    <section><iframe style="position:fixed;inset:0;width:100vw;height:100vh;border:0" src="${child}/"></iframe></section>`));
   const root = await mkdtemp(join(tmpdir(), 'first-five-frame-'));
   const browser = await chromium.launch({ channel: 'chrome' });
   let hostPage: Page;
@@ -1350,6 +1350,10 @@ test('trusted full-viewport game frames receive ordinary input and reject host o
       hostPage = page;
       const frame = page.frame({ url: child + '/' }) ?? await page.waitForEvent('framenavigated', f => f.url() === child + '/');
       await frame.waitForLoadState();
+      if (url.endsWith('/fullscreen')) await page.evaluate(async () => {
+        document.querySelector('h1')!.style.pointerEvents = 'none';
+        await document.querySelector('section')!.requestFullscreen();
+      });
       if (url.endsWith('/partial')) await page.locator('iframe').evaluate(node => { node.style.width = '95vw'; });
       if (url.endsWith('/rounded')) await page.locator('iframe').evaluate(node => { node.style.height = 'calc(100vh - 1px)'; });
       if (url.endsWith('/pending')) { entered.resolve(); return new Promise(() => {}); }
@@ -1375,6 +1379,20 @@ test('trusted full-viewport game frames receive ordinary input and reject host o
   assert.equal((await apply(second, { type: 'click', ...second.startControl })).result, 'applied');
   assert.equal((await runner.capture(attemptId)).observation.result?.kind, 'completed');
   assert.ok((await runner.closeAttempt(attemptId))?.bytes);
+
+  const fullscreen = await open('/fullscreen');
+  const initial = await runner.capture(fullscreen);
+  assert.equal((await apply(initial, { type: 'key', key: 'e' })).result, 'applied');
+  assert.ok((await runner.capture(fullscreen)).visibleText?.includes('Received e'));
+  await hostPage!.evaluate(() => {
+    const panel = document.createElement('div');
+    panel.popover = 'manual';
+    panel.style.cssText = 'width:150px;height:80px;background:black;pointer-events:none';
+    document.body.append(panel);
+    panel.showPopover();
+  });
+  await assert.rejects(runner.capture(fullscreen), /game frame/);
+  await runner.closeAttempt(fullscreen);
 
   const rounded = await open('/rounded');
   const full = await runner.capture(rounded);
