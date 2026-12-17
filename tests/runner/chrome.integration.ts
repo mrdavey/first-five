@@ -826,6 +826,16 @@ test('game controls use visible labels and reachable points in the current viewp
     const viewport = page.viewportSize()!;
     await page.mouse.click(target.x * viewport.width, target.y * viewport.height);
     assert.equal(await page.title(), 'played');
+
+    await page.setContent('<button hidden>Start</button>' +
+      Array.from({ length: 26 }, (_, i) => '<button>Option ' + i + '</button>').join('') +
+      '<button onclick="document.title=\'confirmed\'">Confirm Enter</button>');
+    const options = (await page.evaluate(readGameInterface)).controls;
+    assert.equal(options.length, 16);
+    const confirm = options.slice(0, 12).find(c => c.label === 'Confirm Enter')!;
+    assert.ok(confirm);
+    await page.mouse.click(confirm.x * viewport.width, confirm.y * viewport.height);
+    assert.equal(await page.title(), 'confirmed');
   } finally { await browser.close(); }
 });
 

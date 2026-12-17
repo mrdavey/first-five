@@ -33,7 +33,7 @@ const discoveryDrafts: ScenarioDraft[] = [
     observableOutcome: 'Reach interactive gameplay or opening controls and observe a visible response to an input.',
   },
   {
-    description: 'Use the earlier discovery to enter gameplay and try another visible path or verify an uncertain control.',
+    description: 'Use the earlier discovery. If gameplay controls are still unknown, look for a visible guide or help icon and read the controls. Enter gameplay and verify an uncertain control or try another path.',
     observableOutcome: 'Observe a different response or confirm how a previously uncertain control works.',
   },
 ];

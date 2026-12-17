@@ -159,7 +159,14 @@ export function readGameInterface() {
     }
     label = label.trim().replace(/\s+/g, ' ').slice(0, 80);
     if (label) controls.push({ label, ...point });
-    if (controls.length === 16) break;
+    if (controls.length === 48) break;
+  }
+  // A grid of options can crowd the confirmation button out of the
+  // player's first twelve choices. Preserve its actual point and label.
+  if (controls.length > 12) {
+    const confirm = controls.findIndex(c => /\b(?:enter|return|confirm|continue|proceed|ready|start|play|next)\b/i.test(c.label));
+    if (confirm >= 12) controls.splice(11, 0, ...controls.splice(confirm, 1));
+    controls.length = Math.min(controls.length, 16);
   }
   const hasCanvas = Array.from(document.querySelectorAll('canvas')).some(canvas => {
     const rect = canvas.getBoundingClientRect();
