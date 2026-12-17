@@ -132,6 +132,9 @@ test('movement experiments stay outside available keys until paired evidence sup
   };
   assert.deepEqual(readBindings(next, frame), []);
   const study = new ControlStudy();
+  for (const label of ['Skip Esc', 'Skip Enter / Esc', 'Next Enter / A', 'Skip to start Enter / A']) {
+    assert.equal(study.next(run, next, { ...frame, visibleControls: [{ label, x: .8, y: .9 }] }, [], 5), undefined);
+  }
   const baseline = study.next(run, next, frame, [], 5)!;
   assert.equal(baseline.action.type, 'wait');
   study.observe(next, next.events[0]!, frame, frame, baseline);

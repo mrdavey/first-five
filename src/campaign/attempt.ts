@@ -226,6 +226,9 @@ export async function playAttempt(
         (discovery || scenario.kind === 'scored' && scenario.intent !== 'reproduce') &&
         (!scenario.targetKey || localGameplayKeys.has(scenario.targetKey));
       const trial = canAct && !guideStep ? study?.next(run, attempt, frame, controls, limits.maxDecisionsPerAttempt - attempt.decisions, warned) : undefined;
+      // Close an extended sample once the paired trial sequence is complete.
+      // Further full-player calls would spend the allowance for its review.
+      if (discovery && attempt.decisions >= 10 && !trial && attempt.controlEffects?.length) break;
       const reflex = canAct && !discovery && guidedSteps < 2 && !scenario.landmarkEvidence
         ? learnedCue(run, attempt, frame, controls, previousMarker) : undefined;
       previousMarker = reflex ? frame.markers : undefined;

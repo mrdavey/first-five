@@ -153,7 +153,9 @@ export function appliedGameplayKeys(attempts: AttemptRecord[]) {
 
 export function gameplayFrame(frame: CapturedObservation, state: string) {
   if (state !== 'playing' || frame.startControl || frame.observation.result || frame.observation.visibleFailure) return false;
-  if (frame.visibleControls?.some(c => /^(?:skip (?:intro|tutorial)|resume(?: game)?|play again|run again|try again)$/i.test(c.label))) return false;
+  // Button text can include a separately rendered keyboard or gamepad hint.
+  // A clickable interstitial is outside gameplay, even when it animates.
+  if (frame.visibleControls?.some(c => /^(?:skip(?: (?:intro|tutorial|to start))?|resume(?: game)?|play again|run again|try again|next|continue)(?:\s+(?:enter|esc(?:ape)?|space|return)(?:\s*\/\s*\w+)*)?[ ›»→]*$/i.test(c.label))) return false;
   return !frame.visibleText?.some(line => /^(?:loading(?:\s.*)?|please wait|game over|paused|you (?:won|lost))[. …!]*$/i.test(line.trim()));
 }
 
