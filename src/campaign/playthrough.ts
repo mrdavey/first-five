@@ -64,8 +64,11 @@ export function discoveryGuide() {
       };
       if (phase === 'opening' && remaining >= 3 && (seekControls || findStartControl(controls))) {
         const purpose = 'Open the visible guide and read its instructions.';
+        const help = controls.filter(c => c.source !== 'image' && c.label.trim() === '?');
         return click(GUIDE_CAPTION, purpose, 'reading') ??
-          (seekControls ? click(TRAINING_CAPTION, purpose, 'reading') : undefined);
+          (seekControls ? click(TRAINING_CAPTION, purpose, 'reading') : undefined) ??
+          (seekControls && help.length === 1 ? { action: { type: 'click', x: help[0]!.x, y: help[0]!.y },
+            purpose, after: 'reading' } : undefined);
       }
       if (phase !== 'reading') return;
       if (!steps && ((!controls.length && !frame.visibleText?.length) ||

@@ -212,7 +212,10 @@ export async function playAttempt(
       });
       const bindings = observed.filter(b => controls.includes(b.key));
       // OCR may find the tutorial without recognizing a neighboring Play button.
-      const seekControls = !run.knowledge?.controls.length && !attempt.events.some(e => e.result === 'applied' && e.action.type !== 'wait');
+      // An intro can be a separate menu before the first visible guide.
+      const seekControls = !run.knowledge?.controls.length && !attempt.taughtControls?.length &&
+        !attempt.events.some(e => e.result === 'applied' && e.action.type !== 'wait' &&
+          !(e.playState === 'other' && e.action.type === 'click' && /^skip(?: intro)?[ ›»→]*$/i.test(e.targetCaption ?? '')));
       const guideStep = !visibleFailure ? guide?.next(frame, limits.maxDecisionsPerAttempt - attempt.decisions, seekControls) : undefined;
       const guideAction = guideStep?.action;
       const canAct = progression && !tryEscape && !correction && !afterDecisionTimeout &&

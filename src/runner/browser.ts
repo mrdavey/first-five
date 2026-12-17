@@ -336,7 +336,7 @@ export class ChromeRunner implements BrowserRunner {
     if (prepare) {
       await navigate();
       assertGamePage(attempt);
-      const preparing = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+      const preparing = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
       const surface = await untilStopped(prepare(page, url).then(frame => {
         preparing.throwIfAborted();
         assertGamePage(attempt);

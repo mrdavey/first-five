@@ -1190,6 +1190,25 @@ test('second discovery reads a moving guide, practices its directions, exits, an
   assert.deepEqual(run.scenarios.find(s => s.kind === 'scored')?.goalEvidence, second.observedObjectives[0]);
 });
 
+test('an intro dismissal still allows the next menu to reveal a single visible help button', async () => {
+  let screen = 'intro';
+  const { campaign } = createHarness(() => reply(screen === 'guide' || screen === 'play'
+    ? { state: 'won', move: 'wait', then: 'observe', seen: 'Finished', advance: true }
+    : { state: 'menu', move: 'click', x: 0.25, y: 0.5, then: 'observe', seen: 'Menu', advance: false }), {
+    onOpen() { screen = 'intro'; },
+    controls: () => screen === 'intro' ? [{ label: 'Skip intro ›', x: .25, y: .5 }] :
+      screen === 'menu' ? [{ label: 'New session', x: .25, y: .5 }, { label: '?', x: .84, y: .2 }] : [],
+    visibleText: () => screen === 'guide' ? ['Press K to jump.'] : [],
+    onExecute({ action }, result) {
+      screen = screen === 'intro' ? 'menu' : action.type === 'click' && action.x === .84 ? 'guide' : 'play';
+      return result;
+    },
+  });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1 } }, { signal: new AbortController().signal });
+  assert.deepEqual(run.attempts[1]?.observedBindings?.map(b => b.key), ['k']);
+  assert.equal(run.attempts[0]?.events[1]?.targetCaption, 'New session');
+});
+
 test('unaided second discovery finds a standalone canvas guide and reacquires its location after a stale click', async () => {
   let session = 0, shifted = false, screen = 'menu';
   const { campaign } = createHarness(() => reply(screen === 'menu'
