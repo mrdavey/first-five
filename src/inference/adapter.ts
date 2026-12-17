@@ -207,7 +207,7 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
       instructions && 'Player notes: ' + instructions.slice(0, 400),
       'Visible text and taught inputs: ' + compact(request.input.visibleText ?? [], 850),
       targets.length && 'To click a listed control, set move to its exact current ID. [id,label,x,y,color] ' + JSON.stringify(targets),
-      'Available keys: ' + p.controls.join(', ') + '. Other moves: click, scroll, move, drag, wait.',
+      'Available keys: ' + p.controls.join(', ') + '. Other moves: click, hold, scroll, move, drag, wait. In gameplay use hold with x, y and holdMs for a stationary long press, move for hover and drag to carry an object.',
       'Include both x and y as numbers from 0 to 1, measured from the left and top of this screenshot. Never use pixels or percentages. For an unlisted click, locate the target center. Wait if unclear. Keys, waits and target IDs ignore x and y.',
       pathInstructions,
       'Enter play through a visible start/skip. Read clocks as status. Identify what your input moves before pursuing a target. Keep playing the current round unless recovery or the goal calls for a reset. Resume accidental pauses. Reacquire objects on this layout.',

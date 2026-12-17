@@ -612,7 +612,10 @@ export async function playAttempt(
           }
         }
         if (event.result === 'stale') {
-          correction = 'The target changed before the input could be applied. Inspect this new frame and choose a current target.';
+          const repeated = attempt.events.at(-2)?.result === 'stale';
+          correction = repeated
+            ? 'The target moved twice during review. Wait to observe its motion or choose a different stable target. Do not repeat the missed point.'
+            : 'The target changed before the input could be applied. Inspect this new frame and choose a current target.';
           break;
         }
         if (frame.observation.visibleFailure) break;

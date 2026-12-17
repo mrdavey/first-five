@@ -71,14 +71,16 @@ function candidates(input: Play['input'], targets: VisibleControl[], points: Poi
       add({ action: { type: 'key', key, holdMs: key === 'Enter' ? 70 : 220 }, description: 'Press ' + key });
     }
   }
-  // Four objects give four clicks and twelve directed paths for each gesture.
+  // Keep all gestures inside the choice budget even when there are many sprites.
   // Keep object names separate from the navigation captions used by menu recovery.
   const describe = (point: PointerTarget) => JSON.stringify(point.name) + ' at ' +
     Math.round(point.x * 100) + '% across, ' + Math.round(point.y * 100) + '% down';
-  for (const point of points) {
+  const focus = points.slice(0, 3);
+  for (const point of focus) {
     const { x, y } = point;
     add({ action: { type: 'click', x, y }, description: 'Click ' + describe(point) });
-    for (const end of points) {
+    add({ action: { type: 'click', x, y, holdMs: 500 }, description: 'Hold the mouse button for 500 ms on ' + describe(point) });
+    for (const end of focus) {
       if (end === point) continue;
       for (const type of ['move', 'drag'] as const) {
         add({ action: { type, x, y, toX: end.x, toY: end.y, durationMs: 300, samples: 12 },
@@ -170,7 +172,8 @@ export async function selectDecision(
   const state = label && answer.scene !== 'menu' ? isCanvasMenuCaption(label) ? 'menu' : 'interaction' : answer.scene;
   return {
     state, advance: false, then: 'observe', seen: '', expect: expectedChange.slice(0, 200),
-    move: action.type === 'key' ? action.key : action.type,
+    move: action.type === 'key' ? action.key : action.type === 'click' && action.holdMs ? 'hold' : action.type,
+    ...(action.type === 'click' && action.holdMs && { holdMs: action.holdMs }),
     ...(action.type === 'click' && { x: action.x, y: action.y }),
     ...((action.type === 'move' || action.type === 'drag') && {
       x: action.x, y: action.y, toX: action.toX, toY: action.toY, durationMs: action.durationMs, samples: action.samples,

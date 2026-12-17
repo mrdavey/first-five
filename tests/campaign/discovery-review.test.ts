@@ -43,6 +43,10 @@ test('only a menu-bound second video discovery can borrow time inside the saved 
   assert.equal(discoveryLimits(run, opts).maxAttemptMs, 120_000);
   run.limits = { ...run.limits, maxDecisionsPerAttempt: 100, maxAttemptMs: 300_000 };
   assert.equal(discoveryLimits(run, opts).maxAttemptMs, 210_000);
+  // Every button on an animated title can expire before it receives a click.
+  attempt.events = [{ ...menu, result: 'stale' }];
+  assert.equal(discoveryLimits(run, opts).maxDecisionsPerAttempt, 50);
+  attempt.events = [menu];
   run.knowledge = { keys: ['k'], controls: [], objectives: [], limitations: [], triedPaths: [] };
   assert.equal(discoveryLimits(run, opts).maxAttemptMs, 105_000);
   assert.equal(discoveryLimits(run, { signal: opts.signal }).maxAttemptMs, 60_000);

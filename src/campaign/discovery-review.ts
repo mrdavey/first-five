@@ -10,8 +10,8 @@ export function discoveryLimits(run: RunRecord, options: RunOptions) {
   const more = options.reviewDiscovery && run.input.mode === 'progression' && !run.demonstration &&
     run.input.allowCloudFrames === true && run.input.allowCloudText === true && run.attempts.length === 1 &&
     (first?.outcome?.stopReason === 'decision-limit' || first?.outcome?.stopReason === 'time-limit') &&
-    !first.controlEffects?.length && first.events.some(e => e.playState === 'other' &&
-      e.result === 'applied' && e.action.type === 'click') &&
+    !first.controlEffects?.length && first.events.some(e => e.action.type === 'click' &&
+      (e.playState === 'other' || !run.knowledge?.videoLessons?.length)) &&
     !first.events.some(e => e.playState === 'gameplay' && e.result === 'applied' &&
       (e.action.type === 'key' || e.action.type === 'drag' || e.action.type === 'move'));
   // If no control surface was identified, leave room for a cutscene or

@@ -16,7 +16,7 @@ export const progressionSchema = (controls: readonly string[], discovery = false
   properties: {
     state: { type: 'string', enum: ['loading', 'menu', 'playing', 'won', 'lost', 'blocked'] },
     move: { type: 'string', enum: [...controls, ...Array.from({ length: targetCount }, (_, i) => targetId(i)),
-      'click', 'scroll', 'move', 'drag', 'wait'] },
+      'click', 'hold', 'scroll', 'move', 'drag', 'wait'] },
     then: { type: 'string', enum: discovery ? ['observe'] : [...controls, 'observe'] },
     ...(controls.length > 1 ? { withKey: { type: 'string', enum: ['none', ...controls] } } : {}),
     holdMs: { type: 'integer', minimum: 70, maximum: INPUT_LIMITS.holdMs },
@@ -60,6 +60,9 @@ export function parseProgression(value: unknown, controls: readonly string[]) {
     if (name === 'drag' || name === 'move') return gameActionSchema.parse({
       type: name, x: reply.x, y: reply.y, toX: reply.toX, toY: reply.toY, durationMs: reply.durationMs, samples: reply.samples,
       ...(reply.button ? { button: reply.button } : {}),
+    });
+    if (name === 'hold' && reply.state === 'playing') return gameActionSchema.parse({
+      type: 'click', x: reply.x, y: reply.y, holdMs: reply.holdMs ?? 500, ...(reply.button ? { button: reply.button } : {}),
     });
     if (name === 'click') return gameActionSchema.parse({ type: 'click', x: reply.x, y: reply.y, ...(reply.button ? { button: reply.button } : {}) });
     if (name === 'scroll') return gameActionSchema.parse({ type: 'scroll', x: reply.x, y: reply.y, deltaX: reply.deltaX ?? 0, deltaY: reply.deltaY });

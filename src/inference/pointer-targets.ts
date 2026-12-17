@@ -26,7 +26,7 @@ const objects = z.strictObject({
 export type PointerTarget = z.infer<typeof objects>['points'][number];
 export const objectSchema = objects.toJSONSchema({ target: 'openapi-3.0' });
 export const objectPrompt = [
-  'Locate up to four distinct, clearly visible gameplay objects on this screenshot.',
+  'Locate the two most relevant visible gameplay objects on this screenshot. Include a highlighted source and its destination when visible. Include a third object only if essential.',
   'Return only points, each with a short descriptive noun phrase in name and numeric center coordinates x and y.',
   'Use 0 to 1 from left to right and from top to bottom. Give each object a distinct name.',
   'Exclude menus, controls, text, status displays and scenery. Never include instructions, keys or actions.',

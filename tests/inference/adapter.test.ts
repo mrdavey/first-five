@@ -1262,7 +1262,7 @@ test('Decision 2 selects live clicks and directed pointer paths from one visual 
     async decideMove(payload) {
       sent.push(payload);
       const selected = Object.entries(payload.choices).find(([, label]) => label.startsWith(choice) &&
-        label.includes('yellow box') && (choice === 'Click' || label.indexOf('yellow box') < label.indexOf('round dock')));
+        label.includes('yellow box') && (['Click', 'Hold'].includes(choice) || label.indexOf('yellow box') < label.indexOf('round dock')));
       return { ...chosen, choice: selected?.[0] ?? 'missing' };
     },
     async cancelDecision() {},
@@ -1284,11 +1284,15 @@ test('Decision 2 selects live clicks and directed pointer paths from one visual 
     const options = sent[i]!;
     assert.deepEqual(options.image, request.input.image);
     assert.match(options.context, /Deliver the parcel/);
-    assert.equal(Object.keys(options.choices).length, 8, 'two clicks, both directions of each gesture, wait and review');
+    assert.equal(Object.keys(options.choices).length, 10, 'two clicks, two holds, both directions of each gesture, wait and review');
     assert.doesNotMatch(objects.calls[i]!.parts[0]!.text!, /Deliver the parcel/);
     assert.equal(objects.calls[i]!.parts.at(-1)?.inlineData?.data, options.image.base64);
   }
-  assert.equal(objects.calls.length, 3);
+  choice = 'Hold';
+  const held = await adapter.generate(request);
+  assert.deepEqual(parseProgression(held.output, []).actions, [{ type: 'click', x: a.x, y: a.y, holdMs: 500 }]);
+  assert.throws(() => parseProgression({ ...held.output as object, state: 'menu' }, []));
+  assert.equal(objects.calls.length, 4);
   assert.equal(full.calls.length, 0);
 });
 
