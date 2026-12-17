@@ -1,4 +1,4 @@
-import { discoveryKnowledge } from './discovery-review.ts';
+import { discoveryKnowledge, discoveryLimits } from './discovery-review.ts';
 import { formatGameAction, groundedKeys, visibleGameKeys } from '../game-controls.ts';
 import { playerInstructions, requirementFor } from '../contracts/index.ts';
 import {
@@ -21,8 +21,6 @@ import { playAttempt, summarizeAttempt } from './attempt.ts';
 import { checkInferenceTrace, errorMessage, isModelDecodeError, untilAborted } from './model.ts';
 import { ensureDiscoveryStartupLimitation } from './startup.ts';
 
-const DISCOVERY_DECISIONS = 10;
-const DISCOVERY_MS = 60_000;
 const PLAN_GROUP_SIZE = 10;
 const PLAN_CONTEXT_SIZE = 40;
 const PLAN_CONTEXT_TEXT_LENGTH = 200;
@@ -407,11 +405,6 @@ export function createCampaign({
           if ((!journal.run.input.allowCloudFrames || journal.run.input.allowCloudText === false) && device.state !== 'ready') {
             throw new Error('Private play needs the on-device model. Check model availability in Chrome and start again. No game frames were sent.');
           }
-          const discoveryLimits = {
-            ...journal.run.limits,
-            maxDecisionsPerAttempt: Math.min(journal.run.limits.maxDecisionsPerAttempt, DISCOVERY_DECISIONS),
-            maxAttemptMs: Math.min(journal.run.limits.maxAttemptMs, DISCOVERY_MS),
-          };
           const discoveryScenarios: Scenario[] = discoveryDrafts.slice(journal.run.demonstration ? 1 : 0, DISCOVERY_ATTEMPT_COUNT).map(
             (draft) => ({ ...draft, id: createId('scenario'), kind: 'discovery' }),
           );
@@ -419,7 +412,7 @@ export function createCampaign({
           const summaries: AttemptSummary[] = [];
           const discoveryResults: AttemptRecord[] = [];
           for (const scenario of discoveryScenarios) {
-            const result = await playScenario(journal, scenario, discoveryLimits, options);
+            const result = await playScenario(journal, scenario, discoveryLimits(journal.run, options), options);
             discoveryResults.push(result);
             summaries.push(summarizeAttempt(scenario, result));
             if (journal.run.input.mode === 'progression') {

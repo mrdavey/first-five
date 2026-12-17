@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { RUN_EXAMPLES, VIDEO_DISCOVERY_EXAMPLE } from '../../src/contracts/examples.ts';
 import { mergeKnowledge, readDiscoveryVideo } from '../../src/contracts/index.ts';
 import type { AttemptRecord, ActionEvent, RunRecord } from '../../src/contracts/index.ts';
-import { discoveryKnowledge } from '../../src/campaign/discovery-review.ts';
+import { discoveryKnowledge, discoveryLimits } from '../../src/campaign/discovery-review.ts';
 import { ControlStudy } from '../../src/campaign/control-study.ts';
 import { readBindings } from '../../src/campaign/playthrough.ts';
 import type { CapturedObservation } from '../../src/contracts/index.ts';
@@ -30,6 +30,21 @@ function campaign() {
     input: { gameUrl: 'https://game.example/', mode: 'progression', allowCloudFrames: true, allowCloudText: true } };
   return { run, attempt };
 }
+
+test('only a menu-bound second video discovery can borrow time inside the saved limits', () => {
+  const { run, attempt } = campaign();
+  const opts = { signal: new AbortController().signal, reviewDiscovery: async () => undefined };
+  run.limits = { ...run.limits, maxDecisionsPerAttempt: 16, maxAttemptMs: 120_000 };
+  const menu = { ...attempt.events[0]!, playState: 'other' as const, action: { type: 'click' as const, x: .4, y: .6 } };
+  attempt.events.unshift(menu);
+  assert.equal(discoveryLimits(run, opts).maxDecisionsPerAttempt, 10);
+  attempt.events = [menu];
+  assert.equal(discoveryLimits(run, opts).maxDecisionsPerAttempt, 16);
+  assert.equal(discoveryLimits(run, opts).maxAttemptMs, 105_000);
+  assert.equal(discoveryLimits(run, { signal: opts.signal }).maxAttemptMs, 60_000);
+  run.input.allowCloudText = false;
+  assert.equal(discoveryLimits(run, opts).maxDecisionsPerAttempt, 10);
+});
 
 test('visual lessons cannot invent action IDs, keys, effects or passive controls', () => {
   const { attempt } = campaign();
