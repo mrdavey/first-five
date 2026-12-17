@@ -14,10 +14,14 @@ export function discoveryLimits(run: RunRecord, options: RunOptions) {
       e.result === 'applied' && e.action.type === 'click') &&
     !first.events.some(e => e.playState === 'gameplay' && e.result === 'applied' &&
       (e.action.type === 'key' || e.action.type === 'drag' || e.action.type === 'move'));
+  // If no control surface was identified, leave room for a cutscene or
+  // another loading screen after setup. Never extend a known pointer game.
+  const unresolved = more && !run.knowledge?.keys?.length &&
+    !run.knowledge?.videoLessons?.some(v => v.perspective !== 'unclear');
   return {
     ...run.limits,
-    maxDecisionsPerAttempt: Math.min(run.limits.maxDecisionsPerAttempt, more ? 18 : 10),
-    maxAttemptMs: Math.min(run.limits.maxAttemptMs, more ? 105_000 : 60_000),
+    maxDecisionsPerAttempt: Math.min(run.limits.maxDecisionsPerAttempt, unresolved ? 50 : more ? 18 : 10),
+    maxAttemptMs: Math.min(run.limits.maxAttemptMs, unresolved ? 210_000 : more ? 105_000 : 60_000),
   };
 }
 

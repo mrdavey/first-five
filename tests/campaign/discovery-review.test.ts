@@ -40,6 +40,10 @@ test('only a menu-bound second video discovery can borrow time inside the saved 
   assert.equal(discoveryLimits(run, opts).maxDecisionsPerAttempt, 10);
   attempt.events = [menu];
   assert.equal(discoveryLimits(run, opts).maxDecisionsPerAttempt, 16);
+  assert.equal(discoveryLimits(run, opts).maxAttemptMs, 120_000);
+  run.limits = { ...run.limits, maxDecisionsPerAttempt: 100, maxAttemptMs: 300_000 };
+  assert.equal(discoveryLimits(run, opts).maxAttemptMs, 210_000);
+  run.knowledge = { keys: ['k'], controls: [], objectives: [], limitations: [], triedPaths: [] };
   assert.equal(discoveryLimits(run, opts).maxAttemptMs, 105_000);
   assert.equal(discoveryLimits(run, { signal: opts.signal }).maxAttemptMs, 60_000);
   run.input.allowCloudText = false;
