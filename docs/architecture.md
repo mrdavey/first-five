@@ -23,7 +23,7 @@ New runs have frame sharing on. Setup discloses the active screenshot policy bef
 
 ## Learning from recorded inputs
 
-During automatic progression, the runner compares a short hands-off interval with observed gameplay controls. Each effect refers to an applied baseline, an applied key and their captured observations. The campaign keeps ambiguous effects out of fast decisions and removes passive movement from the keys available for later play.
+During automatic progression, the runner compares a short hands-off interval with observed gameplay controls. Each effect refers to an applied baseline, an applied key and their captured observations. HTML distance meters use the browser time when the text was read. Image measurements use screenshot times. The player skips comparisons between those sources or across stale samples. The campaign keeps ambiguous effects out of fast decisions and removes passive movement from the keys available for later play.
 
 Discovery normally stops after 10 decisions or 60 seconds. When video review is enabled and a first attempt runs out of time or decisions after menu attempts or unresolved clicks without a key, drag, pointer move or measured trial in play, the second attempt can use up to 18 decisions or 105 seconds. With no known keys or movement mode, this rises to 50 decisions or 210 seconds to allow a second load or cutscene. Smaller user limits still apply. When a grid fills the available choices, the runner reserves a slot for a visible confirmation control. Dismissing a visible intro does not rule out reading a guide on the next menu. A single visible question-mark button can identify help when the player still lacks instructions.
 

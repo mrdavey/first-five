@@ -128,6 +128,9 @@ export function resultFromCanvas(captions: readonly VisibleControl[]): Observati
 
 /** Executed in the game page. Only expose captions rendered at reachable points. */
 export function readGameInterface() {
+  // Sample on the page's clock in the same task as the visible text. Screenshot
+  // encoding and the return trip to the runner can vary between frames.
+  const renderedAtMs = performance.timeOrigin + performance.now();
   const controls: VisibleControl[] = [];
   function pointInView(rect: DOMRect, element: Element) {
     if (rect.width <= 0 || rect.height <= 0 || rect.right <= 0 || rect.bottom <= 0 ||
@@ -187,5 +190,5 @@ export function readGameInterface() {
     if (rects.length && rects.every(rect => rect.left >= 0 && rect.right <= innerWidth &&
         rect.top >= 0 && rect.bottom <= innerHeight && pointInView(rect, parent))) text.push(value.slice(0, 240));
   }
-  return { controls, hasCanvas, text };
+  return { controls, hasCanvas, text, renderedAtMs };
 }

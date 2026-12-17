@@ -439,7 +439,7 @@ export class ChromeRunner implements BrowserRunner {
     const evidence = { id: createId('evidence'), kind: 'frame', attemptId: attempt.id, mimeType: 'image/png', bytes: buffer.length } as const;
     const [domResult, ui] = await Promise.all([
       attempt.readResultScreen ? game.evaluate(readVisibleResult).catch(() => undefined) : undefined,
-      game.evaluate(readGameInterface).catch(() => ({ controls: [], hasCanvas: false, text: [] })),
+      game.evaluate(readGameInterface).catch(() => ({ controls: [], hasCanvas: false, text: [], renderedAtMs: undefined })),
     ]);
     const targets = [...ui.controls];
     const visibleText = [...(ui.text ?? [])];
@@ -490,7 +490,7 @@ export class ChromeRunner implements BrowserRunner {
     attempt.latest = { id: observation.id, time, viewport, png: buffer, pixels };
     attempt.afterAction = undefined;
     return {
-      evidence, timing: { captureMs, ocrMs },
+      evidence, timing: { captureMs, ocrMs, renderedAtMs: ui.renderedAtMs },
       observation,
       ...(sceneSample && pixels ? { sceneSample, markers: locateMarkers(pixels, visibleText) } : {}),
       image: { mimeType: 'image/png', base64: buffer.toString('base64') },

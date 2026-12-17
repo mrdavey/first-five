@@ -25,7 +25,7 @@ test('steering does not invent vertical keys on new or older runs and passive co
   }
 });
 
-function createStudy() {
+function createStudy(configure?: (frame: CapturedObservation, index: number) => void) {
   const study = new ControlStudy();
   const run: RunRecord = { ...RUN_EXAMPLES.setup, attempts: [], input: { mode: 'progression',
     gameUrl: 'http://localhost/', allowCloudFrames: false } };
@@ -42,6 +42,7 @@ function createStudy() {
       sceneSample: Buffer.alloc(768).toString('base64'),
       markers: { x, y, goalX: 220, goalY: 90, color: 'yellow', goal: 'red', tolerance: 2 },
     };
+    configure?.(result, i);
     attempt.observations.push(result.observation);
     attempt.evidence.push(result.evidence);
     readBindings(attempt, result);
@@ -101,6 +102,27 @@ test('idle and passive movement differ, and a failed input ends the comparison w
     step(20, dy, 1600, 'stale');
     assert.equal(step(100, dy, 2000), undefined);
     assert.equal(attempt.controlEffects?.length, 1);
+  }
+});
+
+test('a rendered distance meter uses the DOM sample interval despite unequal screenshot delays', () => {
+  // The two screenshots start 700 and 400 ms apart. The actual DOM reads are
+  // 450 and 500 ms apart, so 45 and 50 metres represent the same speed.
+  for (const [mode, expected] of [
+    ['steady', 'automatic'], ['accelerated', 'forward'], ['late', 'unclear'],
+    ['mixed', 'unclear'], ['missing', 'unclear'], ['canvas', 'automatic'],
+  ] as const) {
+    const { step, attempt } = createStudy((frame, i) => {
+      delete frame.markers;
+      const value = mode === 'canvas' ? [0, 70, 110][i] : [30, 75, mode === 'accelerated' ? 160 : 125][i];
+      frame.visibleText = ['J Move forward · K Steer', 'Distance: ' + value + ' m'];
+      frame.renderedText = mode === 'canvas' || (mode === 'mixed' && i === 2) ? ['HUD'] : frame.visibleText;
+      frame.timing = { captureMs: [260, 30, 90][i]!,
+        renderedAtMs: [300, 750, mode === 'late' ? 3500 : mode === 'missing' ? undefined : 1250][i] };
+    });
+    step(0, 0, 700);
+    step(0, 0, 1100);
+    assert.equal(attempt.controlEffects?.[0]?.effect, expected, mode);
   }
 });
 

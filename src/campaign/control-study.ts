@@ -30,7 +30,7 @@ function videoExperiments(run: RunRecord, known: Binding[]): Binding[] {
   return candidates.filter(c => !known.some(b => b.key === c.key));
 }
 type Trial = { action: GameAction; expectedChange: string; binding?: Binding };
-type Motion = { source: 'marker' | 'distance' | 'scene'; dx: number; dy: number; tolerance: number; elapsed: number };
+type Motion = { source: 'marker' | 'distance' | 'scene'; rendered?: boolean; dx: number; dy: number; tolerance: number; elapsed: number };
 
 function eligible({ key, text }: Binding) {
   return discoveryKey.safeParse(key).success && canProbeBinding(text) && (travel.test(text) || ability.test(text)) &&
@@ -45,7 +45,11 @@ function activeField(frame: CapturedObservation) {
 function distance(frame: CapturedObservation) {
   for (const text of frame.visibleText ?? []) {
     const meter = text.trim().match(/^distance(?: travel(?:l)?ed)?\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(?:m|meters?|metres?|km|ft)?$/i);
-    if (meter) return Number(meter[1]);
+    if (meter) {
+      const rendered = frame.renderedText?.includes(text) ?? false;
+      const at = rendered ? frame.timing?.renderedAtMs : Date.parse(frame.observation.capturedAt);
+      return { value: Number(meter[1]), rendered, at };
+    }
   }
 }
 
@@ -82,15 +86,20 @@ function movement(before: CapturedObservation, after: CapturedObservation): Moti
     return { source: 'marker', dx: b.x - a.x, dy: b.y - a.y, tolerance: b.tolerance, elapsed };
   }
   const start = distance(before), end = distance(after);
-  if (start !== undefined && end !== undefined && end >= start) {
-    return { source: 'distance', dx: 0, dy: end - start, tolerance: 0.5, elapsed };
+  if (start && end) {
+    // DOM values are acquired after the screenshot. Compare like sources and
+    // keep the same freshness bound on both the images and the meter samples.
+    if (start.rendered !== end.rendered || start.at === undefined || end.at === undefined || end.value < start.value) return;
+    const interval = end.at - start.at;
+    if (!(interval > 0 && interval <= 2_500)) return;
+    return { source: 'distance', rendered: start.rendered, dx: 0, dy: end.value - start.value, tolerance: 0.5, elapsed: interval };
   }
   const shift = sceneShift(before.sceneSample, after.sceneSample);
   if (shift) return { source: 'scene', ...shift, tolerance: 0.4, elapsed };
 }
 
 function classify(passive: Motion | undefined, active: Motion | undefined, text: string): ControlEffect['effect'] {
-  if (!passive || active?.source !== passive.source) return 'unclear';
+  if (!passive || active?.source !== passive.source || active.rendered !== passive.rendered) return 'unclear';
   const scale = active.elapsed / passive.elapsed;
   const dx = active.dx - passive.dx * scale, dy = active.dy - passive.dy * scale;
   const baseline = Math.hypot(passive.dx, passive.dy) * scale;
