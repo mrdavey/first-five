@@ -2,6 +2,7 @@ import { groundedKeys, visibleGameKeys } from '../game-controls.ts';
 import { mergeKnowledge, pairedEffect, readDiscoveryVideo } from '../contracts/index.ts';
 import type { AttemptRecord, ControlEffect, DiscoveryKnowledge, DiscoveryVideoLesson, RunOptions, RunRecord } from '../contracts/index.ts';
 import { untilAborted } from './model.ts';
+import { isPersistentStartupFailureAttempt } from './startup.ts';
 
 // Keep discovery short by default. A reviewer needs to see actual play
 // during the first recording to suggest a trial for the second one.
@@ -15,7 +16,8 @@ export function discoveryLimits(run: RunRecord, options: RunOptions) {
       (e.playState === 'other' || !run.knowledge?.videoLessons?.length)) &&
     !first.events.some(e => e.playState === 'gameplay' && e.result === 'applied' &&
       (e.action.type === 'key' || e.action.type === 'drag' || e.action.type === 'move'));
-  const unresolved = video && (!first || more && !run.knowledge?.keys?.length &&
+  const startupBlocked = run.attempts.length === 1 && first && isPersistentStartupFailureAttempt(first);
+  const unresolved = video && (!first || (more || startupBlocked) && !run.knowledge?.keys?.length &&
     !run.knowledge?.videoLessons?.some(v => v.perspective === 'pointer'));
   return {
     ...run.limits,

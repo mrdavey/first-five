@@ -69,6 +69,20 @@ test('only a menu-bound second video discovery can borrow time inside the saved 
   assert.equal(discoveryLimits(run, opts).maxDecisionsPerAttempt, 10);
 });
 
+test('a blocked loading screen leaves the second recording a full discovery window', () => {
+  const { run, attempt } = campaign();
+  const opts = { signal: new AbortController().signal, reviewDiscovery: async () => undefined };
+  run.limits = { ...run.limits, maxDecisionsPerAttempt: 100, maxAttemptMs: 300_000 };
+  attempt.outcome!.stopReason = 'blocked';
+  attempt.outcome!.observedOutcome = 'Tester limitation: game startup did not reach playable gameplay.';
+  assert.equal(discoveryLimits(run, opts).maxDecisionsPerAttempt, 10);
+  attempt.events = [attempt.events[0]!];
+  assert.equal(discoveryLimits(run, opts).maxAttemptMs, 210_000);
+  assert.equal(discoveryLimits(run, opts).maxDecisionsPerAttempt, 50);
+  run.input.allowCloudFrames = false;
+  assert.equal(discoveryLimits(run, opts).maxAttemptMs, 60_000);
+});
+
 test('visual lessons cannot invent action IDs, keys, effects or passive controls', () => {
   const { attempt } = campaign();
   const lesson = VIDEO_DISCOVERY_EXAMPLE;
