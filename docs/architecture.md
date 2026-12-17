@@ -4,6 +4,10 @@ First Five runs a React controller in a dedicated desktop Chrome profile. The No
 
 Node callers can pass a restricted `chromeEnv` to `launchController` for every browser. An optional trusted `gamePolicy` supplies game-only Chrome switches and an async `install(context, gameUrl)` hook. Attempts and demonstrations block service workers and await that hook before creating their first tab. Main-frame navigation checks run before context routes. Local starts omit both options.
 
+For automated attempts on an embedded game, a trusted Node policy can also implement `prepareFrame(page, gameUrl): Promise<Frame>`. After the host loads, the hook has 30 seconds to select an approved HTTP(S) child on that page and make it fill the viewport. Stop interrupts preparation. The host stays on the requested origin. Each embedding frame must be visible, borderless, unscaled and free of overlays. The runner allows one pixel of rounding at the edges and checks the exact input position. It focuses the game and checks the frame chain before recording.
+
+The runner reads controls, timed prompts and results inside the selected frame. Screenshots, video and input still use the full page. The runner stops the attempt if the frame detaches, changes origin or fails a focus, coverage or hit test. Demonstrations continue to use the top-level page.
+
 To launch games through a local wrapper, set `gamePolicy.executablePath` to its absolute path in trusted Node configuration. Keep this path independent of game input. The wrapper must preserve the automation pipe, Chrome arguments and sandbox. Without it, games use the installed Chrome channel. The controller always uses installed Chrome with its own network configuration.
 
 | Component | Responsibility |

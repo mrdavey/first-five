@@ -1327,3 +1327,102 @@ test('seeded drag campaigns preserve reach, input timing and evidence with solo,
     }
   }
 });
+
+test('trusted full-viewport game frames receive ordinary input and reject host overlays and navigation', { timeout: 35_000 }, async t => {
+  const { ChromeRunner } = await import('../../src/runner/browser.ts');
+  const child = await serve(t, (_, response) => response.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8', 'x-game-version': 'child-2',
+  }).end(`<!doctype html><body>
+    <p id="cue">4s · E Inspect</p>
+    <button style="position:absolute;left:20%;top:70%" onclick="document.body.innerHTML='<h1>Victory!</h1><button>Play again</button>'">Start</button>
+    <script>onkeydown = e => document.querySelector('#cue').textContent = 'Received ' + e.key;</script>`));
+  const host = await serve(t, (_, response) => response.writeHead(200, {
+    'content-type': 'text/html', 'x-game-version': 'host-1',
+  }).end(`<!doctype html><body><h1>Game over</h1><button>Retry</button>
+    <iframe style="position:fixed;inset:0;width:100vw;height:100vh;border:0" src="${child}/"></iframe>`));
+  const root = await mkdtemp(join(tmpdir(), 'first-five-frame-'));
+  const browser = await chromium.launch({ channel: 'chrome' });
+  let hostPage: Page;
+  const entered = Promise.withResolvers<void>();
+  const runner = new ChromeRunner(browser, root, undefined, {
+    async install() {},
+    async prepareFrame(page, url) {
+      hostPage = page;
+      const frame = page.frame({ url: child + '/' }) ?? await page.waitForEvent('framenavigated', f => f.url() === child + '/');
+      await frame.waitForLoadState();
+      if (url.endsWith('/partial')) await page.locator('iframe').evaluate(node => { node.style.width = '95vw'; });
+      if (url.endsWith('/rounded')) await page.locator('iframe').evaluate(node => { node.style.height = 'calc(100vh - 1px)'; });
+      if (url.endsWith('/pending')) { entered.resolve(); return new Promise(() => {}); }
+      return frame;
+    },
+  });
+  t.after(async () => { await runner.shutdown(); await browser.close(); await rm(root, { recursive: true, force: true }); });
+  const runId = createId('run');
+  const open = (path: string, attemptId = createId('attempt')) =>
+    runner.openAttempt({ runId, attemptId, gameUrl: host + path, readResultScreen: true }).then(() => attemptId);
+  const apply = (frame: CapturedObservation, action: GameAction) => runner.execute({
+    attemptId: frame.evidence.attemptId, actionId: createId('action'), beforeObservationId: frame.observation.id, action,
+  });
+  const attemptId = await open('/game');
+  const first = await runner.capture(attemptId);
+  assert.equal(first.observation.gameVersion, 'child-2');
+  assert.equal(first.observation.result, undefined);
+  assert.deepEqual(first.visibleText, ['4s · E Inspect', 'Start']);
+  assert.equal((await apply(first, { type: 'key', key: 'e' })).result, 'applied');
+  const second = await runner.capture(attemptId);
+  assert.ok(second.visibleText?.includes('Received e'));
+  assert.ok(second.startControl);
+  assert.equal((await apply(second, { type: 'click', ...second.startControl })).result, 'applied');
+  assert.equal((await runner.capture(attemptId)).observation.result?.kind, 'completed');
+  assert.ok((await runner.closeAttempt(attemptId))?.bytes);
+
+  const rounded = await open('/rounded');
+  const full = await runner.capture(rounded);
+  assert.ok(full.startControl);
+  assert.equal((await apply(full, { type: 'key', key: 'e' })).result, 'applied');
+  assert.notEqual((await apply(await runner.capture(rounded), { type: 'click', x: .4, y: 1 })).result, 'applied',
+    'the one-pixel host margin cannot receive input');
+  await runner.closeAttempt(rounded);
+
+  const partial = createId('attempt');
+  await assert.rejects(open('/partial', partial), /game frame/);
+  assert.equal(await runner.closeAttempt(partial), null, 'recording starts only after a full game surface is ready');
+
+  const obstructed = await open('/overlay');
+  const target = await runner.capture(obstructed);
+  await hostPage!.evaluate(() => {
+    const overlay = document.createElement('button');
+    overlay.style.cssText = 'position:fixed;left:19%;top:69%;width:90px;height:45px;opacity:.02';
+    document.body.append(overlay);
+  });
+  assert.notEqual((await apply(target, { type: 'click', ...target.startControl! })).result, 'applied');
+  await assert.rejects(runner.capture(obstructed));
+  await runner.closeAttempt(obstructed);
+
+  const covered = await open('/covered');
+  await hostPage!.evaluate(() => {
+    const overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed;inset:0;pointer-events:none;background:black';
+    document.body.append(overlay);
+  });
+  await assert.rejects(runner.capture(covered), /game frame/);
+  await runner.closeAttempt(covered);
+
+  const unfocused = await open('/unfocused');
+  await hostPage!.locator('button').focus();
+  await assert.rejects(runner.capture(unfocused), /game frame/);
+  await runner.closeAttempt(unfocused);
+
+  const changed = await open('/changed');
+  const closed = hostPage!.waitForEvent('close', { timeout: 4_000 });
+  await hostPage!.locator('iframe').evaluate(el => { el.setAttribute('src', 'about:blank'); });
+  await closed;
+  await assert.rejects(runner.capture(changed));
+  await runner.closeAttempt(changed);
+
+  const pendingId = createId('attempt');
+  const interrupted = assert.rejects(open('/pending', pendingId), /stopped/i);
+  await entered.promise;
+  assert.equal(await runner.closeAttempt(pendingId), null);
+  await interrupted;
+});
