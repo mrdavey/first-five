@@ -3,26 +3,37 @@ import { mergeKnowledge, pairedEffect, readDiscoveryVideo } from '../contracts/i
 import type { AttemptRecord, ControlEffect, DiscoveryKnowledge, DiscoveryVideoLesson, RunOptions, RunRecord } from '../contracts/index.ts';
 import { untilAborted } from './model.ts';
 
-// A sequence of menu choices can consume an entire discovery before the
-// player sees a control. Allow one longer second look inside the saved caps.
+// Keep discovery short by default. A reviewer needs to see actual play
+// during the first recording to suggest a trial for the second one.
 export function discoveryLimits(run: RunRecord, options: RunOptions) {
   const first = run.attempts[0];
-  const more = options.reviewDiscovery && run.input.mode === 'progression' && !run.demonstration &&
-    run.input.allowCloudFrames === true && run.input.allowCloudText === true && run.attempts.length === 1 &&
+  const video = options.reviewDiscovery && run.input.mode === 'progression' && !run.demonstration &&
+    run.input.allowCloudFrames === true && run.input.allowCloudText === true;
+  const more = video && run.attempts.length === 1 &&
     (first?.outcome?.stopReason === 'decision-limit' || first?.outcome?.stopReason === 'time-limit') &&
     !first.controlEffects?.length && first.events.some(e => e.action.type === 'click' &&
       (e.playState === 'other' || !run.knowledge?.videoLessons?.length)) &&
     !first.events.some(e => e.playState === 'gameplay' && e.result === 'applied' &&
       (e.action.type === 'key' || e.action.type === 'drag' || e.action.type === 'move'));
-  // If no control surface was identified, leave room for a cutscene or
-  // another loading screen after setup. Never extend a known pointer game.
-  const unresolved = more && !run.knowledge?.keys?.length &&
-    !run.knowledge?.videoLessons?.some(v => v.perspective !== 'unclear');
+  const unresolved = video && (!first || more && !run.knowledge?.keys?.length &&
+    !run.knowledge?.videoLessons?.some(v => v.perspective === 'pointer'));
   return {
     ...run.limits,
     maxDecisionsPerAttempt: Math.min(run.limits.maxDecisionsPerAttempt, unresolved ? 50 : more ? 18 : 10),
     maxAttemptMs: Math.min(run.limits.maxAttemptMs, unresolved ? 210_000 : more ? 105_000 : 60_000),
   };
+}
+
+// Do not spend the longer first window once we have a trial or active
+// play after a menu. Splash animation and an attempted click alone do not count.
+export function firstSampleReady(attempt: AttemptRecord) {
+  if (attempt.decisions < 10) return false;
+  if (attempt.controlEffects?.length || attempt.observedBindings?.length) return true;
+  const entered = attempt.events.findLastIndex(e => e.playState === 'other' &&
+    e.result === 'applied' && e.action.type === 'click');
+  const play = attempt.events.slice(entered + 1).filter(e =>
+    e.playState === 'gameplay' && e.result === 'applied' && !e.targetCaption && e.action.type !== 'wait');
+  return play.some(e => e.action.type !== 'click') || (entered >= 0 && play.length >= 2);
 }
 
 // Reconcile observations within this run. A disagreement must not become

@@ -1,3 +1,4 @@
+import { firstSampleReady } from './discovery-review.ts';
 import { actionLessons } from './exploration.ts';
 import { ControlStudy, learnedCue } from './control-study.ts';
 import { taughtHolds } from './key-holds.ts';
@@ -99,6 +100,7 @@ export async function playAttempt(
   const previouslyTried = appliedGameplayKeys(run.attempts.filter(a => a.outcome && scoredIds.has(a.scenarioId)));
   const localGameplayKeys = new Set<string>();
   let activeDecisions = 0;
+  let retriedTransport = false;
   const attemptedProbes = new Map<string, number>();
   // A deadline releases the controller's wait while issued runner work may still
   // finish. Serialize the final frame behind that input/capture and its evidence.
@@ -189,7 +191,8 @@ export async function playAttempt(
         }
         sample = await frameSample(frame.image);
       }
-      if (attempt.decisions >= limits.maxDecisionsPerAttempt) {
+      if (attempt.decisions >= limits.maxDecisionsPerAttempt ||
+          (discovery && run.attempts.length === 1 && limits.maxDecisionsPerAttempt > 10 && firstSampleReady(attempt))) {
         if (visibleFailure) { stopReason = 'blocked'; observedOutcome = 'The game showed an error: ' + visibleFailure; }
         break;
       }
@@ -447,6 +450,20 @@ export async function playAttempt(
           continue;
         }
         if (signal.aborted) throw error;
+        // A disconnected model request sent no game input. Reobserve once,
+        // charging the next decision normally. Never retry refusals or quotas.
+        if (error instanceof Error && /^AI: Error fetching from https:\/\/[^ ]+ Failed to fetch \(AI\/error\)$/.test(error.message)) {
+          if (retriedTransport || attempt.decisions >= limits.maxDecisionsPerAttempt) {
+            throw new Error('The player could not reach the model service.');
+          }
+          retriedTransport = true;
+          terminal = undefined;
+          beforeFixedMove = undefined;
+          failure = 'browser-error';
+          frame = await capture();
+          sample = progression ? await frameSample(frame.image) : undefined;
+          continue;
+        }
         if (isModelDecodeError(error)) rejectedDecision = 'Invalid JSON.';
         if (error instanceof Error && ['Invalid compact play state.', 'Invalid compact play input.'].includes(error.message)) {
           rejectedDecision = error.message;

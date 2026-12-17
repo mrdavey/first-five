@@ -231,6 +231,26 @@ test('uses the captured result to recover from a failed action and saves actual 
   assert.ok(replay?.after.id);
 });
 
+test('a failed model connection retries a fresh frame once without repeating an input or exposing the endpoint', async () => {
+  const error = new Error('AI: Error fetching from https://provider.example/test: Failed to fetch (AI/error)');
+  for (const fails of [1, 2]) {
+    let calls = 0, captures = 0;
+    const frames: number[] = [];
+    const { campaign, actions } = createHarness(() => {
+      frames.push(captures);
+      if (++calls <= fails) throw error;
+      return reply({ type: 'finish', outcome: 'completed', detail: 'The board appeared.' });
+    }, { onCapture: async () => { captures++; } });
+    const run = await campaign.start(game, { signal: new AbortController().signal });
+    const attempt = scoredAttempt(run);
+    assert.equal(calls, 2);
+    assert.equal(frames[1], frames[0]! + 1);
+    assert.equal(attempt.outcome?.stopReason, fails === 1 ? 'completed' : 'model-error');
+    assert.doesNotMatch(attempt.outcome?.observedOutcome ?? '', /provider\.example/);
+    assert.equal(actions.length, 0);
+  }
+});
+
 test('rejects invalid actions and bounds retries, even if the model keeps proposing them', async () => {
   let calls = 0;
   const { campaign, actions } = createHarness(() => {

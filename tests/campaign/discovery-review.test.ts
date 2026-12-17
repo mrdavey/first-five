@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { RUN_EXAMPLES, VIDEO_DISCOVERY_EXAMPLE } from '../../src/contracts/examples.ts';
 import { mergeKnowledge, readDiscoveryVideo } from '../../src/contracts/index.ts';
 import type { AttemptRecord, ActionEvent, RunRecord } from '../../src/contracts/index.ts';
-import { discoveryKnowledge, discoveryLimits } from '../../src/campaign/discovery-review.ts';
+import { discoveryKnowledge, discoveryLimits, firstSampleReady } from '../../src/campaign/discovery-review.ts';
 import { ControlStudy } from '../../src/campaign/control-study.ts';
 import { readBindings } from '../../src/campaign/playthrough.ts';
 import type { CapturedObservation } from '../../src/contracts/index.ts';
@@ -30,6 +30,21 @@ function campaign() {
     input: { gameUrl: 'https://game.example/', mode: 'progression', allowCloudFrames: true, allowCloudText: true } };
   return { run, attempt };
 }
+
+test('the first recording can outlast a menu, then closes once a new gameplay sample is available', () => {
+  const { run, attempt } = campaign();
+  const opts = { signal: new AbortController().signal, reviewDiscovery: async () => undefined };
+  run.attempts = [];
+  run.limits = { ...run.limits, maxDecisionsPerAttempt: 100, maxAttemptMs: 300_000 };
+  assert.equal(discoveryLimits(run, opts).maxDecisionsPerAttempt, 50);
+  const click = { ...attempt.events[0]!, action: { type: 'click' as const, x: .34, y: .42 } };
+  attempt.events = [{ ...click, playState: 'other' }, { ...click, result: 'stale' }, click];
+  attempt.decisions = 10;
+  assert.equal(firstSampleReady(attempt), false);
+  attempt.events.push(click);
+  assert.equal(firstSampleReady(attempt), true);
+  assert.equal(discoveryLimits(run, { signal: opts.signal }).maxDecisionsPerAttempt, 10);
+});
 
 test('only a menu-bound second video discovery can borrow time inside the saved limits', () => {
   const { run, attempt } = campaign();
