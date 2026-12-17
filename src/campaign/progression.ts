@@ -6,24 +6,29 @@ import { untilAborted } from './model.ts';
 import { gameActionSchema, INPUT_LIMITS } from '../contracts/index.ts';
 import type { AttemptRecord, CapturedObservation, GameAction, ModelImage, ObservationId, RunRecord, Scenario } from '../contracts/index.ts';
 
-// A single required choice also works on small models that otherwise return an empty action list.
-export const progressionSchema = (controls: readonly string[], discovery = false) => ({
+export const targetId = (index: number) => 'target ' + (index + 1);
+const coordinate = { type: 'number', minimum: 0, maximum: 1 };
+
+// Keep one flat schema for both providers. Optional coordinates allowed a model
+// to choose a click without locating it. Only free pointer actions use the pair.
+export const progressionSchema = (controls: readonly string[], discovery = false, targetCount = 0) => ({
   type: 'object', additionalProperties: false,
   properties: {
     state: { type: 'string', enum: ['loading', 'menu', 'playing', 'won', 'lost', 'blocked'] },
-    move: { type: 'string', enum: [...controls, 'click', 'scroll', 'move', 'drag', 'wait'] },
+    move: { type: 'string', enum: [...controls, ...Array.from({ length: targetCount }, (_, i) => targetId(i)),
+      'click', 'scroll', 'move', 'drag', 'wait'] },
     then: { type: 'string', enum: discovery ? ['observe'] : [...controls, 'observe'] },
     ...(controls.length > 1 ? { withKey: { type: 'string', enum: ['none', ...controls] } } : {}),
     holdMs: { type: 'integer', minimum: 70, maximum: INPUT_LIMITS.holdMs },
     objectiveQuote: { type: 'string', maxLength: 160 }, expect: { type: 'string', maxLength: 120 }, seen: { type: 'string', maxLength: 160 }, advance: { type: 'boolean' },
-    x: { type: 'number' }, y: { type: 'number' }, toX: { type: 'number' }, toY: { type: 'number' },
+    x: coordinate, y: coordinate, toX: coordinate, toY: coordinate,
     durationMs: { type: 'integer', minimum: 1, maximum: INPUT_LIMITS.motionMs },
     samples: { type: 'integer', minimum: 1, maximum: INPUT_LIMITS.samples },
     deltaX: { type: 'integer', minimum: -INPUT_LIMITS.scrollPx, maximum: INPUT_LIMITS.scrollPx },
     deltaY: { type: 'integer', minimum: -INPUT_LIMITS.scrollPx, maximum: INPUT_LIMITS.scrollPx },
     button: { type: 'string', enum: ['left', 'right', 'middle'] },
   },
-  required: ['state', 'move', ...(controls.length > 1 ? ['withKey'] : []), 'then', 'seen', 'advance', 'expect'],
+  required: ['state', 'move', 'x', 'y', ...(controls.length > 1 ? ['withKey'] : []), 'then', 'seen', 'advance', 'expect'],
 });
 
 const replySchema = z.strictObject({

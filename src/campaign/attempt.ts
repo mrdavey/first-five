@@ -455,7 +455,10 @@ export async function playAttempt(
         if (invalidDecisions >= (progression ? 4 : MAX_INVALID_DECISIONS) || attempt.decisions >= limits.maxDecisionsPerAttempt) {
           throw new Error('Invalid play decision. ' + rejectedDecision);
         }
-        correction = 'Your previous reply was invalid. Use only the specified fields and one allowed input on this fresh frame.';
+        correction = progression
+          ? 'Your previous reply was invalid. ' + rejectedDecision +
+            ' Choose one input from this fresh frame. Use the current target ID if listed. Wait if the position is unclear.'
+          : 'Your previous reply was invalid. Use only the specified fields and one allowed input on this fresh frame.';
         terminal = undefined;
         failure = 'browser-error';
         frame = await capture();

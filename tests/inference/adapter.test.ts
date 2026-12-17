@@ -1130,3 +1130,100 @@ test('text opt-out forces local planning and prevents Decision 2 and cloud inves
     allowCloudText: false, input: { frames: [] } }), /text sharing/);
   assert.ok(log.modelParams.every(p => p.mode === 'only_on_device' || !p.onDeviceParams));
 });
+
+test('adaptive cloud review resolves model-selected canvas IDs on the current frame and bounds free clicks', async () => {
+  const log = newLog();
+  const model = fakeModel({ source: 'in_cloud', reply: {
+    state: 'menu', move: 'target 2', seen: 'Choose a path', advance: false, then: 'observe', x: 0, y: 0,
+  } });
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer: model }, log) });
+  const request = playRequest(true);
+  request.route = 'decision-preferred';
+  request.input.progression = { controls: [], objective: 'Begin', memory: '', best: '' };
+  for (const x of [.2505, .81]) {
+    request.input.visibleControls = [
+      { source: 'image', label: '00:08', x: .1, y: .2 }, { source: 'image', label: 'Skip tutorial', x: .7, y: .6 },
+      { source: 'image', label: 'Play', x, y: .78 },
+    ];
+    const result = await adapter.generate(request);
+    assert.deepEqual(parseProgression(result.output, []).actions, [{ type: 'click', x, y: .78 }]);
+  }
+  const schema = progressionSchema([], false, 2);
+  assert.deepEqual(log.modelParams.at(-1)?.inCloudParams?.generationConfig,
+    { responseMimeType: 'application/json', responseJsonSchema: schema });
+  for (const axis of ['x', 'y'] as const) {
+    assert.ok(schema.required.includes(axis));
+    assert.deepEqual(schema.properties[axis], { type: 'number', minimum: 0, maximum: 1 });
+  }
+  request.input.visibleControls = request.input.visibleControls!.slice(1, 2);
+  const invalid = await adapter.generate(request);
+  assert.throws(() => parseProgression(invalid.output, []), /listed key/);
+  assert.deepEqual(log.modelParams.at(-1)?.inCloudParams?.generationConfig?.responseJsonSchema, progressionSchema([], false, 1));
+});
+
+test('missing y with no local model recovers from a fresh screenshot without dispatching a partial click', async () => {
+  const { playAttempt } = await import('../../src/campaign/attempt.ts');
+  const { RUN_EXAMPLES } = await import('../../src/contracts/examples.ts');
+  const log = newLog();
+  const malformed = fakeModel({ source: 'in_cloud', reply: {
+    state: 'menu', move: 'click', x: .12, then: 'observe', seen: 'Menu', advance: false,
+  } });
+  const retry = fakeModel({ source: 'in_cloud', reply: { state: 'menu', choice: 'target 2 Play' } });
+  const binding = fakeBinding({ prefer: malformed }, log);
+  const create = binding.createModel;
+  binding.createModel = (ai, params) => {
+    const model = create(ai, params);
+    const schema = params.inCloudParams?.generationConfig?.responseJsonSchema;
+    return schema?.properties && typeof schema.properties === 'object' && 'choice' in schema.properties ? retry : model;
+  };
+  const adapter = new FirebaseInferenceAdapter({ config, binding });
+  const run = structuredClone(RUN_EXAMPLES.setup);
+  run.input = { gameUrl: 'https://game.example', allowCloudFrames: true, allowCloudText: true,
+    mode: 'progression', decisionIntervalMs: 500 };
+  const scenario = { id: 'scenario_canvas', kind: 'discovery', description: 'Begin', observableOutcome: 'Enter play.' } as const;
+  run.scenarios = [scenario];
+  let capture = 0;
+  const result = await playAttempt({
+    async openAttempt() {},
+    async capture(attemptId) {
+      capture++;
+      return {
+        observation: { id: `observation_${capture}`, frameId: `evidence_${capture}`, width: 640, height: 480, capturedAt: new Date().toISOString() },
+        evidence: { id: `evidence_${capture}`, kind: 'frame', attemptId, mimeType: 'image/png' },
+        visibleControls: [{ source: 'image', label: 'Skip tutorial', x: .3, y: .9 },
+          { source: 'image', label: 'Play', x: capture === 1 ? .12 : .71, y: capture === 1 ? .8 : .43 }],
+        image: { mimeType: 'image/png', base64: capture === 1 ? 'AAAA' : 'AABB' },
+      };
+    },
+    async execute({ actionId }) {
+      return { actionId, result: 'applied', startedAt: new Date().toISOString(), videoOffsetMs: 15, observationToInputMs: 15 };
+    },
+    async closeAttempt() { return null; },
+  }, adapter, run, scenario, { id: 'attempt_canvas', scenarioId: scenario.id, startedAt: new Date().toISOString(),
+    observations: [], events: [], evidence: [], decisions: 0 }, { ...run.limits, maxDecisionsPerAttempt: 2 },
+  { signal: new AbortController().signal });
+  assert.equal(result.lastInvalidDecision?.reason, 'Invalid or missing field: y.');
+  assert.equal(result.recoveredReplies, 1);
+  assert.deepEqual(result.events.map(event => event.action), [{ type: 'click', x: .71, y: .43 }]);
+  assert.equal(result.events[0]?.beforeObservationId, 'observation_2');
+  assert.equal(result.events[0]?.inference.source, 'cloud');
+  assert.equal(retry.calls[0]?.parts.at(-1)?.inlineData?.data, 'AABB');
+  assert.doesNotMatch(JSON.stringify(log.modelParams.at(-1)?.inCloudParams?.generationConfig), /"point"/);
+});
+
+test('a canvas without measured targets requires both whole-percent axes on shared recovery and respects opt-out', async () => {
+  const log = newLog();
+  const visual = fakeModel({ source: 'in_cloud', reply: { state: 'playing', choice: 'point', x: 72, y: 28 } });
+  const adapter = new FirebaseInferenceAdapter({ config, binding: fakeBinding({ prefer: visual }, log) });
+  const request = playRequest(true);
+  request.input.progression = { controls: [], objective: 'Reach the flag', memory: '', best: '' };
+  request.input.afterInvalidDecision = true;
+  await assert.rejects(adapter.generate({ ...request, allowCloudFrames: false }), /unavailable/);
+  await assert.rejects(adapter.generate({ ...request, allowCloudText: false }), /unavailable/);
+  assert.equal(visual.calls.length, 0);
+  const output = await adapter.generate(request);
+  assert.deepEqual(parseProgression(output.output, []).actions, [{ type: 'click', x: .72, y: .28 }]);
+  assert.deepEqual(log.modelParams[0]?.inCloudParams?.generationConfig?.responseJsonSchema.required, ['state', 'choice', 'x', 'y']);
+  visual.generateContent = fakeModel({ source: 'in_cloud', reply: { state: 'playing', choice: 'point', x: 71 } }).generateContent;
+  await assert.rejects(adapter.generate(request), /Invalid compact play input/);
+});

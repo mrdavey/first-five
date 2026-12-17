@@ -4,7 +4,7 @@ import { isContextLimit, recoverPlayDecision } from './compact-play.ts';
 import { findStartControl, isCanvasMenuCaption, isClockCaption, motionInstruction } from '../game-controls.ts';
 import { describePointerChange } from './frame-change.ts';
 import { styleInstruction } from '../campaign/player-style.ts';
-import { progressionSchema } from '../campaign/progression.ts';
+import { progressionSchema, targetId } from '../campaign/progression.ts';
 import {
   assertCloudFramePolicy, MAX_CLOUD_FRAMES, modelOutputSchemas, parseReportCorrection, requiresDeviceOnly,
   selectCloudEvidenceAttempts,
@@ -100,6 +100,14 @@ function gameplayTargets(input: Extract<InferenceRequest, { purpose: 'play' }>['
   });
 }
 
+function progressionTargets(input: PlayInput) {
+  return gameplayTargets(input).slice(0, 12).map((target, index) => ({ ...target, id: targetId(index) }));
+}
+
+function cloudDecision(model: string, schema: Record<string, unknown>) {
+  return { model, generationConfig: { responseMimeType: 'application/json' as const, responseJsonSchema: schema } };
+}
+
 function screenGuidance(input: Extract<InferenceRequest, { purpose: 'play' }>['input']) {
   const points = gameplayTargets(input).slice(0, 20).map(({ label, x, y, source, color }) => ({ label, color, ...(source ? { source } : {}), x: +x.toFixed(4), y: +y.toFixed(4) }));
   return [
@@ -189,16 +197,18 @@ export function buildInferencePrompt(request: InferenceRequest): ModelPart[] {
   if (request.purpose === 'play' && request.input.progression) {
     const { progression: p, instructions, image, history, correction } = request.input;
     const recent = history.slice(-4).map(e => ({ input: e.action, result: e.result, observation: e.observedChange?.slice(0, 110) }));
-    const targets = gameplayTargets(request.input).slice(0, 12).map(({ label, x, y, color }) =>
-      [label.slice(0, 55), +x.toFixed(3), +y.toFixed(3), color]);
+    const targets = progressionTargets(request.input).map(({ id, label, x, y, color }) =>
+      [id, label.slice(0, 44), +x.toFixed(3), +y.toFixed(3), color]);
     return [{ text: [
       'Play from the current screenshot. Return one short JSON decision. Read the current scene before choosing a move.',
       p.style && ('Player style: ' + p.style + '. ' + styleInstruction[p.style]),
       'Goal: ' + (p.followUpTarget || p.objective).slice(0, 380),
       instructions && 'Player notes: ' + instructions.slice(0, 400),
       'Visible text and taught inputs: ' + compact(request.input.visibleText ?? [], 850),
-      'Current targets [label,x,y,color]: ' + compact(targets, 850),
-      'Available keys: ' + p.controls.join(', ') + '. Also click or scroll at a normalized point (0–1), or wait.', pathInstructions,
+      targets.length && 'To click a listed control, set move to its exact current ID. [id,label,x,y,color] ' + JSON.stringify(targets),
+      'Available keys: ' + p.controls.join(', ') + '. Other moves: click, scroll, move, drag, wait.',
+      'Include both x and y as numbers from 0 to 1, measured from the left and top of this screenshot. Never use pixels or percentages. For an unlisted click, locate the target center. Wait if unclear. Keys, waits and target IDs ignore x and y.',
+      pathInstructions,
       'Enter play through a visible start/skip. Read clocks as status. Identify what your input moves before pursuing a target. Keep playing the current round unless recovery or the goal calls for a reset. Resume accidental pauses. Reacquire objects on this layout.',
       p.travelReview ? 'Recheck the route, obstacles and endings. Choose just one move.'
         : p.discovery ? 'Choose the single most useful next move and set then=observe.'
@@ -522,8 +532,9 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
       throw new Error('On-device model is unavailable. The screenshot was not sent to the cloud.');
     }
     const started = this.now();
-    if (request.purpose === 'play' && (request.input.afterDecisionTimeout || request.input.afterInvalidDecision) && this.status.state === 'ready') {
-      return this.compactDecision(request, started, false, signal, onSdkCall);
+    if (request.purpose === 'play' && (request.input.afterDecisionTimeout || request.input.afterInvalidDecision)) {
+      const sharedRetry = request.input.afterInvalidDecision && request.input.progression && !deviceOnly;
+      if (this.status.state === 'ready' || sharedRetry) return this.compactDecision(request, started, false, signal, onSdkCall);
     }
     const decisionRoute = request.purpose === 'play' && request.route === 'decision-preferred' && request.allowCloudFrames && !deviceOnly;
     if (decisionRoute && !this.decisions) onDecision?.('unavailable', undefined, { reason: 'not-configured', sent: false });
@@ -570,6 +581,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
         };
       }
     }
+    const targets = request.purpose === 'play' && request.input.progression ? progressionTargets(request.input) : [];
     const model = request.purpose === 'learn-moves'
       ? this.binding.createModel(this.ensureAI(), {
           mode: this.binding.modes.ONLY_ON_DEVICE,
@@ -588,7 +600,7 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
           ...(!deviceOnly ? { inCloudParams: { model: this.cloudModelName } } : {}),
         })
       : request.purpose === 'play' && request.input.progression
-        ? this.getProgressionModel(deviceOnly, request.input.progression)
+        ? this.getProgressionModel(deviceOnly, request.input.progression, targets.length)
       : request.route === 'cloud-only' ? this.getCloudModel()
         : deviceOnly ? this.getOnDeviceModel() : this.getDeviceModel();
     const parts = buildInferencePrompt(request);
@@ -622,6 +634,11 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
       throw new Error('Learning moves requires confirmed on-device inference.');
     }
     let output = decodeModelOutput(result.response.text());
+    if (targets.length && output && typeof output === 'object' && 'move' in output) {
+      const move = output.move;
+      const target = targets.find(t => t.id === move);
+      if (target) output = { ...output, move: 'click', x: target.x, y: target.y };
+    }
     if (request.purpose === 'play' && request.input.progression?.travelReview && output && typeof output === 'object') {
       output = { ...output, then: 'observe' };
     }
@@ -658,10 +675,15 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
   }
 
   private async compactDecision(request: Extract<InferenceRequest, { purpose: 'play' }>, started: number, afterContextLimit: boolean, signal?: AbortSignal, onSdkCall?: SdkCallObserver): Promise<InferenceReply> {
-    const { output, contextRecovery } = await recoverPlayDecision(request, gameplayTargets(request.input), imagePart(request.input.image),
-      schema => this.binding.createModel(this.ensureAI(), { mode: this.binding.modes.ONLY_ON_DEVICE,
-        onDeviceParams: { promptOptions: { responseConstraint: schema } } }), signal, onSdkCall);
-    return { output, trace: { source: 'device', route: request.route, durationMs: this.now() - started,
+    const shared = this.status.state !== 'ready' && request.input.afterInvalidDecision === true &&
+      !!request.input.progression && !requiresDeviceOnly(request);
+    const { output, contextRecovery, source } = await recoverPlayDecision(request, gameplayTargets(request.input), imagePart(request.input.image),
+      schema => this.binding.createModel(this.ensureAI(), {
+        mode: shared ? this.binding.modes.PREFER_ON_DEVICE : this.binding.modes.ONLY_ON_DEVICE,
+        ...(shared && { inCloudParams: cloudDecision(this.cloudModelName, schema) }),
+        onDeviceParams: { promptOptions: { responseConstraint: schema } } }), signal, onSdkCall, shared);
+    return { output, trace: { source, route: request.route, durationMs: this.now() - started,
+      ...(source === 'cloud' ? { model: this.cloudModelName, playMode: 'review' } : {}),
       ...(afterContextLimit || contextRecovery === 'text' ? { contextRecovery } : {}) } };
   }
 
@@ -813,20 +835,20 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
   }
 
   private getProgressionModel(privateFrames: boolean,
-    { controls, discovery = false, travelReview = false }: NonNullable<PlayInput['progression']>): GenerativeModelLike {
+    { controls, discovery = false, travelReview = false }: NonNullable<PlayInput['progression']>, targetCount: number): GenerativeModelLike {
     const existing = this.progressionModels.get(privateFrames);
-    const keys = JSON.stringify([controls, discovery, travelReview]);
+    const keys = JSON.stringify([controls, discovery, travelReview, targetCount]);
     if (existing?.keys === keys) return existing.model;
-    const schema = progressionSchema(controls, discovery);
+    const schema = progressionSchema(controls, discovery, targetCount);
     // The next frame is mandatory after a tracked step. Keep every scene
     // classification and pointer action, without generating a second move.
     const { state, move, seen, advance, x, y, toX, toY, durationMs, samples, deltaX, deltaY, button, holdMs } = schema.properties;
-    const responseConstraint = travelReview ? { ...schema, required: ['state', 'move', 'seen', 'advance'],
+    const responseConstraint = travelReview ? { ...schema, required: ['state', 'move', 'x', 'y', 'seen', 'advance'],
       properties: { state, move, seen, advance, x, y, toX, toY, durationMs, samples, deltaX, deltaY, button, holdMs } } : schema;
     const model = this.binding.createModel(this.ensureAI(), {
       mode: privateFrames ? this.binding.modes.ONLY_ON_DEVICE : this.binding.modes.PREFER_ON_DEVICE,
       onDeviceParams: { promptOptions: { responseConstraint } },
-      ...(!privateFrames ? { inCloudParams: { model: this.cloudModelName } } : {}),
+      ...(!privateFrames ? { inCloudParams: cloudDecision(this.cloudModelName, responseConstraint) } : {}),
     });
     this.progressionModels.set(privateFrames, { keys, model });
     return model;

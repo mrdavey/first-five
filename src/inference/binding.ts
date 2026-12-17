@@ -67,7 +67,8 @@ export async function callModel(model: GenerativeModelLike, parts: ModelPart[], 
 export interface HybridParamsLike {
   mode: string;
   onDeviceParams?: { createOptions?: Record<string, unknown>; promptOptions?: Record<string, unknown> };
-  inCloudParams?: { model: string; systemInstruction?: string };
+  inCloudParams?: { model: string; systemInstruction?: string;
+    generationConfig?: { responseMimeType: 'application/json'; responseJsonSchema: Record<string, unknown> } };
 }
 
 /**
