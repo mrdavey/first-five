@@ -72,8 +72,11 @@ export function readVisibleResult(): Observation['result'] {
   }
   const scoreLabel = /\b(?:final score|your score|total score)\s*[:=·]?\s*([−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?!\w|[.,:]\d)/i;
   function scoreOf(summary: string, allowPoints: boolean) {
+    // Flattened adjacent counters can put a signed adjustment right before
+    // “points”. Only an explicit score label resolves that ambiguity.
+    const adjacent = /\d\s+[+−-]?[\d,]+(?:\.\d+)?\s+points\b/i.test(summary);
     const number = summary.match(scoreLabel)?.[1]
-      ?? (allowPoints ? summary.match(/(?:^|\s)([−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s+points\b/i)?.[1] : undefined);
+      ?? (allowPoints && !adjacent ? summary.match(/(?:^|\s)([−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s+points\b/i)?.[1] : undefined);
     const score = number === undefined ? undefined : Number(number.replaceAll(',', '').replace('−', '-'));
     return score !== undefined && Math.abs(score) <= Number.MAX_SAFE_INTEGER ? { score } : {};
   }
@@ -125,6 +128,9 @@ export function resultFromCanvas(captions: readonly VisibleControl[]): Observati
 
 /** Executed in the game page. Only expose captions rendered at reachable points. */
 export function readGameInterface() {
+  // Sample on the page's clock in the same task as the visible text. Screenshot
+  // encoding and the return trip to the runner can vary between frames.
+  const renderedAtMs = performance.timeOrigin + performance.now();
   const controls: VisibleControl[] = [];
   function pointInView(rect: DOMRect, element: Element) {
     if (rect.width <= 0 || rect.height <= 0 || rect.right <= 0 || rect.bottom <= 0 ||
@@ -156,7 +162,14 @@ export function readGameInterface() {
     }
     label = label.trim().replace(/\s+/g, ' ').slice(0, 80);
     if (label) controls.push({ label, ...point });
-    if (controls.length === 16) break;
+    if (controls.length === 48) break;
+  }
+  // A grid of options can crowd the confirmation button out of the
+  // player's first twelve choices. Preserve its actual point and label.
+  if (controls.length > 12) {
+    const confirm = controls.findIndex(c => /\b(?:enter|return|confirm|continue|proceed|ready|start|play|next)\b/i.test(c.label));
+    if (confirm >= 12) controls.splice(11, 0, ...controls.splice(confirm, 1));
+    controls.length = Math.min(controls.length, 16);
   }
   const hasCanvas = Array.from(document.querySelectorAll('canvas')).some(canvas => {
     const rect = canvas.getBoundingClientRect();
@@ -177,5 +190,5 @@ export function readGameInterface() {
     if (rects.length && rects.every(rect => rect.left >= 0 && rect.right <= innerWidth &&
         rect.top >= 0 && rect.bottom <= innerHeight && pointInView(rect, parent))) text.push(value.slice(0, 240));
   }
-  return { controls, hasCanvas, text };
+  return { controls, hasCanvas, text, renderedAtMs };
 }

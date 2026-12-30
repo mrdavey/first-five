@@ -10,6 +10,8 @@ test('batches bounded gameplay controls and returns to the model at menus, waits
   assert.equal(parse('ArrowRight', 'Space').actions.length, 2);
   assert.equal(parse('ArrowRight', 'Space', 'menu').actions.length, 1);
   assert.equal(parse('click').actions.length, 1);
+  assert.deepEqual(parse('wait', 'observe', 'loading').actions, [{ type: 'wait', durationMs: 2000 }]);
+  assert.deepEqual(parse('wait').actions, [{ type: 'wait', durationMs: 400 }]);
   assert.equal(parse('ArrowRight', 'Enter').actions.length, 1);
   assert.throws(() => parse('ArrowRight', 'click'));
   for (const invalid of ['Control+L', 'Space 5000', 'click 1.5 0', 'wait>wait>wait>wait']) {
@@ -52,6 +54,20 @@ test('a changing HUD keeps a stalled game running and gives the player chances t
   assert.ok(!outcomes.includes('frozen'));
   for (let i = 1; i <= 22; i++) assert.notEqual(watch.observe(0, true, key, 80_000 + i * 2000), 'frozen');
   assert.equal(watch.observe(0, true, key, 126_000), 'frozen');
+});
+
+test('a stationary travel redirect cannot hide a changed frame or delay a real freeze', () => {
+  const key = { type: 'key', key: 'ArrowLeft' } as const;
+  for (const movingHud of [true, false]) {
+    const watch = new ProgressWatch(0);
+    for (let i = 1; i <= 32; i++) {
+      const changed = movingHud && i % 2 === 0;
+      const status = watch.observe(changed ? 0.001 : 0, !changed, key, i * 3000, key.key);
+      if (i === 2) assert.equal(status, 'redirect');
+      if (movingHud) assert.notEqual(status, 'frozen');
+      else if (i === 16) assert.equal(status, 'frozen');
+    }
+  }
 });
 
 test('progression honors known pointer-only games and remapped bindings', async () => {

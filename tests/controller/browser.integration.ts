@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { PNG } from 'pngjs';
 import type { Browser, Page } from 'playwright';
 import { createServer as createViteServer } from 'vite';
 import type { ViteDevServer } from 'vite';
@@ -12,7 +16,10 @@ import { DEMONSTRATION_EXAMPLE, RUN_EXAMPLES } from '../../src/contracts/example
 import { launchController } from '../../src/runner/launcher.ts';
 import { LocalRunStore } from '../../src/runner/storage.ts';
 import type { FakeInferenceState } from '../e2e/fake-inference.ts';
-import type { AttemptRecord, RunRecord, ScenarioId } from '../../src/contracts/index.ts';
+import {
+  summarizeEvidence, verifyEvidenceBundle,
+  type AttemptRecord, type EvidenceBundle, type RunRecord, type ScenarioId,
+} from '../../src/contracts/index.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -163,6 +170,19 @@ before(async () => {
         configureServer(server) {
           // Register before Vite's SPA HTML fallback so same-origin `/media/...`
           // serves real PNG frames and HTTP 206 Range-seekable WebM video.
+          server.middlewares.use('/beacon', (_req, res) => {
+            res.writeHead(200, { 'Content-Type': 'text/html', 'X-Game-Version': 'beacon-v1' });
+            res.end(`<!doctype html><p>The beacon panel is visible.</p>
+              <button style="position:absolute;left:55%;top:40%;width:20%;height:10%">Activate</button>
+              <script>document.querySelector('button').onclick = () => {
+                document.querySelector('p').textContent = 'The panel changes from inactive to active after an applied input.';
+              }</script>`);
+          });
+          server.middlewares.use('/decision-game', (_req, res) => {
+            res.setHeader('Content-Type', 'text/html');
+            res.end(`<!doctype html><body>Press ArrowLeft to move left. Press ArrowRight to move right.
+              <script>onkeydown = e => document.body.style.background = e.key === 'ArrowLeft' ? '#eee' : '#ccc'</script>`);
+          });
           server.middlewares.use('/media/', (req, res) => {
             const urlPath = req.url ?? '/';
             if (urlPath.includes('_before')) {
@@ -226,6 +246,86 @@ after(async () => {
   if (browser) await browser.close().catch(() => {});
   if (viteServer) await viteServer.close().catch(() => {});
   if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+});
+
+test('Firebase rejects unavailable private play, recovers on retry and never sends a private frame after losing Chrome AI', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const sent: string[] = [];
+  await page.route('**/*', route => {
+    const request = route.request();
+    if (request.url().startsWith(controllerBaseUrl)) return route.continue();
+    sent.push(request.postData() ?? request.url());
+    return route.fulfill({ json: { candidates: [{ content: { role: 'model', parts: [{ text: '{"ok":true}' }] } }] } });
+  });
+  await page.goto(controllerBaseUrl);
+  const result = await page.evaluate(async (url) => {
+    const { FirebaseInferenceAdapter } = await import(url) as typeof import('../../src/inference/index.ts');
+    const adapter = new FirebaseInferenceAdapter({
+      config: { apiKey: 'placeholder', projectId: 'demo', appId: 'demo', authDomain: 'demo.firebaseapp.com' },
+    });
+    const native = (value: unknown) => Object.defineProperty(window, 'LanguageModel', { configurable: true, value });
+    const prepare = async () => (await adapter.prepareDevice(() => {})).state;
+    const play = (allowCloudFrames: boolean) => adapter.generate({
+      purpose: 'play', route: 'device-preferred', allowCloudFrames,
+      input: {
+        scenario: { description: 'Move right', observableOutcome: 'Tile moves right.' },
+        image: { mimeType: 'image/png', base64: btoa(allowCloudFrames ? 'shared-frame' : 'private-frame') },
+        history: [],
+      },
+    }).then(reply => reply.trace.source, () => 'blocked');
+    native(undefined);
+    const missing = await prepare();
+    let available = false;
+    native({
+      availability: async () => available ? 'available' : 'unavailable',
+      create: async () => { throw Error('No download expected'); },
+    });
+    const unavailable = await prepare();
+    const privateStart = await play(false);
+    available = true;
+    const recovered = await prepare();
+    native(undefined);
+    const interrupted = await play(false);
+    const shared = await play(true);
+    return { missing, unavailable, privateStart, recovered, interrupted, shared };
+  }, '/src/inference/index.ts');
+  assert.deepEqual(result, {
+    missing: 'failed', unavailable: 'failed', privateStart: 'blocked', recovered: 'ready', interrupted: 'blocked', shared: 'cloud',
+  });
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0]!.includes(Buffer.from('shared-frame').toString('base64')));
+  assert.ok(!sent[0]!.includes(Buffer.from('private-frame').toString('base64')));
+});
+
+test('Stop cancels the native Chrome download and retry releases the setup session', { timeout: 20_000 }, async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.goto(controllerBaseUrl);
+  const result = await page.evaluate(async url => {
+    const { FirebaseInferenceAdapter } = await import(url) as typeof import('../../src/inference/index.ts');
+    const adapter = new FirebaseInferenceAdapter({
+      config: { apiKey: 'placeholder', projectId: 'demo', appId: 'demo', authDomain: 'demo.firebaseapp.com' },
+    });
+    const stop = new AbortController();
+    let nativeStopped = false;
+    let released = false;
+    Object.defineProperty(window, 'LanguageModel', { configurable: true, value: {
+      availability: async () => 'downloadable',
+      async create({ signal }: { signal: AbortSignal }) {
+        if (!stop.signal.aborted) {
+          stop.abort();
+          nativeStopped = signal?.aborted;
+        }
+        signal.throwIfAborted();
+        return { destroy() { released = true; } };
+      },
+    } });
+    const cancelled = await adapter.prepareDevice(() => {}, stop.signal);
+    const retry = await adapter.prepareDevice(() => {}, new AbortController().signal);
+    return { nativeStopped, stopped: cancelled.state, retry: retry.state, released };
+  }, '/src/inference/index.ts');
+  assert.deepEqual(result, { nativeStopped: true, stopped: 'failed', retry: 'ready', released: true });
 });
 
 test('overlapping Firebase prompts keep independent Chrome model sessions', { timeout: 20_000 }, async () => {
@@ -450,7 +550,24 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       assert.equal(await page.getByTestId('attempts-section').count(), 0);
       assert.equal(await page.getByLabel('Scenarios', { exact: true }).isVisible(), false);
       assert.match(await page.locator('summary').first().innerText(), /20 scenarios/);
+      // The white setup heading needs the dark hero behind it, even when artwork fails to load.
+      const hero = await page.locator('main').boundingBox();
+      assert.ok(hero);
+      const setupImage = PNG.sync.read(await page.screenshot());
+      const heroPixel = (Math.floor(hero.y + 24) * setupImage.width + Math.floor(hero.x + 24)) * 4;
+      assert.ok((setupImage.data[heroPixel] ?? 255) < 100 && (setupImage.data[heroPixel + 1] ?? 255) < 120,
+        'Setup hero has a dark backdrop for its light heading');
       if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, 'setup.png') });
+      await page.setViewportSize({ width: 375, height: 812 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'Setup fits a narrow screen');
+      const mobileHeader = await page.locator('header').evaluate(el => {
+        const mark = el.querySelector('.ff-mark')!.getBoundingClientRect();
+        const actions = el.querySelector('.ff-actions')!.getBoundingClientRect();
+        return Math.min(mark.left, innerWidth - actions.right);
+      });
+      assert.ok(mobileHeader >= 12, 'Narrow header keeps the mark and controls clear of the viewport edges');
+      if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, 'setup-mobile.png') });
+      await page.setViewportSize({ width: 1280, height: 840 });
 
       // Verify invalid URL validation rejects bad input before calling PlaytestService.
       const urlInput = page.getByLabel('Game URL');
@@ -458,6 +575,11 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       await page.getByTestId('playtest-button').click();
       await page.getByTestId('form-error').waitFor({ state: 'visible' });
       assert.match(await page.getByTestId('form-error').innerText(), /HTTP or HTTPS game URL/i);
+      assert.equal(await urlInput.getAttribute('aria-invalid'), 'true');
+      assert.equal(await urlInput.getAttribute('aria-describedby'), await page.getByTestId('form-error').getAttribute('id'));
+      await urlInput.fill('https://example.org/');
+      assert.equal(await urlInput.getAttribute('aria-invalid'), 'false');
+      assert.equal(await urlInput.getAttribute('aria-describedby'), null, 'Correcting the URL clears the stale error association');
 
       // Verify default cloud frame privacy disclosure BEFORE Playtest.
       const disclosureText = await page.getByTestId('cloud-frame-disclosure').innerText();
@@ -574,7 +696,13 @@ test('desktop and narrow layouts render cleanly and support keyboard Playtest, f
       await page.getByRole('button', { name: 'Metrics', exact: true }).tap();
       await page.getByRole('heading', { name: 'Compute' }).waitFor();
       assert.equal(await page.getByRole('table', { name: 'Model requests by purpose' }).isVisible(), true);
+      await page.getByText('Input timing by source', { exact: true }).press('Enter');
+      const sources = page.getByRole('table', { name: /Scored play, from screenshot/ });
+      assert.ok(await sources.locator('tbody tr').count() > 0, 'Saved scored inputs populate the timing table');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.setViewportSize({ width: 1280, height: 840 });
+      assert.equal(await sources.evaluate(el => el.scrollWidth <= el.parentElement!.clientWidth), true);
+      await page.setViewportSize({ width: 375, height: 812 });
       await page.getByRole('button', { name: 'Overview', exact: true }).tap();
       await page.setViewportSize({ width: 1280, height: 840 });
       const lead = await page.getByTestId('select-finding-1').boundingBox();
@@ -739,6 +867,7 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
                   ...examples.setup,
                   id: 'run_local_blocked',
                   phase: 'failed',
+                  metrics: { partial: false, requests: {}, computeSamples: 1, recentCompute: [], availableBytes: 850_000_000 },
                   input: {
                     gameUrl: input.gameUrl,
                     allowCloudFrames: false,
@@ -876,6 +1005,8 @@ test('exercises Stop cancellation, strict local-only unavailability, cloud fallb
       const setupAlert = page.getByTestId('failure-retry-banner');
       await setupAlert.waitFor({ state: 'visible' });
       assert.match(await setupAlert.innerText(), /screenshot was not sent to the cloud/i);
+      assert.match(await setupAlert.innerText(), /22 GB/);
+      assert.ok(await setupAlert.evaluate(el => el.scrollWidth <= el.clientWidth));
       assert.equal(await page.getByLabel('Game URL').inputValue(), 'http://localhost:4173/tap-a');
       assert.equal(await page.getByLabel('Share selected game frames with Cloud Gemini').isChecked(), false);
       assert.ok(await page.getByRole('button', { name: 'Start playtest' }).isEnabled());
@@ -1140,7 +1271,7 @@ test('manage history selects, confirms and permanently deletes runs on desktop a
         await confirmation.getByRole('button', { name: 'Delete 2 runs' }).click();
         await history.getByText('Deleted 2 runs.').waitFor();
         await page.keyboard.press('Escape');
-        await page.getByRole('heading', { name: width === 375 ? 'Playtest report' : 'Start a playtest' }).waitFor();
+        await page.getByRole('heading', { name: width === 375 ? 'Playtest report' : 'New playtest' }).waitFor();
         await page.reload();
         await page.getByLabel('Recent runs').selectOption(ids[2]);
         await manage.click();
@@ -1191,4 +1322,311 @@ test('run history shows loading, retries an unavailable store, and keeps selecti
     await page.getByLabel('Recent runs').selectOption(RUN_EXAMPLES.completed.id);
     await page.getByRole('heading', { name: 'Playtest report' }).waitFor();
   } finally { await page.close(); }
+});
+
+test('Decision 2 settings disclose the selected rate and private play removes the cloud selector', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, hasTouch: true });
+  try {
+    const sample = structuredClone(RUN_EXAMPLES.completed);
+    sample.metrics = { partial: false, computeSamples: 0, recentCompute: [], requests: {},
+      decisions: { selected: 2, review: 1, unavailable: 1, inputTokens: 12345, metered: 3 } };
+    await page.addInitScript(run => {
+      window.__firstFiveController = { service: {
+        decisionsEnabled: true,
+        async start(input) {
+          return { ...run, input: { ...run.input, decisionIntervalMs: input.decisionIntervalMs } };
+        },
+        async retryReport() { throw Error('Unexpected retry'); },
+      } };
+    }, sample);
+    await page.goto(controllerBaseUrl);
+    const disclosure = page.getByTestId('cloud-frame-disclosure');
+    await disclosure.waitFor();
+    assert.match(await disclosure.innerText(), /two screenshots/);
+    await page.locator('summary').filter({ hasText: 'Frame sharing' }).press('Enter');
+    const interval = page.getByRole('combobox', { name: 'Gemini Decision 2' });
+    assert.equal(await interval.inputValue(), '500');
+    await page.getByLabel('Share selected game frames with Cloud Gemini').press('Tab');
+    assert.ok(await interval.evaluate(el => el === document.activeElement));
+    await interval.selectOption('off');
+    assert.match(await disclosure.innerText(), /fallback play/);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await interval.selectOption('1000');
+    assert.match(await disclosure.innerText(), /one screenshot/);
+    const sharing = page.getByLabel('Share selected game frames with Cloud Gemini');
+    await sharing.tap();
+    assert.equal(await interval.count(), 0);
+    assert.match(await disclosure.innerText(), /stay on this device/);
+    await sharing.tap();
+    assert.equal(await interval.inputValue(), '1000');
+    assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+    await page.getByLabel('Game URL').fill('https://example.org/game');
+    await page.getByTestId('playtest-button').press('Enter');
+    await page.getByRole('button', { name: 'Metrics', exact: true }).tap();
+    await page.locator('summary').filter({ hasText: 'Gemini Decision 2' }).press('Enter');
+    await page.getByText('US$0.0012').waitFor();
+    assert.ok(await page.getByText(/3 of 4 requests/).isVisible());
+    assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+  } finally { await page.close(); }
+});
+
+test('Decision 2 steers a Chrome game from successive frames through the trusted bridge', async t => {
+  const frames: string[] = [];
+  const fake = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/decisions');
+    const { input, questions } = JSON.parse(String(init.body));
+    frames.push(input[1].data);
+    const direction = frames.length === 1 ? 'ArrowLeft' : 'ArrowRight';
+    const choice = Object.keys(questions.next_action.criteria).find(key => questions.next_action.criteria[key] === 'Press ' + direction);
+    return Response.json({ answers: {
+      next_action: { type: 'choice', choice, confidence: 0.9 },
+      scene: { type: 'choice', choice: 'playing', confidence: 0.95 },
+    }, usage: { total_input_tokens: 800 } });
+  });
+  const session = await launchController({ controllerUrl: controllerBaseUrl, root: path.join(tempDir, 'decisions'),
+    headless: true, decisionsApiKey: 'test-credential' });
+  fake.mock.restore();
+  try {
+    const saved = await session.page.evaluate(async ({ root, run }) => {
+      const { playAttempt } = await import(root + 'src/campaign/attempt.ts') as typeof import('../../src/campaign/attempt.ts');
+      const { getDefaultBridgeClient } = await import(root + 'src/controller/bridge.ts') as typeof import('../../src/controller/bridge.ts');
+      const { withRunMetrics } = await import(root + 'src/controller/metrics.ts') as typeof import('../../src/controller/metrics.ts');
+      const { FirebaseInferenceAdapter } = await import(root + 'src/inference/adapter.ts') as typeof import('../../src/inference/adapter.ts');
+      const bridge = getDefaultBridgeClient()!;
+      const adapter = new FirebaseInferenceAdapter({ config: { apiKey: '', appId: '', projectId: '', authDomain: '' }, decisions: bridge });
+      const scenario = { id: 'scenario_keys', kind: 'discovery', description: 'Follow the directions', observableOutcome: 'The display changes' } as const;
+      run.scenarios = [scenario];
+      run.input = { mode: 'progression', allowCloudFrames: true, decisionIntervalMs: 500, gameUrl: root + 'decision-game' };
+      run.limits.maxDecisionsPerAttempt = 2;
+      return withRunMetrics(bridge, adapter, { signal: new AbortController().signal }, async (runner, inference, options) => {
+        const attempt = await playAttempt(runner, inference, run, scenario, {
+          id: 'attempt_keys', scenarioId: scenario.id, startedAt: new Date().toISOString(),
+          events: [], observations: [], evidence: [], decisions: 0,
+        }, run.limits, options);
+        const result = { ...run, attempts: [attempt] };
+        await runner.saveRun(result, null);
+        return result;
+      }, 'start');
+    }, { root: controllerBaseUrl, run: RUN_EXAMPLES.setup });
+    const attempt = saved.attempts[0]!;
+    assert.equal(attempt.outcome?.stopReason, 'decision-limit', attempt.outcome?.observedOutcome);
+    assert.deepEqual(attempt.events.map(e => e.action.type === 'key' && e.action.key), ['ArrowLeft', 'ArrowRight']);
+    assert.ok(attempt.events.every(e => e.result === 'applied' && e.afterObservationId && e.inference.playMode === 'decision'));
+    assert.equal(frames.length, 2);
+    assert.notEqual(frames[0], frames[1]);
+    assert.ok(Date.parse(attempt.observations[1]!.capturedAt) - Date.parse(attempt.observations[0]!.capturedAt) >= 475);
+    assert.equal(saved.metrics?.requests.play?.cloud, 2);
+    assert.deepEqual(saved.metrics?.decisions, { selected: 2, review: 0, unavailable: 0, metered: 2, inputTokens: 1600 });
+    assert.doesNotMatch(JSON.stringify(saved), /test-credential/);
+  } finally { await session.close(); }
+});
+
+test('portable tests reject invalid imports, isolate consent and retain evidence across conditions and retests', { timeout: 40_000 }, async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 840 }, hasTouch: true, reducedMotion: 'reduce' });
+  page.setDefaultTimeout(5_000);
+  const spec = { schema: 'TestSpec', version: 1, testId: 'overlay', revision: 1,
+    question: 'Can a player open Help?', milestones: [
+      { id: 'help', evidence: 'input-effect', condition: 'Help is open', visibleText: 'Help' },
+    ], hint: { conditionId: 'guided', afterMs: 0, text: 'Try the menu.' } };
+  const sample = structuredClone(RUN_EXAMPLES.setup);
+  sample.phase = 'completed';
+  sample.attempts = structuredClone(RUN_EXAMPLES.completed.attempts.filter(a => a.events.length));
+  for (const [i, attempt] of sample.attempts.entries()) {
+    const scenario = RUN_EXAMPLES.completed.scenarios.find(s => s.id === attempt.scenarioId)!;
+    sample.scenarios.push({ ...scenario, kind: 'scored', conditionId: i ? 'guided' : 'unaided' });
+    const [before, after] = attempt.observations;
+    Object.assign(before!, { playMs: 0, captions: ['Game screen'] });
+    Object.assign(after!, { playMs: 700, captions: ['Help', 'PRIVATE CAPTION'] });
+    attempt.trial = { startupMs: 250, elapsedMs: 950, startObservationId: before!.id, inputs: 1, milestones: [],
+      ...(i && { hint: { eligibleMs: 0, deliveredMs: 0 } }) };
+    attempt.events[0]!.videoOffsetMs = i ? 1600 : 700;
+  }
+  try {
+    await page.addInitScript(run => {
+      window.__firstFiveController = {
+        service: {
+          async start(input) {
+            if (!navigator.userActivation.isActive) throw Error('Lost user activation');
+            const { limits, ...settings } = input;
+            return { ...run, id: `run_${input.portable!.request.requestId}`,
+              input: { ...settings, allowCloudFrames: !!input.allowCloudFrames }, limits: { ...run.limits, ...limits } };
+          },
+          async retryReport() { throw Error('Unexpected retry'); },
+        },
+        evidence: { async evidenceUrl(_run, id) {
+          if (id.endsWith('repeat_video')) throw Error('Missing clip');
+          return '/media/' + id;
+        } },
+      };
+    }, sample);
+    await page.goto(controllerBaseUrl);
+    await page.getByRole('button', { name: 'Portable test' }).press('Enter');
+    const url = page.getByLabel('Game URL');
+    await url.fill('https://example.org/game?private=secret');
+    const upload = page.getByLabel('Import test');
+    const file = (content: string) => ({ name: 'test.json', mimeType: 'application/json', buffer: Buffer.from(content) });
+    await upload.setInputFiles(file('{"schema":1,"schema":2}'));
+    await page.getByRole('alert').filter({ hasText: 'Duplicate' }).waitFor();
+    assert.ok(await page.getByTestId('playtest-button').isDisabled());
+    await upload.setInputFiles(file(JSON.stringify(spec)));
+    await page.getByText(spec.question, { exact: true }).waitFor();
+    await page.locator('summary').filter({ hasText: 'Preview test' }).press('Enter');
+    const [testDownload] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download test' }).press('Enter')]);
+    assert.deepEqual(JSON.parse(readFileSync(await testDownload.path(), 'utf8')), spec);
+    await page.locator('summary').filter({ hasText: 'Preview test' }).press('Enter');
+    await page.getByRole('combobox', { name: 'Condition', exact: true }).selectOption('both');
+    await page.locator('summary').filter({ hasText: 'Play limits' }).press('Enter');
+    const plays = page.getByLabel('Plays per condition');
+    assert.equal(await plays.inputValue(), '5');
+    await plays.fill('1');
+    assert.match(await page.locator('summary').filter({ hasText: 'Play limits' }).innerText(), /2 plays/);
+    await page.setViewportSize({ width: 360, height: 800 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.getByTestId('playtest-button').press('Enter');
+    await page.getByRole('region', { name: 'Study results' }).waitFor();
+    for (const condition of ['unaided', 'guided']) {
+      const group = page.getByRole('region', { name: condition, exact: true });
+      await group.locator('summary').press('Enter');
+      await group.getByRole('button', { name: /Play 1/ }).press('Enter');
+      const replay = group.getByTestId('evidence-replay-panel');
+      const first = replay.getByTestId('replay-before-img');
+      await first.waitFor();
+      assert.equal(await first.getAttribute('src'), '/media/evidence_help' + (condition === 'guided' ? '_repeat' : '') + '_before');
+      if (condition === 'guided') {
+        await replay.getByText('Recording unavailable.').waitFor();
+        assert.equal(await page.getByTestId('replay-video').count(), 0);
+        assert.ok(await replay.getByTestId('replay-after-img').isVisible());
+      } else {
+        await replay.getByRole('button', { name: 'Go to input' }).press('Enter');
+        await page.waitForFunction(() => Math.abs((document.querySelector('video')?.currentTime ?? 0) - 0.7) < 0.1);
+      }
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
+    await page.locator('summary').filter({ hasText: 'Preview results' }).tap();
+    const [results] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download results' }).tap()]);
+    const json = readFileSync(await results.path(), 'utf8');
+    assert.doesNotMatch(json, /example\.org|private=secret|PRIVATE CAPTION/);
+    const bundle = JSON.parse(json);
+    assert.deepEqual(bundle.request.permissions, { cloudFrames: false, cloudText: false });
+    assert.equal(bundle.attempts.length, 2);
+    await page.getByRole('button', { name: 'Retest' }).tap();
+    await url.waitFor();
+    assert.ok(await url.evaluate(el => el === document.activeElement));
+    await url.fill('https://example.org/changed');
+    await page.getByLabel('Build label').fill('second');
+    await page.getByTestId('playtest-button').tap();
+    await page.locator('summary').filter({ hasText: 'Preview results' }).tap();
+    await page.getByRole('button', { name: 'Download results' }).waitFor();
+    const next = JSON.parse(await page.locator('pre:visible').innerText());
+    assert.equal(next.request.testDigest, bundle.request.testDigest);
+    assert.notEqual(next.request.requestId, bundle.request.requestId);
+    assert.equal(next.request.build.id, 'second');
+    await page.getByRole('button', { name: 'Retest' }).tap();
+    await page.locator('summary').filter({ hasText: 'Edit test' }).tap();
+    await page.getByLabel('Test JSON').fill(JSON.stringify({ ...spec, playerBrief: 'Try the controls.' }));
+    await page.getByText(/Revision 2/).waitFor();
+    await page.getByText('Directed play · Try the controls.', { exact: true }).waitFor();
+  } finally { await page.close(); }
+});
+
+test('disabling text prevents Decision 2 and follow-ups even when frame permission stays checked', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.addInitScript(() => {
+      window.__firstFiveController = { service: {
+        decisionsEnabled: true,
+        async start(input) {
+          sessionStorage.setItem('submitted', JSON.stringify(input));
+          throw Error('No local model');
+        },
+        async retryReport() { throw Error('Unexpected retry'); },
+      } };
+    });
+    await page.goto(controllerBaseUrl);
+    await page.getByLabel('Game URL').fill('https://example.org/game');
+    await page.locator('summary').filter({ hasText: 'Frame sharing' }).press('Enter');
+    await page.getByLabel('Share gameplay text with Cloud Gemini').press('Space');
+    assert.equal(await page.getByLabel('Gemini Decision 2').count(), 0);
+    assert.match(await page.getByTestId('cloud-frame-disclosure').innerText(), /On-device play only/);
+    await page.getByTestId('playtest-button').press('Enter');
+    await page.getByText('No local model').waitFor();
+    const submitted = await page.evaluate(() => JSON.parse(sessionStorage.getItem('submitted')!));
+    assert.equal(submitted.allowCloudText, false);
+    assert.equal(submitted.allowCloudFrames, true);
+    assert.equal(submitted.decisionIntervalMs, undefined);
+    assert.equal(submitted.limits.maxFollowUps, 0);
+  } finally { await page.close(); }
+});
+
+/** Replace fresh record IDs with their positions, preserving each citation's
+ * relationship to the applied input and both of its owned observations. */
+function portableOutcome(bundle: EvidenceBundle) {
+  return {
+    testDigest: bundle.request.testDigest, limits: bundle.request.limits, permissions: bundle.request.permissions,
+    results: summarizeEvidence(bundle),
+    trials: bundle.attempts.map(a => {
+      const frame = (id?: string) => a.observations.findIndex(o => o.id === id);
+      return {
+        conditionId: a.conditionId, stop: a.stopReason, decisions: a.decisions, inputs: a.inputs,
+        observations: a.observations.map(o => ({ captions: o.captions, build: o.gameVersion })),
+        actions: a.events.map(e => ({ action: e.action, result: e.result, source: e.source, decision: e.decisionNumber,
+          before: frame(e.beforeObservationId), after: frame(e.afterObservationId) })),
+        milestones: a.milestones.map(m => ({ id: m.id, quote: m.quote, observation: frame(m.observationId),
+          event: a.events.findIndex(e => e.id === m.eventId) })),
+      };
+    }),
+  };
+}
+
+test('private controller and CLI trials agree on effects, citations and input budgets in fresh stores', { timeout: 90_000 }, async () => {
+  const root = path.join(tempDir, 'portable-run');
+  const url = new URL('tests/e2e/boot.html', controllerBaseUrl);
+  const session = await launchController({ controllerUrl: url.href, root, headless: true });
+  try {
+    const { page } = session;
+    await page.getByRole('button', { name: 'Portable test' }).press('Enter');
+    await page.getByLabel('Game URL').fill(new URL('/beacon', controllerBaseUrl).href);
+    await page.locator('summary').filter({ hasText: 'Play limits' }).press('Enter');
+    await page.getByLabel('Plays per condition').fill('1');
+    await page.getByLabel('Inputs', { exact: true }).fill('1');
+    await page.getByTestId('playtest-button').press('Enter');
+    await page.getByRole('region', { name: 'Study results' }).waitFor();
+    await page.locator('summary').filter({ hasText: 'Preview results' }).press('Enter');
+    await page.getByRole('button', { name: 'Download results' }).waitFor();
+    const exported = JSON.parse(await page.locator('pre:visible').innerText());
+    const store = new LocalRunStore(path.join(root, 'runs'));
+    try {
+      const saved = await store.loadRun(exported.runId);
+      assert.equal(saved?.phase, 'completed');
+      assert.equal(saved.limits.maxInputsPerAttempt, 1);
+      assert.equal(saved.attempts.length, 1);
+      assert.equal(saved.attempts[0]?.outcome?.stopReason, 'input-limit', saved.attempts[0]?.outcome?.observedOutcome);
+      assert.equal(saved.attempts[0]?.events[0]?.result, 'applied');
+      assert.equal(exported.attempts[0].events[0].id, saved.attempts[0].events[0].id);
+      const state = await page.evaluate(() => Reflect.get(window, '__fakeInferenceState') as FakeInferenceState);
+      assert.equal(state.cloudFrameRequests + state.cloudOnlyCalls + state.reportCalls, 0);
+      const interactive = await verifyEvidenceBundle(exported);
+      assert.equal(summarizeEvidence(interactive)[0]?.successes, 1);
+      assert.equal(interactive.attempts[0]!.milestones[1]!.eventId, saved.attempts[0]!.events[0]!.id);
+
+      const assignment = saved.input.portable!;
+      const adapter = path.join(tempDir, 'paired-player.mjs');
+      const testFile = path.join(tempDir, 'paired-test.json');
+      const requestFile = path.join(tempDir, 'paired-request.json');
+      const fake = new URL('../e2e/fake-inference.ts', import.meta.url).href;
+      await writeFile(adapter, `import { createFakeInference } from ${JSON.stringify(fake)};
+        export default createFakeInference({ actionDelayMs: 180 }).inference;`);
+      await writeFile(testFile, JSON.stringify(assignment.test));
+      await writeFile(requestFile, JSON.stringify({ ...assignment.request,
+        player: { ...assignment.request.player, route: 'adapter' } }));
+      const cli = (...args: string[]) => promisify(execFile)(process.execPath, ['bin/first-five.ts', ...args], {
+        cwd: repoRoot, env: { ...process.env, FIRST_FIVE_HOME: path.join(tempDir, 'portable-cli') },
+      });
+      await cli('run', testFile, requestFile, '--adapter', adapter);
+      const { stdout } = await cli('export', saved.id);
+      const unattended = await verifyEvidenceBundle(JSON.parse(stdout));
+      assert.notEqual(unattended.attempts[0]!.id, interactive.attempts[0]!.id);
+      assert.deepEqual(portableOutcome(unattended), portableOutcome(interactive));
+    } finally { store.close(); }
+  } finally { await session.close(); }
 });

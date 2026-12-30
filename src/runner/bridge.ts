@@ -2,9 +2,10 @@ import { cpus, freemem, totalmem } from 'node:os';
 import type { Page } from 'playwright';
 import { z } from 'zod';
 import {
-  CONTROLLER_BRIDGE_BINDING, CONTROLLER_BRIDGE_VERSION, demoInputSchema, gameActionSchema, gameUrlSchema, isRecordId, summarizeRun,
+  CONTROLLER_BRIDGE_BINDING, CONTROLLER_BRIDGE_VERSION, demoInputSchema, gameActionSchema, gameUrlSchema, isRecordId, summarizeRun, viewportSchema,
 } from '../contracts/index.ts';
 import type { AttemptId, AttemptRecord, BrowserRunner, ControllerBridge, DemoRunner, EvidenceReader, RunRecord, RunHistoryStore } from '../contracts/index.ts';
+import type { DecisionTransport } from './decisions.ts';
 
 type LiveRunner = BrowserRunner & { availableBytes?(): Promise<number> } & Pick<ControllerBridge, 'setGameMuted'>;
 
@@ -12,7 +13,8 @@ const recordId = <K extends Parameters<typeof isRecordId>[0]>(kind: K) =>
   z.custom<`${K}_${string}`>(id => isRecordId(kind, id), `Invalid ${kind} ID.`);
 const attemptId = recordId('attempt');
 const runId = recordId('run');
-const open = z.strictObject({ runId, attemptId, gameUrl: gameUrlSchema, sound: z.boolean().optional(), readResultScreen: z.boolean().optional() });
+const open = z.strictObject({ runId, attemptId, gameUrl: gameUrlSchema, viewport: viewportSchema.optional(),
+  sound: z.boolean().optional(), readResultScreen: z.boolean().optional() });
 const execute = z.strictObject({
   attemptId, actionId: recordId('action'), beforeObservationId: recordId('observation'), action: gameActionSchema,
 });
@@ -72,7 +74,7 @@ function createCapacityProbe() {
 }
 
 export function dispatchCommand(raw: unknown, runner: LiveRunner, store: RunHistoryStore & EvidenceReader,
-  hasComputeHeadroom = createCapacityProbe(), demo?: DemoRunner) {
+  hasComputeHeadroom = createCapacityProbe(), demo?: DemoRunner, decisions?: DecisionTransport) {
   const { method, args } = envelope.parse(raw);
   const id = z.uuid();
   if (demo) {
@@ -88,6 +90,19 @@ export function dispatchCommand(raw: unknown, runner: LiveRunner, store: RunHist
     }
   }
   switch (method) {
+    case 'decideMove': {
+      if (args.length !== 1) return null;
+      const request = args[0];
+      if (request && typeof request === 'object' && 'diagnostics' in request && request.diagnostics === true) {
+        return decisions?.decideDetailed(request) ?? { reason: 'not-configured', sent: false };
+      }
+      return decisions?.decideMove(request) ?? null;
+    }
+    case 'cancelDecision': {
+      const parsed = z.tuple([id]).safeParse(args);
+      if (parsed.success) return decisions?.cancelDecision(...parsed.data);
+      return;
+    }
     case 'readHostCounters':
       z.tuple([]).parse(args);
       return Promise.resolve(runner.availableBytes?.()).catch(() => undefined).then(availableBytes =>
@@ -126,13 +141,13 @@ export function dispatchCommand(raw: unknown, runner: LiveRunner, store: RunHist
 }
 
 export async function installControllerBinding(page: Page, url: URL, runner: LiveRunner, store: RunHistoryStore & EvidenceReader, demo?: DemoRunner,
-  waitForDocumentCleanup?: () => Promise<void>) {
+  waitForDocumentCleanup?: () => Promise<void>, decisions?: DecisionTransport) {
   const hasComputeHeadroom = createCapacityProbe();
   await page.exposeBinding(CONTROLLER_BRIDGE_BINDING, (source, raw: unknown) => {
     const caller = URL.parse(source.frame.url());
     if (source.page !== page || source.frame !== page.mainFrame() || caller?.origin !== url.origin ||
         caller.pathname !== url.pathname) throw new Error('Only the top-level controller can use the bridge.');
-    const dispatch = () => dispatchCommand(raw, runner, store, hasComputeHeadroom, demo);
+    const dispatch = () => dispatchCommand(raw, runner, store, hasComputeHeadroom, demo, decisions);
     if (!waitForDocumentCleanup) return dispatch();
     const cleanup = waitForDocumentCleanup();
     return cleanup.then<unknown>(() => {

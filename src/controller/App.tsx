@@ -36,7 +36,8 @@ import { RunMetricsScreen } from './RunMetrics.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { RunHistory, savedRunStatus } from './RunHistory.tsx';
 import { LiveSessions } from './LiveSessions.tsx';
-import { Findings, RecordedAttempts, RoundResults } from './RunEvidence.tsx';
+import { PortableTest } from './PortableTest.tsx';
+import { Findings, RecordedAttempts, RoundResults, StudyResults } from './RunEvidence.tsx';
 
 export interface ControllerAppProps {
   service?: ControllerPlaytestService | null;
@@ -82,12 +83,18 @@ export function ControllerApp({
   const [allowCloudFrames, setAllowCloudFrames] = useState<boolean>(
     () => initialRun ? initialRun.input.allowCloudFrames === true : DEFAULT_ALLOW_CLOUD_FRAMES,
   );
+  const [allowCloudText, setAllowCloudText] = useState(initialRun?.input.allowCloudText !== false);
+  const [decisionRate, setDecisionRate] = useState(initialRun?.input.decisionIntervalMs?.toString() ?? '500');
+  const decisionIntervalMs = service?.decisionsEnabled && allowCloudFrames && allowCloudText && decisionRate !== 'off'
+    ? decisionRate === '1000' ? 1000 : 500 : undefined;
   const [sound, setSound] = useState(initialRun?.input.sound ?? true);
   const [soundPending, setSoundPending] = useState(false);
   const [soundError, setSoundError] = useState<string | null>(null);
   const [confirmFinish, setConfirmFinish] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const finishRef = useRef<AbortController | null>(null);
+  const [study, setStudy] = useState<boolean>(!!initialRun?.input.portable);
+  const [assignment, setAssignment] = useState(initialRun?.input.portable);
   const [progression, setProgression] = useState(initialRun ? initialRun.input.mode === 'progression' : true);
   const [scoredAttemptsInput, setScoredAttemptsInput] = useState<string>(
     () => String(initialRun?.limits.scoredAttempts ?? DEFAULT_RUN_LIMITS.scoredAttempts),
@@ -110,7 +117,9 @@ export function ControllerApp({
   const [metrics, setMetrics] = useState<RunMetrics>();
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [isStopping, setIsStopping] = useState<boolean>(false);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<{ field: string; message: string } | null>(null);
+  const errorFor = (field: string) => formError?.field === field &&
+    <p role="alert" className="ff-error" data-testid="form-error">{formError.message}</p>;
   const [actionError, setActionError] = useState<string | null>(null);
 
   const [deviceStatus, setDeviceStatus] = useState<DeviceStatus | null>(null);
@@ -180,11 +189,15 @@ export function ControllerApp({
     setShowMetrics(false);
     setMetrics(undefined);
     setRun(loaded);
+    setStudy(!!loaded.input.portable);
+    setAssignment(loaded.input.portable);
     setGameUrl(loaded.input.gameUrl);
     setSound(loaded.input.sound ?? true);
-    setProgression(loaded.input.mode === 'progression');
+    setProgression(!!loaded.input.portable || loaded.input.mode === 'progression');
     setInstructions(loaded.input.instructions ?? '');
     setAllowCloudFrames(loaded.input.allowCloudFrames === true);
+    setAllowCloudText(loaded.input.allowCloudText !== false);
+    setDecisionRate(loaded.input.decisionIntervalMs?.toString() ?? 'off');
     setScoredAttemptsInput(String(loaded.limits.scoredAttempts));
     setAutoConcurrency(typeof loaded.limits.concurrency !== 'number');
     setManualLimit(String(typeof loaded.limits.concurrency === 'number'
@@ -198,14 +211,14 @@ export function ControllerApp({
   }
 
   const cloudPolicy = useMemo(
-    () => describeCloudFramePolicy(allowCloudFrames),
-    [allowCloudFrames],
+    () => describeCloudFramePolicy(allowCloudFrames, decisionIntervalMs, allowCloudText),
+    [allowCloudFrames, decisionIntervalMs, allowCloudText],
   );
   const progress = useMemo(() => deriveRunProgress(run), [run]);
   const deviceView = useMemo(() => describeDeviceStatus(deviceStatus), [deviceStatus]);
   const inferenceSummary = useMemo(
-    () => deriveInferenceSummary(run, liveTrace, deviceStatus, allowCloudFrames),
-    [run, liveTrace, deviceStatus, allowCloudFrames],
+    () => deriveInferenceSummary(run, liveTrace, deviceStatus, allowCloudFrames, allowCloudText),
+    [run, liveTrace, deviceStatus, allowCloudFrames, allowCloudText],
   );
   const latestStoredFrame = useMemo(() => deriveLatestStoredFrame(run), [run]);
   const retryState = useMemo(() => deriveRetryState(run, isRunning), [run, isRunning]);
@@ -252,20 +265,20 @@ export function ControllerApp({
     const parsedBudget = Number(scoredAttemptsInput);
     if (!Number.isInteger(parsedBudget) || parsedBudget < 1 || parsedBudget > MAX_RUN_LIMITS.scoredAttempts) {
       if (settingsRef.current) settingsRef.current.open = true;
-      setFormError(`Scenarios must be a whole number between 1 and ${MAX_RUN_LIMITS.scoredAttempts}.`);
+      setFormError({ field: 'scoredAttempts', message: `Scenarios must be a whole number between 1 and ${MAX_RUN_LIMITS.scoredAttempts}.` });
       return;
     }
-    const maxFollowUps = Number(followUpLimit);
-    if (!followUpLimit.trim() || !Number.isInteger(maxFollowUps) || maxFollowUps < 0 || maxFollowUps > MAX_RUN_LIMITS.maxFollowUps) {
+    const maxFollowUps = allowCloudText ? Number(followUpLimit) : 0;
+    if ((allowCloudText && !followUpLimit.trim()) || !Number.isInteger(maxFollowUps) || maxFollowUps < 0 || maxFollowUps > MAX_RUN_LIMITS.maxFollowUps) {
       if (settingsRef.current) settingsRef.current.open = true;
-      setFormError(`Maximum follow-ups must be a whole number between 0 and ${MAX_RUN_LIMITS.maxFollowUps}.`);
+      setFormError({ field: 'maxFollowUps', message: `Maximum follow-ups must be a whole number between 0 and ${MAX_RUN_LIMITS.maxFollowUps}.` });
       return;
     }
 
     const concurrency = autoConcurrency ? 'auto' : Number(manualLimit);
     if (typeof concurrency === 'number' && (!Number.isSafeInteger(concurrency) || concurrency < 1)) {
       if (settingsRef.current) settingsRef.current.open = true;
-      setFormError('Maximum concurrent plays must be a positive whole number.');
+      setFormError({ field: 'concurrency', message: 'Maximum concurrent plays must be a positive whole number.' });
       return;
     }
 
@@ -274,13 +287,13 @@ export function ControllerApp({
       normalized = normalizeRunInput({
         gameUrl,
         ...(instructions.trim() ? { instructions } : {}),
-        allowCloudFrames, sound,
+        allowCloudFrames, allowCloudText, sound, ...(decisionIntervalMs && { decisionIntervalMs }),
         mode: progression ? 'progression' : 'scenarios',
         limits: { scoredAttempts: parsedBudget, concurrency, maxFollowUps },
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Enter a valid HTTP or HTTPS game URL.';
-      setFormError(message);
+      setFormError({ field: 'url', message });
       return;
     }
 
@@ -455,6 +468,9 @@ export function ControllerApp({
       setShowMetrics(false);
       setMetrics(undefined);
       setRun(null);
+      setStudy(false);
+      setAssignment(undefined);
+      if (run?.input.portable) setScoredAttemptsInput(String(DEFAULT_RUN_LIMITS.scoredAttempts));
       setProgression(true);
       setDeviceStatus(null);
       setLiveFrame(null);
@@ -463,6 +479,8 @@ export function ControllerApp({
       setFormError(null);
       setAttemptsOpen(false);
       setAllowCloudFrames(DEFAULT_ALLOW_CLOUD_FRAMES);
+      setAllowCloudText(true);
+      setDecisionRate('500');
       return;
     }
     const targetId = runIdValue as RunId;
@@ -521,9 +539,10 @@ export function ControllerApp({
     reporting: 'Writing the report', completed: 'Finishing the report',
     stopped: 'Stopping the playtest', failed: 'Resuming the playtest',
   };
-  const title = showMetrics && run ? 'Run metrics' : screen === 'setup' ? 'Start a playtest'
+  const title = showMetrics && run ? 'Run metrics' : screen === 'setup' ? (study ? 'Portable test' : 'New playtest')
     : screen === 'live' ? (playing && scenario?.isLive && !scoredQueue ? scenario.scenario.description : liveTitles[run?.phase ?? 'setup'])
     : run?.report ? 'Playtest report'
+    : run?.phase === 'completed' ? 'Playtest results'
     : run?.phase === 'stopped' ? 'Playtest stopped'
     : run?.phase === 'failed' ? (retryState.canRetry ? 'Report interrupted' : 'Playtest failed')
     : 'Saved playtest';
@@ -541,7 +560,7 @@ export function ControllerApp({
   return (
     <div className="ff-shell">
       <header className="ff-header">
-        <span className="ff-brand"><span className="ff-mark" aria-hidden="true">/////</span>First Five</span>
+        <span className="ff-brand"><span className="ff-mark" aria-hidden="true" />First Five <span className="ff-brand-badge">Engine</span></span>
         {screen !== 'live' && !teachingInput && <div className="ff-actions">
           {savedRuns.length > 0 && (
             <label className="ff-history">Recent runs
@@ -557,6 +576,12 @@ export function ControllerApp({
               </span>
             </label>
           )}
+          {screen === 'setup' && <button type="button" onClick={() => {
+            setStudy(!study);
+            setFormError(null);
+            setActionError(null);
+            requestAnimationFrame(() => urlRef.current?.focus());
+          }}>{study ? 'Standard playtest' : 'Portable test'}</button>}
           {deleteRuns && <button type="button" aria-haspopup="dialog" onClick={() => {
             navigation.current++;
             setHistoryOpen(true);
@@ -576,7 +601,7 @@ export function ControllerApp({
           if (run && deleted.has(run.id)) await handleSelectSavedRun('');
           return pending;
         }} />}
-      <main className={`ff-focus ff-${teachingInput ? 'demonstration' : screen}`} key={destination}>
+      <main className={`ff-focus ff-${teachingInput ? 'demonstration' : screen}${screen === 'setup' && !teachingInput && !study ? ' ff-standard' : ''}`} key={destination}>
         {screen !== 'setup' && <div className="ff-context">
           <span className="ff-status" role="status" data-testid="run-phase-badge">{phaseLabel}</span>
           <span>{game}</span>
@@ -585,11 +610,20 @@ export function ControllerApp({
           <button type="button" aria-pressed={!showMetrics} onClick={() => setShowMetrics(false)}>{isRunning ? 'Live play' : 'Overview'}</button>
           <button type="button" aria-pressed={showMetrics} onClick={() => setShowMetrics(true)}>Metrics</button>
         </nav>}
-        {!teachingInput && <div className="ff-title-row">
+        {!teachingInput && (screen !== 'setup' || study) && <div className="ff-title-row">
           <h1 ref={headingRef} tabIndex={-1} data-testid={isRunning && scenario?.isLive && !scoredQueue ? 'current-scenario-description' : undefined}>{title}</h1>
+          {screen === 'review' && run?.input.portable && <button type="button" onClick={() => {
+            navigation.current++;
+            setAssignment(run.input.portable);
+            setStudy(true);
+            setRun(null);
+            setShowMetrics(false);
+            setActionError(null);
+            setGameUrl(run.input.gameUrl);
+          }}>Retest</button>}
           {isRunning && <div className="ff-actions">
             {liveSoundControl}
-            {run && (playing || run.phase === 'planning' || run.phase === 'investigating') && <button type="button" disabled={finishing || isStopping}
+            {run && !run.input.portable && allowCloudText && (playing || run.phase === 'planning' || run.phase === 'investigating') && <button type="button" disabled={finishing || isStopping}
               onClick={() => setConfirmFinish(true)}>{finishing ? 'Finishing…' : 'Finish and report'}</button>}
             <button type="button" className="ff-stop" disabled={isStopping}
             onClick={handleStop} data-testid="stop-button">{isStopping ? 'Stopping…' : 'Stop'}</button></div>}
@@ -607,19 +641,41 @@ export function ControllerApp({
           onCancel={() => { setTeachingInput(null); requestAnimationFrame(() => urlRef.current?.focus()); }}
           onStart={lesson => startPlaytest(teachingInput, lesson)} />}
 
-        {screen === 'setup' && !teachingInput && (
-          <form onSubmit={handleSetupSubmit} noValidate className="ff-stack">
-            <label htmlFor={`${formIdPrefix}-url`}>Game URL</label>
-            <div className="ff-entry">
-              <input ref={urlRef} id={`${formIdPrefix}-url`} name="gameUrl" type="url" placeholder="https://your-game.example"
-                required value={gameUrl} onChange={e => setGameUrl(e.target.value)} />
-              <div className="ff-entry-actions">
-                <button type="submit" className="ff-primary" aria-describedby={formIdPrefix + '-privacy'} data-testid="playtest-button">Start playtest</button>
-                <button type="submit" value="demonstrate" aria-describedby={formIdPrefix + '-privacy'}>Demonstrate play</button>
+        {screen === 'setup' && !teachingInput && study && (
+          <PortableTest initial={assignment} gameUrl={gameUrl} urlRef={urlRef} onUrl={setGameUrl}
+            decisions={!!service?.decisionsEnabled} onStart={input => {
+              if (!service) {
+                setActionError(serviceError ?? 'Launch First Five through the local Chrome runner.');
+                return;
+              }
+              setActionError(null);
+              setAssignment(input.portable);
+              setAllowCloudFrames(!!input.allowCloudFrames);
+              setAllowCloudText(!!input.allowCloudText);
+              startPlaytest(input);
+            }} />
+        )}
+        {screen === 'setup' && !teachingInput && !study && (
+          <form onSubmit={handleSetupSubmit} onChange={() => setFormError(null)} noValidate className="ff-stack">
+            <section className="ff-launch">
+              <h1 ref={headingRef} tabIndex={-1}>{title}</h1>
+              <label htmlFor={formIdPrefix + '-url'}>Game URL</label>
+              <div className="ff-entry">
+                <input ref={urlRef} id={formIdPrefix + '-url'} name="gameUrl" type="url" placeholder="https://your-game.example"
+                  autoComplete="url" spellCheck={false} required value={gameUrl} onChange={e => setGameUrl(e.target.value)}
+                  aria-invalid={formError?.field === 'url'} aria-describedby={formError?.field === 'url' ? formIdPrefix + '-url-error' : undefined} />
+                <button type="submit" className="ff-primary" aria-describedby={formIdPrefix + '-privacy'} data-testid="playtest-button">
+                  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path fill="currentColor" d="M3 2Q3 1 4 1.5L14 7.4Q15 8 14 8.6L4 14.5Q3 15 3 14Z" /></svg>
+                  Start playtest
+                </button>
               </div>
-            </div>
-            {formError && <p role="alert" className="ff-error" data-testid="form-error">{formError}</p>}
-            <div>
+              {formError?.field === 'url' && <p id={formIdPrefix + '-url-error'} role="alert" className="ff-error" data-testid="form-error">{formError.message}</p>}
+              <button type="submit" className="ff-demonstrate" value="demonstrate" aria-describedby={formIdPrefix + '-privacy'}>
+                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" fill="none" strokeLinejoin="round"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-4v12l-6-4z"/></svg>
+                Demonstrate play
+              </button>
+            </section>
+            <div className="ff-options">
               <details ref={settingsRef}>
                 <summary>Test settings <span>{scoredAttemptsInput} {scoredAttemptsInput === '1' ? 'scenario' : 'scenarios'}</span></summary>
                 <div className="ff-stack">
@@ -627,10 +683,12 @@ export function ControllerApp({
                     <input type="number" name="scoredAttempts" min={1} max={MAX_RUN_LIMITS.scoredAttempts} step={1}
                       value={scoredAttemptsInput} onChange={e => setScoredAttemptsInput(e.target.value)} />
                   </label>
+                  {errorFor('scoredAttempts')}
                   <label className="ff-field">Maximum follow-ups
-                    <input type="number" name="maxFollowUps" min={0} max={MAX_RUN_LIMITS.maxFollowUps} step={1}
-                      value={followUpLimit} onChange={e => setFollowUpLimit(e.target.value)} />
+                    <input type="number" name="maxFollowUps" disabled={!allowCloudText} min={0} max={MAX_RUN_LIMITS.maxFollowUps} step={1}
+                      value={allowCloudText ? followUpLimit : '0'} onChange={e => setFollowUpLimit(e.target.value)} />
                   </label>
+                  {errorFor('maxFollowUps')}
                   <div className="ff-field">
                     <label htmlFor={formIdPrefix + '-concurrency'}>Concurrent plays</label>
                     <span className="ff-select-wrap">
@@ -646,6 +704,7 @@ export function ControllerApp({
                     <input type="number" min={1} step={1} value={manualLimit}
                       onChange={e => setManualLimit(e.target.value)} />
                   </label>}
+                  {errorFor('concurrency')}
                   <label className="ff-field">Control hints (optional)
                     <textarea name="instructions" rows={2} maxLength={MAX_INSTRUCTION_LENGTH} value={instructions} onChange={e => setInstructions(e.target.value)} />
                   </label>
@@ -656,10 +715,24 @@ export function ControllerApp({
                 </div>
               </details>
               <details>
-                <summary>Frame sharing <span>{allowCloudFrames ? 'On' : 'Off'}</span></summary>
+                <summary>Frame sharing <span>Frames {allowCloudFrames ? 'on' : 'off'} · Text {allowCloudText ? 'on' : 'off'}</span></summary>
                 <div className="ff-stack">
                   <label className="ff-checkbox"><input type="checkbox" checked={allowCloudFrames}
                     onChange={e => setAllowCloudFrames(e.target.checked)} />Share selected game frames with Cloud Gemini</label>
+                  {service?.decisionsEnabled && allowCloudFrames && allowCloudText && <div className="ff-field">
+                    <label htmlFor={formIdPrefix + '-decisions'}>Gemini Decision 2</label>
+                    <span className="ff-select-wrap">
+                      <select className="ff-select" id={formIdPrefix + '-decisions'} value={decisionRate}
+                        onChange={e => setDecisionRate(e.target.value)}>
+                        <option value="500">Every 0.5 seconds</option>
+                        <option value="1000">Every second</option>
+                        <option value="off">Off · Prefer on-device play</option>
+                      </select>
+                      <span className="ff-select-arrow" aria-hidden="true" />
+                    </span>
+                  </div>}
+                  <label className="ff-checkbox"><input type="checkbox" checked={allowCloudText}
+                    onChange={e => setAllowCloudText(e.target.checked)} />Share gameplay text with Cloud Gemini</label>
                   <p>{cloudPolicy.playFramesRule} {cloudPolicy.cloudInvestigationRule}</p>
                 </div>
               </details>
@@ -671,6 +744,7 @@ export function ControllerApp({
         {!isRunning && (actionError || run?.failure || retryState.canRetry) && (
           <section className="ff-notice" role="alert" data-testid="failure-retry-banner">
             <p>{actionError ?? run?.failure?.message ?? retryState.reason}</p>
+            {!actionError && inferenceSummary.setupAdvice && <p>{inferenceSummary.setupAdvice}</p>}
             {retryState.canRetry && <>
               <p>{retryState.stepLabel}. Completed attempts are saved.</p>
               <button className="ff-primary" type="button" onClick={handleRetryReport} data-testid="retry-report-button">Retry report</button>
@@ -704,9 +778,11 @@ export function ControllerApp({
               <img src={liveFrameSrc} alt="Latest captured game frame" data-testid="latest-game-frame-img" />
               {latestActionEvent && <figcaption>Latest action · {formatGameAction(latestActionEvent.action)}</figcaption>}
             </figure>}
-            {run && (scoredQueue || progress.scoredCompleted > 0) && <RoundResults run={run} reader={evidence} />}
+            {run && !run.input.portable && (scoredQueue || progress.scoredCompleted > 0) && <RoundResults run={run} reader={evidence} />}
           </section>
         )}
+        {screen === 'review' && run?.input.portable && <StudyResults run={run} reader={evidence} />}
+        {screen === 'review' && run && !report && !run.input.portable && run.attempts.length > 0 && <RoundResults run={run} reader={evidence} />}
         {screen === 'review' && run && report && <Findings key={run.id} run={run} reader={evidence} regenerateBrief={service?.regenerateBrief && (async signal => {
           const updated = await service.regenerateBrief!(run.id, { signal });
           signal.throwIfAborted();
@@ -736,7 +812,7 @@ export function ControllerApp({
             </>}
             <p data-testid="scored-progress-count">Scenarios {progress.scoredCompleted} / {progress.scoredTarget} · Discovery {progress.discoveryCompleted} / {progress.discoveryTarget} · Follow-ups {progress.followUpCompleted} / {progress.followUpBudget}</p>
             {run.followUp.status === 'skipped' && <p>{run.followUp.reason}</p>}
-            <p data-testid="persisted-privacy-badge">Frame sharing {run.input.allowCloudFrames ? 'on' : 'off'}</p>
+            <p data-testid="persisted-privacy-badge">Frame sharing {run.input.allowCloudFrames ? 'on' : 'off'} · Text sharing {run.input.allowCloudText === false ? 'off' : 'on'}</p>
             <div data-testid="inference-source-panel">
               <p>Latest model source · <strong data-testid="actual-inference-source">{inferenceSummary.sourceLabel}</strong></p>
               <p>Route · {inferenceSummary.routeLabel} · {inferenceSummary.sourceCounts.device} on device / {inferenceSummary.sourceCounts.cloud} cloud</p>
@@ -761,7 +837,7 @@ export function ControllerApp({
             {latestActionEvent && <p>Latest input · {formatGameAction(latestActionEvent.action)} · {formatDurationMs(latestActionEvent.observationToInputMs)}<br />
               {latestActionEvent.observedChange ?? latestActionEvent.expectedChange}</p>}
             <div className="ff-actions">
-              <button type="button" onClick={handleDownloadRunJson} data-testid="download-run-json">Download run JSON</button>
+              {!run.input.portable && <button type="button" onClick={handleDownloadRunJson} data-testid="download-run-json">Download run JSON</button>}
               {liveFrameSrc && <a href={liveFrameSrc} download={activeObservation?.frameId ?? 'latest-frame'}
                 data-testid="download-latest-frame">Download latest frame</a>}
             </div>

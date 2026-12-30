@@ -45,6 +45,11 @@ export interface ChromeModelLaunchArgs {
   args: string[];
 }
 
+export function chromeLaunchEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const { FIRST_FIVE_DECISIONS_API_KEY: _privateKey, ...env } = source;
+  return env;
+}
+
 /**
  * Smallest targeted delta from Playwright's Chromium defaults so installed
  * Chrome can start its on-device model service and fetch the model manifest

@@ -6,9 +6,14 @@ export function viewportTargetChanged(before: Buffer, current: Buffer, action: G
   if (action.type === 'wait' || before.equals(current)) return false;
   const a = pixels ?? PNG.sync.read(before), b = PNG.sync.read(current);
   if (a.width !== b.width || a.height !== b.height) return true;
-  const pointer = action.type === 'click' || action.type === 'scroll';
-  const x = pointer ? Math.round(action.x * (a.width - 1)) : 0;
-  const y = pointer ? Math.round(action.y * (a.height - 1)) : 0;
+  if (action.type === 'key') return changedRegion(a, b);
+  if (changedRegion(a, b, action)) return true;
+  return (action.type === 'drag' || action.type === 'move') && changedRegion(a, b, { x: action.toX, y: action.toY });
+}
+
+function changedRegion(a: PNG, b: PNG, pointer?: { x: number; y: number }) {
+  const x = pointer ? Math.round(pointer.x * (a.width - 1)) : 0;
+  const y = pointer ? Math.round(pointer.y * (a.height - 1)) : 0;
   // For a click even a small displacement matters. Keys tolerate ongoing movement and minor HUD changes.
   const radius = 12;
   const left = pointer ? Math.max(0, x - radius) : 0;

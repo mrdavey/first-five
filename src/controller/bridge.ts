@@ -67,6 +67,8 @@ export function createBridgeClient(binding: BridgeBinding): ControllerBridge {
     readHostCounters: () => call('readHostCounters', []),
     hasComputeHeadroom: () => call('hasComputeHeadroom', []),
     setGameMuted: (runId, muted) => call('setGameMuted', [runId, muted]),
+    decideMove: request => call('decideMove', [request]),
+    cancelDecision: id => call('cancelDecision', [id]),
     openAttempt(input) {
       return call('openAttempt', [input]);
     },

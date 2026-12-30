@@ -298,3 +298,16 @@ test('an unavailable or malformed move set leaves scoring on the full player', a
     assert.ok(calls.play.every(request => request.input.moves === undefined));
   }
 });
+
+test('campaign ports keep every text-bearing request local and finish without an investigator', async () => {
+  const { campaign, calls } = fixture();
+  const result = await campaign.start({ mode: 'scenarios', gameUrl: 'https://game.example/', allowCloudText: false,
+    allowCloudFrames: true, decisionIntervalMs: 500, limits: { scoredAttempts: 1 } }, { signal: new AbortController().signal });
+  assert.equal(result.phase, 'completed', result.failure?.message);
+  assert.equal(result.followUp.status, 'skipped');
+  assert.ok(calls.plan.length && calls.play.length && calls.discovery.length);
+  for (const request of [...calls.play, ...calls.discovery, ...calls.plan, ...calls.learn]) {
+    assert.equal(request.allowCloudText, false);
+    assert.equal(request.route, 'device-preferred');
+  }
+});

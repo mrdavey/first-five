@@ -12,6 +12,33 @@ export interface ModelImage {
   base64: string;
 }
 
+/** An ephemeral choice about the current visible game frame. */
+export interface DecisionRequest {
+  diagnostics?: true;
+  id: string;
+  allowCloudFrames: true;
+  image: ModelImage;
+  context: string;
+  choices: Record<string, string>;
+}
+
+export interface DecisionAnswer {
+  choice: string;
+  confidence: number;
+  scene: 'playing' | 'menu' | 'review';
+  sceneConfidence: number;
+  inputTokens?: number;
+}
+
+export type DecisionFailureReason = 'not-configured' | 'no-candidates' | 'requested-review' | 'low-confidence' |
+  'invalid-reply' | 'throttled' | 'timeout' | 'cancelled' | 'paused' | 'unavailable';
+
+export interface DecisionFailure {
+  reason: DecisionFailureReason;
+  sent: boolean;
+  inputTokens?: number;
+}
+
 export interface StartupDiagnostics {
   /** Monotonic milliseconds elapsed since openAttempt began navigating. */
   elapsedMs: number;
@@ -31,7 +58,12 @@ export interface VisibleControl { label: string; x: number; y: number; color?: s
 export interface CapturedObservation {
   /** Local spatial sample for detecting movement stalls. Never sent to model requests. */
   sceneSample?: string;
-  timing?: { captureMs: number; ocrMs?: number };
+  timing?: {
+    captureMs: number;
+    ocrMs?: number;
+    /** Browser performance clock in epoch milliseconds at the rendered-text read. */
+    renderedAtMs?: number;
+  };
   markers?: { color: string; goal: string; x: number; y: number; goalX: number; goalY: number; tolerance: number };
   /** Visible instructions, status and captions. Text alone does not imply a clickable control. */
   visibleText?: string[];
@@ -47,6 +79,7 @@ export interface CapturedObservation {
 }
 
 export interface OpenAttempt {
+  viewport?: { width: number; height: number };
   sound?: boolean;
   readResultScreen?: boolean;
   runId: RunId;
@@ -149,7 +182,7 @@ export interface MoveDefinition {
 }
 
 /** Each call is single-turn. Images are inline and full recordings stay local. */
-export type InferenceRequest =
+export type InferenceRequest = { allowCloudText?: boolean } & (
   | { purpose: 'review-progress'; route: 'cloud-only'; allowCloudFrames: boolean;
       input: { frames: Array<{ elapsedMs: number; inputs: string; image: ModelImage }>;
         reference?: { role: StallTrialRole; image: ModelImage; inputs: string } } }
@@ -168,7 +201,7 @@ export type InferenceRequest =
           coverage: { uniqueMilestones: number; leastVisited: Array<{ scene: string; sessions: number }>;
             appliedKeys: Array<{ key: string; sessions: number }>; untriedKeys: string[] };
           recent: Array<{ objective: string; stopped: string; observed: string; milestone?: string; inputs: string[] }> } } }
-  | { purpose: 'play'; route: 'device-preferred'; allowCloudFrames: boolean;
+  | { purpose: 'play'; route: 'device-preferred' | 'decision-preferred'; allowCloudFrames: boolean;
       input: { instructions?: string; knowledge?: DiscoveryKnowledge; moves?: LearnedMove[]; scenario: ScenarioDraft;
         priorPlays?: Array<{ attemptId: AttemptId; scenario: string; observed: string; action?: GameAction; change?: string }>;
         /** The previous decision timed out. This is a freshly captured frame. */
@@ -181,7 +214,7 @@ export type InferenceRequest =
         progression?: { style?: PlayerStyle; familiarMoves?: LearnedMove[]; objective: string; discovery?: boolean;
           travelReview?: boolean; followUpTarget?: string; memory: string; best: string; controls: string[] } } }
   | { purpose: 'follow-up' | 'report'; route: 'cloud-only'; allowCloudFrames: boolean;
-      input: InvestigationInput };
+      input: InvestigationInput });
 
 export interface InferenceOutputs {
   'review-progress': Pick<NonNullable<AttemptRecord['progressReview']>, 'state' | 'observation' | 'nextExperiment'> & { comparison?: StallTrialOutcome };
@@ -202,10 +235,17 @@ export interface InferenceReply {
   trace: InferenceTrace;
 }
 
+/** Account for provider usage even when another model must finish the decision. */
+export type DecisionObserver = (result: 'selected' | 'review' | 'unavailable', inputTokens?: number, diagnostic?: DecisionFailure) => void;
+
+export type SdkCallObserver = (event: { status: 'started' | 'failed' | 'cancelled' } | {
+  status: 'returned'; source?: 'device' | 'cloud'; inputTokens?: number; outputTokens?: number;
+}) => void;
+
 export interface InferenceAdapter {
   /** Start from the Playtest click before awaiting other work that can lose user activation. */
   prepareDevice(onStatus: (status: DeviceStatus) => void, signal?: AbortSignal): Promise<DeviceStatus>;
-  generate(request: InferenceRequest, signal?: AbortSignal): Promise<InferenceReply>;
+  generate(request: InferenceRequest, signal?: AbortSignal, onDecision?: DecisionObserver, onSdkCall?: SdkCallObserver): Promise<InferenceReply>;
 }
 
 /** Save whole snapshots atomically. New runs start at revision zero with previousRevision null. */
@@ -232,6 +272,8 @@ export const CONTROLLER_BRIDGE_VERSION = 1;
 export const CONTROLLER_BRIDGE_BINDING = '__firstFiveBridge';
 
 export interface ControllerBridge extends BrowserRunner, RunHistoryStore, EvidenceReader, DemoRunner {
+  decideMove(request: DecisionRequest): Promise<DecisionAnswer | DecisionFailure | null>;
+  cancelDecision(id: string): Promise<void>;
   listRunSummaries(): Promise<RunSummary[]>;
   previousResults(runId: RunId): Promise<PreviousResults | null>;
   setGameMuted(runId: RunId, muted: boolean): Promise<void>;
@@ -265,6 +307,7 @@ export interface DemonstrationService extends DemoRunner {
 }
 
 export interface PlaytestService {
+  decisionsEnabled?: boolean;
   setGameMuted?(runId: RunId, muted: boolean): Promise<void>;
   teaching?: DemonstrationService;
   regenerateBrief?(runId: RunId, options: RunOptions): Promise<RunRecord>;
@@ -273,6 +316,8 @@ export interface PlaytestService {
 }
 
 export interface RunOptions {
+  /** Optional review of a closed, durable discovery recording. No caller-provided media paths. */
+  reviewDiscovery?: (ref: { runId: RunId; attemptId: AttemptId }, signal: AbortSignal) => Promise<unknown>;
   /** Observed while a scored worker is active, so Auto can reduce new admissions. */
   onInputTiming?: (execution: Pick<ActionExecution, 'result' | 'observationToInputMs'>) => void;
   finishEarly?: AbortSignal;

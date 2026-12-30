@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createCampaign } from '../../src/campaign/index.ts';
+import { isCanvasMenuCaption } from '../../src/game-controls.ts';
 import { createCloudInvestigator } from '../../src/investigator/index.ts';
 import { scoredRoundResults } from '../../src/investigator/round-results.ts';
 import { getReportCoverage, getReportNextStep, resolveReplayEvidence } from '../../src/contracts/index.ts';
@@ -228,6 +229,26 @@ test('uses the captured result to recover from a failed action and saves actual 
   assert.equal(replay?.video.attemptId, attempt.id);
   assert.ok(replay?.before.id);
   assert.ok(replay?.after.id);
+});
+
+test('a failed model connection retries a fresh frame once without repeating an input or exposing the endpoint', async () => {
+  const error = new Error('AI: Error fetching from https://provider.example/test: Failed to fetch (AI/error)');
+  for (const fails of [1, 2]) {
+    let calls = 0, captures = 0;
+    const frames: number[] = [];
+    const { campaign, actions } = createHarness(() => {
+      frames.push(captures);
+      if (++calls <= fails) throw error;
+      return reply({ type: 'finish', outcome: 'completed', detail: 'The board appeared.' });
+    }, { onCapture: async () => { captures++; } });
+    const run = await campaign.start(game, { signal: new AbortController().signal });
+    const attempt = scoredAttempt(run);
+    assert.equal(calls, 2);
+    assert.equal(frames[1], frames[0]! + 1);
+    assert.equal(attempt.outcome?.stopReason, fails === 1 ? 'completed' : 'model-error');
+    assert.doesNotMatch(attempt.outcome?.observedOutcome ?? '', /provider\.example/);
+    assert.equal(actions.length, 0);
+  }
 });
 
 test('rejects invalid actions and bounds retries, even if the model keeps proposing them', async () => {
@@ -1167,11 +1188,12 @@ test('second discovery reads a moving guide, practices its directions, exits, an
     controls: () => screen === 'title' ? [
       { label: 'Start', x: locations().start, y: 0.5 }, { label: 'Tutorial', x: locations().guide, y: 0.5 },
     ] : screen === 'guide' || screen === 'details' ? [{ label: 'Skip tutorial', x: 0.8, y: 0.8 }] : [],
-    visibleText: () => screen === 'guide' ? ['Press J to turn.'] :
+    visibleText: () => screen === 'guide' ? ['Hold J and K together for 0.45 seconds to turn.'] :
       screen === 'details' ? ['Welcome to the city. ' + goal + ' Good luck!'] : [],
     onExecute({ action }, result) {
       if (screen === 'title' && action.type === 'click') screen = action.x === locations().guide ? 'guide' : 'play';
-      else if (screen === 'guide' && action.type === 'key' && action.key === 'j') screen = 'details';
+      else if (screen === 'guide' && action.type === 'key' && action.key === 'j' &&
+          action.withKey === 'k' && action.holdMs === 450) screen = 'details';
       else if (screen === 'details' && action.type === 'click' && action.x === 0.8) screen = 'play';
       return result;
     },
@@ -1181,11 +1203,74 @@ test('second discovery reads a moving guide, practices its directions, exits, an
   const [first, second] = run.attempts;
   assert.deepEqual(first?.events.map(e => e.action), [{ type: 'click', x: 0.25, y: 0.5 }]);
   assert.deepEqual(second?.events.map(e => e.action), [{ type: 'click', x: 0.3, y: 0.5 },
-    { type: 'key', key: 'j', holdMs: 500 }, { type: 'click', x: 0.8, y: 0.8 }]);
+    { type: 'key', key: 'j', withKey: 'k', holdMs: 450 }, { type: 'click', x: 0.8, y: 0.8 }]);
   assert.ok(second.events.every(e => e.playState === 'other' && e.inference.source === 'rule'));
   assert.equal(second.outcome?.stopReason, 'completed');
   assert.deepEqual(second.observedObjectives, [{ text: goal, observationId: second.events[1]!.afterObservationId }]);
   assert.deepEqual(run.scenarios.find(s => s.kind === 'scored')?.goalEvidence, second.observedObjectives[0]);
+});
+
+test('an intro dismissal still allows the next menu to reveal a single visible help button', async () => {
+  let screen = 'intro';
+  const { campaign } = createHarness(() => reply(screen === 'guide' || screen === 'play'
+    ? { state: 'won', move: 'wait', then: 'observe', seen: 'Finished', advance: true }
+    : { state: 'menu', move: 'click', x: 0.25, y: 0.5, then: 'observe', seen: 'Menu', advance: false }), {
+    onOpen() { screen = 'intro'; },
+    controls: () => screen === 'intro' ? [{ label: 'Skip intro ›', x: .25, y: .5 }] :
+      screen === 'menu' ? [{ label: 'New session', x: .25, y: .5 }, { label: '?', x: .84, y: .2 }] : [],
+    visibleText: () => screen === 'guide' ? ['Press K to jump.'] : [],
+    onExecute({ action }, result) {
+      screen = screen === 'intro' ? 'menu' : action.type === 'click' && action.x === .84 ? 'guide' : 'play';
+      return result;
+    },
+  });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1 } }, { signal: new AbortController().signal });
+  assert.deepEqual(run.attempts[1]?.observedBindings?.map(b => b.key), ['k']);
+  assert.equal(run.attempts[0]?.events[1]?.targetCaption, 'New session');
+});
+
+test('unaided second discovery finds a standalone canvas guide and reacquires its location after a stale click', async () => {
+  let session = 0, shifted = false, screen = 'menu';
+  const { campaign } = createHarness(() => reply(screen === 'menu'
+    ? { state: 'menu', move: 'click', x: 0.1, y: 0.3, then: 'observe', seen: 'Menu', advance: false }
+    : { state: 'won', move: 'wait', then: 'observe', seen: 'Finished', advance: true }), {
+    onOpen() { session++; screen = 'menu'; },
+    controls: () => screen !== 'menu' ? [] : [
+      { label: shifted ? 'First time?' : 'First time', x: shifted ? 0.35 : 0.7, y: 0.6, source: 'image' as const },
+    ].filter(c => isCanvasMenuCaption(c.label)),
+    visibleText: () => screen === 'guide' ? ['Press K to jump.'] : [],
+    onExecute({ action }, result) {
+      if (session === 2 && !shifted) { shifted = true; return { ...result, result: 'stale' }; }
+      screen = action.type === 'click' && action.x === 0.35 ? 'guide' : 'play';
+      return result;
+    },
+  });
+  const run = await campaign.start({ gameUrl: game.gameUrl, limits: { scoredAttempts: 1 } }, { signal: new AbortController().signal });
+  const [first, second, scored] = run.attempts;
+  assert.deepEqual(first?.events[0]?.action, { type: 'click', x: 0.1, y: 0.3 });
+  assert.deepEqual(second?.events.map(e => [e.action, e.result, e.inference.source]), [
+    [{ type: 'click', x: 0.7, y: 0.6 }, 'stale', 'rule'],
+    [{ type: 'click', x: 0.35, y: 0.6 }, 'applied', 'rule'],
+  ]);
+  assert.deepEqual(second.observedBindings, [{ key: 'k', text: 'Press K to jump.', observationId: second.events[1]!.afterObservationId }]);
+  assert.deepEqual(scored?.events[0]?.action, first.events[0]?.action);
+});
+
+test('known bindings or player notes keep practice mode optional in second discovery', async () => {
+  for (const instructions of [undefined, 'Use normal play.']) {
+    let playing = false;
+    const { campaign } = createHarness(() => reply(playing
+      ? { state: 'won', move: 'wait', then: 'observe', seen: 'Finished', advance: true }
+      : { state: 'menu', move: 'click', x: 0.25, y: 0.5, then: 'observe', seen: 'Menu', advance: false }), {
+      onOpen() { playing = false; },
+      controls: () => playing ? [] : [{ label: 'Play', x: 0.25, y: 0.5 }, { label: 'Practice', x: 0.7, y: 0.5 }],
+      visibleText: () => playing && !instructions ? ['Press J to jump.'] : [],
+      onExecute(_, result) { playing = true; return result; },
+    });
+    const run = await campaign.start({ gameUrl: game.gameUrl, instructions, limits: { scoredAttempts: 1 } },
+      { signal: new AbortController().signal });
+    assert.deepEqual(run.attempts[1]?.events[0]?.action, { type: 'click', x: 0.25, y: 0.5 });
+  }
 });
 
 test('a sole grounded objective is assigned directly while the loading-screen quote is excluded', async () => {
@@ -1244,7 +1329,7 @@ test('retains a terminal HUD binding as advertised without counting an input aga
 });
 
 test('schedules advertised keys in active gameplay even if discovery pressed them on a menu', async () => {
-  const directions = 'Use J to move. Hold Shift to boost. Press K to interact.';
+  const directions = 'Use J to move. Hold Shift for 540 ms to boost. Press K to interact.';
   let step = 0;
   const { campaign } = createHarness(() => {
     if (step === 0) return reply({ state: 'menu', move: 'k', then: 'observe', seen: 'Start screen', advance: false });
@@ -1262,7 +1347,7 @@ test('schedules advertised keys in active gameplay even if discovery pressed the
   for (const s of scored) {
     assert.ok(s.goalEvidence);
     assert.ok(r.attempts.some(a => a.observations.some(o => o.id === s.goalEvidence!.observationId)));
-    assert.match(s.description, /Deliver the parcels|Use J to move|Hold Shift to boost|Press K to interact/);
+    assert.match(s.description, /Deliver the parcels|Use J to move|Hold Shift for 540 ms to boost|Press K to interact/);
     assert.doesNotMatch(s.description, /spaceship|moon/);
   }
   const a = r.attempts.find(a => a.scenarioId === scored[0]!.id)!;
@@ -1275,7 +1360,7 @@ test('schedules advertised keys in active gameplay even if discovery pressed the
     assert.equal(event?.playState, 'gameplay');
     assert.equal(event?.result, 'applied');
     assert.ok(event?.beforeObservationId && event.afterObservationId);
-    if (key === 'Shift') assert.ok(event?.action.type === 'key' && event.action.holdMs! >= 500);
+    if (key === 'Shift') assert.ok(event?.action.type === 'key' && event.action.holdMs === 540);
   }
 });
 

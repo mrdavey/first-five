@@ -1,3 +1,4 @@
+import './type.css';
 import './styles.css';
 import { mountController } from './mount.tsx';
 

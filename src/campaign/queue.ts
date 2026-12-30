@@ -109,7 +109,16 @@ export async function playScoredQueue(
   }
   const stop = new AbortController();
   const workerSignal = AbortSignal.any([signal, stop.signal]);
-  const active = new Map<number, Promise<(Sample & { index: number }) | { error: unknown }>>();
+  // One completion callback per worker. Repeated Promise.race calls otherwise retain
+  // one handler per finished sibling on the slowest outstanding attempt.
+  type Finished = (Sample & { index: number }) | { error: unknown };
+  const active = new Map<number, Promise<void>>();
+  const completed: Finished[] = [];
+  let ready = Promise.withResolvers<void>();
+  const finish = (result: Finished) => {
+    completed.push(result);
+    ready.resolve();
+  };
   let next = 0;
   try {
     while (next < total || active.size) {
@@ -133,12 +142,14 @@ export async function playScoredQueue(
           if (recent.length > 4) recent.shift();
           auto.observeInputs(recent, generation);
         };
-        active.set(index, play(scenarios[index]!, workerSignal, onInputTiming).then(attempt => ({
+        active.set(index, play(scenarios[index]!, workerSignal, onInputTiming).then(attempt => finish({
           index, attempt, generation, elapsedMs: performance.now() - start,
-        }), (error: unknown) => ({ error })));
+        }), (error: unknown) => finish({ error })));
       }
       if (!active.size) break;
-      const finished = await Promise.race(active.values());
+      await ready.promise;
+      const finished = completed.shift()!;
+      if (!completed.length) ready = Promise.withResolvers<void>();
       if ('error' in finished) throw finished.error;
       active.delete(finished.index);
       if (next < total && !workerSignal.aborted && finished.generation === auto.generation) {

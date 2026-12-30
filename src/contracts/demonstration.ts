@@ -42,6 +42,8 @@ export function mergeKnowledge(first: DiscoveryKnowledge | undefined, next: Disc
   return {
     ...(first.clarifications?.length || next.clarifications?.length
       ? { clarifications: merge(first.clarifications, next.clarifications) } : {}),
+    ...(next.effects || first.effects ? { effects: next.effects ?? first.effects } : {}),
+    ...(next.videoLessons || first.videoLessons ? { videoLessons: next.videoLessons ?? first.videoLessons } : {}),
     controls: merge(first.controls, next.controls), keys: merge(first.keys, next.keys),
     objectives: merge(first.objectives, next.objectives), triedPaths: merge(first.triedPaths, next.triedPaths),
     limitations: merge(stillUncertain, next.limitations),

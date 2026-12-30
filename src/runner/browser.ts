@@ -1,19 +1,19 @@
 import { openGameAudioTab } from './game-audio.ts';
 import { PNG } from 'pngjs';
 import { sampleLuminance } from '../scene-sample.ts';
-import { gameViewport as viewport, restrictGamePage } from './game-page.ts';
+import { gameSurface, gameViewport, restrictGamePage, type GamePolicy, type GameSurface } from './game-page.ts';
 import { describeControlSurfaces, locateMarkers } from './control-appearance.ts';
 import { ScreenTextReader } from './screen-text.ts';
-import { findStartControl, isCanvasMenuCaption, isClockCaption } from '../game-controls.ts';
+import { findStartControl, isCanvasMenuCaption, isClockCaption, timedKeyPrompt } from '../game-controls.ts';
 import { readGameInterface, readVisibleResult, resultFromCanvas } from './visible-result.ts';
 import { classifyVisibleFailure } from '../contracts/visible-failure.ts';
 import { viewportTargetChanged } from './stale-input.ts';
 import { appendFile, mkdir, stat, statfs, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { Browser, BrowserContext, Page } from 'playwright';
+import type { Browser, BrowserContext, Frame, Page, Request } from 'playwright';
 import {
-  createId, gameActionSchema, gameUrlSchema, isRecordId,
+  createId, gameActionSchema, gameUrlSchema, isRecordId, viewportSchema,
 } from '../contracts/index.ts';
 import type {
   ActionExecution, ActionId, AttemptId, BrowserRunner, CapturedObservation, EvidenceFile,
@@ -31,8 +31,11 @@ class Attempt {
   readonly media: string;
   readonly journal: string;
   readonly stop = new AbortController();
+  readonly viewport: typeof gameViewport;
+  scene = new AbortController();
+  watchingFocus = false;
   readonly actions = new Set<ActionId>();
-  readonly inflightRequests = new Set<object>();
+  readonly inflightRequests = new Set<Request>();
   readonly video: VideoEvidence;
   readonly origin: string;
   readonly readResultScreen: boolean;
@@ -41,9 +44,12 @@ class Attempt {
   closing?: Promise<VideoEvidence | null>;
   context?: BrowserContext;
   page?: Page;
+  surface?: GameSurface;
   journalCreated = false;
   recording = false;
   ready = false;
+  firstCapture = true;
+  retriedFontLoad = false;
   openedAt = 0;
   gameVersion?: string;
   failedAssetCount = 0;
@@ -55,10 +61,12 @@ class Attempt {
   recoveryFrame = false;
   /** Chrome’s first recorded frame on the same monotonic clock as input timing. */
   firstFrameTime?: number;
-  latest?: { id: ObservationId; time: number; png: Buffer; pixels?: PNG };
+  latest?: { id: ObservationId; time: number; viewport: typeof gameViewport; png: Buffer; pixels?: PNG };
+  prompt?: { key: string; label: string; expires: number; rendered: boolean };
   afterAction?: ActionId;
 
   constructor(input: OpenAttempt, root: string) {
+    this.viewport = viewportSchema.parse(input.viewport ?? gameViewport);
     this.id = input.attemptId;
     this.runId = input.runId;
     this.initiallyMuted = input.sound === false;
@@ -78,7 +86,7 @@ class Attempt {
   }
 }
 
-/** Allow Stop to advance to evidence flush while an unfinished navigation is outstanding. */
+/** Let Stop flush the recording while Chrome is still loading the game. */
 function untilStopped<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
     const abort = () => reject(signal.reason);
@@ -97,7 +105,30 @@ function assertGamePage(attempt: Attempt): Page {
   return page;
 }
 
-async function apply(page: Page, action: GameAction, signal: AbortSignal) {
+async function movePointer(page: Page, action: Extract<GameAction, { type: 'move' | 'drag' }>,
+  viewport: typeof gameViewport, signal: AbortSignal, surface?: GameSurface) {
+  const start = performance.now();
+  for (let i = 1; i <= action.samples; i++) {
+    const fraction = i / action.samples;
+    const remaining = start + fraction * action.durationMs - performance.now();
+    if (remaining > 0) await delay(remaining, undefined, { signal });
+    signal.throwIfAborted();
+    const current = page.viewportSize();
+    if (current && (current.width !== viewport.width || current.height !== viewport.height)) {
+      throw new Error('Game resized during pointer movement.');
+    }
+    // Skip missed samples instead of dispatching a burst after a slow Chrome acknowledgement.
+    if (i < action.samples && performance.now() - start >= (i + 1) * action.durationMs / action.samples) continue;
+    const x = action.x + fraction * (action.toX - action.x);
+    const y = action.y + fraction * (action.toY - action.y);
+    const point = { x: Math.round(x * (viewport.width - 1)), y: Math.round(y * (viewport.height - 1)) };
+    if (surface) await surface.verify(point);
+    signal.throwIfAborted();
+    await page.mouse.move(point.x, point.y);
+  }
+}
+
+async function apply(page: Page, action: GameAction, viewport: typeof gameViewport, signal: AbortSignal, surface?: GameSurface) {
   signal.throwIfAborted();
   switch (action.type) {
     case 'wait':
@@ -108,32 +139,45 @@ async function apply(page: Page, action: GameAction, signal: AbortSignal) {
       const held: string[] = [];
       try {
         for (const key of keys) {
+          if (surface) await surface.verify();
           signal.throwIfAborted();
-          await page.keyboard.down(key);
           held.push(key);
+          await page.keyboard.down(key);
         }
         if (action.holdMs) await delay(action.holdMs, undefined, { signal });
       } finally {
+        if (surface && held.length) await surface.verify();
         const released = await Promise.allSettled(held.reverse().map(key => page.keyboard.up(key)));
         const failure = released.find(result => result.status === 'rejected');
         if (failure) throw failure.reason;
       }
       return;
     }
+    case 'move':
+    case 'drag':
     case 'click':
     case 'scroll': {
       const x = Math.round(action.x * (viewport.width - 1));
       const y = Math.round(action.y * (viewport.height - 1));
-      await page.mouse.move(x, y);
+      if (surface) await surface.verify({ x, y });
       signal.throwIfAborted();
-      if (action.type === 'scroll') {
+      await page.mouse.move(x, y);
+      if (surface) await surface.verify({ x, y });
+      signal.throwIfAborted();
+      if (action.type === 'move') {
+        await movePointer(page, action, viewport, signal, surface);
+      } else if (action.type === 'scroll') {
         await page.mouse.wheel(action.deltaX, action.deltaY);
       } else {
         const button = action.button ?? 'left';
         try {
           await page.mouse.down({ button });
-          if (action.holdMs) await delay(action.holdMs, undefined, { signal });
+          if (action.type === 'drag') await movePointer(page, action, viewport, signal, surface);
+          else if (action.holdMs) await delay(action.holdMs, undefined, { signal });
         } finally {
+          if (surface) await surface.verify(action.type === 'drag'
+            ? { x: Math.round(action.toX * (viewport.width - 1)), y: Math.round(action.toY * (viewport.height - 1)) }
+            : { x, y });
           await page.mouse.up({ button });
         }
       }
@@ -149,11 +193,13 @@ export class ChromeRunner implements BrowserRunner {
   private readonly screenText = new ScreenTextReader();
   private readonly finished = new Map<AttemptId, VideoEvidence | null>();
 
+  private readonly gamePolicy?: GamePolicy;
   private readonly audioExtension?: string;
   private readonly mutedRuns = new Map<RunId, boolean>();
   private audioChange = Promise.resolve();
 
-  constructor(browser: Browser, root: string, audioExtension?: string) {
+  constructor(browser: Browser, root: string, audioExtension?: string, gamePolicy?: GamePolicy) {
+    this.gamePolicy = gamePolicy;
     this.audioExtension = audioExtension;
     this.browser = browser;
     this.root = root;
@@ -207,14 +253,18 @@ export class ChromeRunner implements BrowserRunner {
 
   private async open(attempt: Attempt, url: string) {
     const signal = attempt.stop.signal;
+    const { viewport } = attempt;
     await mkdir(attempt.media, { recursive: true, mode: 0o700 });
     await writeFile(attempt.journal, JSON.stringify({
       at: new Date().toISOString(), type: 'open', attemptId: attempt.id, gameUrl: url,
     }) + '\n', { flag: 'wx', mode: 0o600 });
     attempt.journalCreated = true;
     signal.throwIfAborted();
-    const context = await this.browser.newContext({ viewport, deviceScaleFactor: 1, acceptDownloads: false });
+    const context = await this.browser.newContext({
+      viewport, deviceScaleFactor: 1, acceptDownloads: false, serviceWorkers: this.gamePolicy ? 'block' : undefined,
+    });
     attempt.context = context;
+    if (this.gamePolicy) await this.gamePolicy.install(context, url);
     signal.throwIfAborted();
     const tab = this.audioExtension ? await openGameAudioTab(context, this.audioExtension) : undefined;
     const page = tab?.page ?? await context.newPage();
@@ -224,18 +274,39 @@ export class ChromeRunner implements BrowserRunner {
     }
     attempt.page = page;
     signal.throwIfAborted();
-    const leaveGame = () => {
+    const leaveGame = (message = 'The game tried to navigate outside its original origin.') => {
       if (!signal.aborted) {
-        attempt.stop.abort(new Error('The game tried to navigate outside its original origin.'));
+        attempt.stop.abort(new Error(message));
         void this.closeAttempt(attempt.id).catch(() => {});
       }
     };
     await restrictGamePage(page, attempt.origin, leaveGame);
+    page.on('framenavigated', frame => {
+      if (frame === page.mainFrame() || attempt.surface?.contains(frame)) attempt.scene.abort(new Error('The game navigated.'));
+    });
+    const prepare = this.gamePolicy?.prepareFrame?.bind(this.gamePolicy);
+    const loaded = new Map<Frame, { failures: number; version?: string }>();
+    function owner(request: Request) {
+      // Chrome can issue a document request before it creates the owning frame.
+      try { return request.frame(); } catch { return undefined; }
+    }
+    function failed(request: Request) {
+      if (!prepare) { attempt.failedAssetCount++; return; }
+      const frame = owner(request);
+      if (!frame) return;
+      if (attempt.surface) {
+        if (frame === attempt.surface.frame) attempt.failedAssetCount++;
+      } else {
+        const item = loaded.get(frame) ?? { failures: 0 };
+        loaded.set(frame, { ...item, failures: item.failures + 1 });
+      }
+    }
     page.on('pageerror', () => {
-      if (!signal.aborted) attempt.pageErrorCount++;
+      if (!signal.aborted && (!prepare || attempt.surface)) attempt.pageErrorCount++;
     });
     page.on('request', request => {
-      if (CRITICAL_RESOURCE_TYPES.has(request.resourceType())) {
+      if (CRITICAL_RESOURCE_TYPES.has(request.resourceType()) &&
+          (!attempt.surface || owner(request) === attempt.surface.frame)) {
         attempt.inflightRequests.add(request);
       }
     });
@@ -247,15 +318,40 @@ export class ChromeRunner implements BrowserRunner {
       if (signal.aborted || !CRITICAL_RESOURCE_TYPES.has(request.resourceType())) return;
       const errorText = request.failure()?.errorText ?? '';
       if (/ERR_ABORTED|NS_BINDING_ABORTED/i.test(errorText)) return;
-      attempt.failedAssetCount++;
+      failed(request);
     });
     page.on('response', response => {
+      if (prepare && !attempt.surface && response.ok() && response.request().isNavigationRequest()) {
+        const version = response.headers()['x-game-version'] ?? response.headers()['x-build-id'];
+        const frame = owner(response.request());
+        if (frame && version) loaded.set(frame, { failures: loaded.get(frame)?.failures ?? 0, version });
+      }
       if (signal.aborted || response.status() < 400) return;
       const request = response.request();
       if (!CRITICAL_RESOURCE_TYPES.has(request.resourceType())) return;
       if (URL.parse(response.url())?.pathname === '/favicon.ico') return;
-      attempt.failedAssetCount++;
+      failed(request);
     });
+    const navigate = () => untilStopped(page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 }), signal);
+    let declared: string | undefined;
+    if (prepare) {
+      await navigate();
+      assertGamePage(attempt);
+      const preparing = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+      const surface = await untilStopped(prepare(page, url).then(frame => {
+        preparing.throwIfAborted();
+        assertGamePage(attempt);
+        return gameSurface(page, frame, viewport, () => leaveGame('The approved game frame lost focus, coverage or origin.'));
+      }), preparing);
+      assertGamePage(attempt);
+      attempt.surface = surface;
+      declared = loaded.get(surface.frame)?.version;
+      attempt.failedAssetCount = loaded.get(surface.frame)?.failures ?? 0;
+      loaded.clear();
+      for (const request of attempt.inflightRequests) {
+        if (owner(request) !== surface.frame) attempt.inflightRequests.delete(request);
+      }
+    }
     const recordingRequestedAt = performance.now();
     await page.screencast.start({
       onFrame: ({ timestamp }) => {
@@ -270,12 +366,14 @@ export class ChromeRunner implements BrowserRunner {
     await page.screenshot({ type: 'png', timeout: 3_000 });
     attempt.openedAt = performance.now();
     signal.throwIfAborted();
-    const entry = await untilStopped(page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 }), signal);
-    if (entry?.ok()) {
-      const headers = entry.headers();
-      const declared = headers['x-game-version'] ?? headers['x-build-id'];
-      if (declared && /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$/.test(declared)) attempt.gameVersion = declared;
+    if (!prepare) {
+      const entry = await navigate();
+      if (entry?.ok()) {
+        const headers = entry.headers();
+        declared = headers['x-game-version'] ?? headers['x-build-id'];
+      }
     }
+    if (declared && /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$/.test(declared)) attempt.gameVersion = declared;
     assertGamePage(attempt);
     attempt.ready = true;
   }
@@ -295,14 +393,50 @@ export class ChromeRunner implements BrowserRunner {
   }
 
   private async frame(attempt: Attempt, page: Page): Promise<CapturedObservation> {
-    const time = performance.now();
-    const capturedAt = new Date().toISOString();
-    const buffer = await page.screenshot({ type: 'png', timeout: 3_000 });
+    if (attempt.surface) await attempt.surface.verify();
+    const game = attempt.surface?.frame ?? page;
+    attempt.scene = new AbortController();
+    // One passive listener for this document. No runner or controller bindings in the game.
+    if (!attempt.watchingFocus) {
+      attempt.watchingFocus = true;
+      void game.evaluate(function watchFocus() {
+        return new Promise<boolean>(resolve => {
+          window.addEventListener('blur', () => resolve(true), { once: true });
+        });
+      }).then(changed => {
+        if (changed) attempt.scene.abort(new Error('The game lost focus.'));
+      }, () => { /* Navigation cancels the old document's listener. */ })
+        .finally(() => { attempt.watchingFocus = false; });
+    }
+    const viewport = page.viewportSize() ?? attempt.viewport;
+    let time = performance.now();
+    let capturedAt = new Date().toISOString();
+    // Chrome waits for fonts before painting. Give startup one longer wait.
+    // Keep action-target checks on the short deadline, including during loads.
+    const startup = attempt.firstCapture;
+    attempt.firstCapture = false;
+    const shot = page.screenshot({ type: 'png', timeout: startup ? 15_000 : 3_000 });
+    let buffer: Buffer;
+    try {
+      buffer = await (startup ? untilStopped(shot, attempt.stop.signal) : shot);
+    } catch (error) {
+      // Some builds load the level's fonts only after the menu. Retry
+      // observation once per attempt, never the preceding input.
+      if (startup || attempt.retriedFontLoad || !(error instanceof Error) ||
+          error.name !== 'TimeoutError' || !/waiting for fonts to load/i.test(error.message)) throw error;
+      attempt.stop.signal.throwIfAborted();
+      attempt.retriedFontLoad = true;
+      await attempt.surface?.verify();
+      assertGamePage(attempt);
+      time = performance.now();
+      capturedAt = new Date().toISOString();
+      buffer = await untilStopped(page.screenshot({ type: 'png', timeout: 10_000 }), attempt.stop.signal);
+    }
     const captureMs = performance.now() - time;
     let ocrMs: number | undefined;
     if (URL.parse(page.url())?.origin !== attempt.origin) throw new Error('The game left its original origin.');
-    if (attempt.webglAvailable === undefined && typeof page.evaluate === 'function') {
-      attempt.webglAvailable = await page.evaluate(() => {
+    if (attempt.webglAvailable === undefined && typeof game.evaluate === 'function') {
+      attempt.webglAvailable = await game.evaluate(() => {
         try {
           const canvas = document.createElement('canvas');
           return Boolean(canvas.getContext('webgl2') ?? canvas.getContext('webgl'));
@@ -320,8 +454,8 @@ export class ChromeRunner implements BrowserRunner {
     };
     const evidence = { id: createId('evidence'), kind: 'frame', attemptId: attempt.id, mimeType: 'image/png', bytes: buffer.length } as const;
     const [domResult, ui] = await Promise.all([
-      attempt.readResultScreen ? page.evaluate(readVisibleResult).catch(() => undefined) : undefined,
-      page.evaluate(readGameInterface).catch(() => ({ controls: [], hasCanvas: false, text: [] })),
+      attempt.readResultScreen ? game.evaluate(readVisibleResult).catch(() => undefined) : undefined,
+      game.evaluate(readGameInterface).catch(() => ({ controls: [], hasCanvas: false, text: [], renderedAtMs: undefined })),
     ]);
     const targets = [...ui.controls];
     const visibleText = [...(ui.text ?? [])];
@@ -357,16 +491,22 @@ export class ChromeRunner implements BrowserRunner {
     const controlsChanged = captionsComplete && attempt.visibleLabels !== labels;
     if (captionsComplete) attempt.visibleLabels = labels;
     // Closing an attempt deliberately captures one last frame after Stop.
+    if (attempt.surface) await attempt.surface.verify();
     if (URL.parse(page.url())?.origin !== attempt.origin) throw new Error('The game left its original origin.');
     const observation = { id: createId('observation'), frameId: evidence.id, capturedAt, ...viewport,
       ...(!attempt.latest && attempt.gameVersion ? { gameVersion: attempt.gameVersion } : {}), ...(visibleFailure ? { visibleFailure } : {}), ...(result ? { result } : {}) };
     await writeFile(join(attempt.media, evidence.id + '.png'), buffer, { flag: 'wx', mode: 0o600 });
     await attempt.log({ type: 'frame', observation, evidence, afterActionId: attempt.afterAction, diagnostics });
     attempt.recoveryFrame = !!visibleFailure;
-    attempt.latest = { id: observation.id, time, png: buffer, pixels };
+    const cue = timedKeyPrompt(visibleText);
+    const rendered = !!cue && ui.text.some(line => line === cue.text);
+    // Canvas text has no DOM node to recheck. Give it a short lifetime even on a long countdown.
+    attempt.prompt = cue && { key: cue.key, label: cue.label, rendered,
+      expires: time + Math.min(cue.durationMs, rendered ? Infinity : 1_500) };
+    attempt.latest = { id: observation.id, time, viewport, png: buffer, pixels };
     attempt.afterAction = undefined;
     return {
-      evidence, timing: { captureMs, ocrMs },
+      evidence, timing: { captureMs, ocrMs, renderedAtMs: ui.renderedAtMs },
       observation,
       ...(sceneSample && pixels ? { sceneSample, markers: locateMarkers(pixels, visibleText) } : {}),
       image: { mimeType: 'image/png', base64: buffer.toString('base64') },
@@ -397,11 +537,23 @@ export class ChromeRunner implements BrowserRunner {
       };
       attempt.afterAction = input.actionId;
       try {
-        const checkTarget = execution.observationToInputMs >= 400 && action.type !== 'wait';
-        const stale = checkTarget && viewportTargetChanged(attempt.latest.png,
-          await page.screenshot({ type: 'png', timeout: 3_000 }), action, attempt.latest.pixels);
+        if (attempt.surface) await attempt.surface.verify();
+        const { viewport } = attempt.latest;
+        const current = page.viewportSize() ?? attempt.viewport;
+        const cue = attempt.prompt && action.type === 'key' &&
+          (action.key === attempt.prompt.key || action.withKey === attempt.prompt.key) ? attempt.prompt : undefined;
+        const checkTarget = action.type !== 'wait' && (action.type !== 'key' || execution.observationToInputMs >= 400);
+        // A small countdown can vanish without changing enough pixels for the scene check.
+        const stale = current.width !== viewport.width || current.height !== viewport.height ||
+          (cue && performance.now() >= cue.expires) ||
+          (checkTarget && viewportTargetChanged(attempt.latest.png,
+            await page.screenshot({ type: 'png', timeout: 3_000 }), action, attempt.latest.pixels)) ||
+          (cue?.rendered && !await (attempt.surface?.frame ?? page).evaluate(readGameInterface).then(ui => {
+            const fresh = timedKeyPrompt(ui.text);
+            return fresh && fresh.durationMs > 0 && fresh.key === cue.key && fresh.label === cue.label;
+          }, () => false)) || (cue && performance.now() >= cue.expires) || attempt.scene.signal.aborted;
         attempt.stop.signal.throwIfAborted();
-        if (checkTarget) execution.targetCheckMs = performance.now() - started;
+        if (checkTarget || cue) execution.targetCheckMs = performance.now() - started;
         if (stale) {
           attempt.recoveryFrame = true;
           execution.result = 'stale';
@@ -411,12 +563,14 @@ export class ChromeRunner implements BrowserRunner {
           execution.videoOffsetMs = attempt.videoOffset(performance.now());
           execution.startedAt = new Date().toISOString();
           const dispatch = performance.now();
-          await apply(page, action, attempt.stop.signal);
+          const signal = AbortSignal.any([attempt.stop.signal, attempt.scene.signal]);
+          await apply(page, action, viewport, signal, attempt.surface);
+          signal.throwIfAborted();
           if (action.type !== 'wait') execution.dispatchMs = performance.now() - dispatch;
         }
         attempt.stop.signal.throwIfAborted();
       } catch (error) {
-        execution.result = attempt.stop.signal.aborted ? 'cancelled' : 'failed';
+        execution.result = attempt.stop.signal.aborted || attempt.scene.signal.aborted ? 'cancelled' : 'failed';
         execution.detail = error instanceof Error ? error.message : String(error);
       }
       await attempt.log({ type: 'action', beforeObservationId: input.beforeObservationId, action, ...execution });

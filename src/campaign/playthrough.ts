@@ -1,6 +1,7 @@
 import { branchMap, landmarkKey } from './exploration.ts';
+import { taughtHolds } from './key-holds.ts';
 import { describeStall, reviewForStall } from './stall.ts';
-import { findStartControl, isCanvasMenuCaption, formatGameAction, visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
+import { findStartControl, groundedKeys, GUIDE_CAPTION, TRAINING_CAPTION, isCanvasMenuCaption, actionHint, timedKeyPrompt, visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
 import { evaluateObjectives, ownedObservations, isRecoveryCaption, INPUT_LIMITS } from '../contracts/index.ts';
 import type { ActionEvent, AttemptRecord, CapturedObservation, GameAction, InferenceRequest, PlayIntent, RunRecord, Scenario, ScenarioDraft, ScreenQuote } from '../contracts/index.ts';
 
@@ -53,31 +54,40 @@ export function discoveryGuide() {
   let phase: Phase = 'opening';
   let steps = 0;
   const practiced = new Set<string>();
-  type Step = { action: GameAction; purpose: string; after: Phase; practice?: string };
+  type Step = { action: GameAction; purpose: string; after: Phase; practice?: string[] };
   return {
-    next(frame: CapturedObservation, remaining: number): Step | undefined {
+    next(frame: CapturedObservation, remaining: number, seekControls = false): Step | undefined {
       const controls = frame.visibleControls ?? [];
       const click = (caption: RegExp, purpose: string, after: Step['after']): Step | undefined => {
         const target = controls.find(c => caption.test(c.label.trim()));
         if (target) return { action: { type: 'click', x: target.x, y: target.y }, purpose, after };
       };
-      if (phase === 'opening' && remaining >= 3 && findStartControl(controls)) {
-        return click(/^(?:how to play|learn to play|instructions|tutorial|help)$/i, 'Open the visible guide and read its instructions.', 'reading');
+      if (phase === 'opening' && remaining >= 3 && (seekControls || findStartControl(controls))) {
+        const purpose = 'Open the visible guide and read its instructions.';
+        const help = controls.filter(c => c.source !== 'image' && c.label.trim() === '?');
+        return click(GUIDE_CAPTION, purpose, 'reading') ??
+          (seekControls ? click(TRAINING_CAPTION, purpose, 'reading') : undefined) ??
+          (seekControls && help.length === 1 ? { action: { type: 'click', x: help[0]!.x, y: help[0]!.y },
+            purpose, after: 'reading' } : undefined);
       }
       if (phase !== 'reading') return;
-      if (!steps && findStartControl(controls) && controls.some(c => /^(?:how to play|learn to play|instructions|tutorial|help)$/i.test(c.label.trim()))) {
-        return { action: { type: 'wait', durationMs: 400 }, purpose: 'Wait for the guide to open.', after: 'reading' };
+      if (!steps && ((!controls.length && !frame.visibleText?.length) ||
+          findStartControl(controls) && controls.some(c => GUIDE_CAPTION.test(c.label.trim()) || TRAINING_CAPTION.test(c.label.trim())))) {
+        return { action: { type: 'wait', durationMs: 600 }, purpose: 'Wait for the guide to open.', after: 'reading' };
       }
       const exit = click(/^(?:skip tutorial|start(?: game| run| playing)?|resume(?: game)?|play(?: now| game)?|done|finish(?: tutorial)?)$/i,
         'Enter play after reading the guide.', 'finished') ??
         click(/^(?:back|close|main menu|exit tutorial)$/i, 'Close the guide and return to play.', 'finished');
       if (remaining > 2 && steps < 6) {
         if (controls.some(c => /^(?:skip tutorial|exit tutorial)$/i.test(c.label))) {
-          for (const line of frame.renderedText?.length ? frame.renderedText : frame.visibleText ?? []) {
+          for (const line of new Set([...(frame.renderedText ?? []), ...(frame.visibleText ?? [])])) {
             const keys = visibleGameKeys([line]);
             const key = keys.find(k => !practiced.has(line + k));
-            if (key) return { action: { type: 'key', key, holdMs: /\bhold\b/i.test(line) ? INPUT_LIMITS.holdMs : 500 },
-              purpose: 'Follow the current tutorial instruction: “' + line + '”', after: 'reading', practice: line + key };
+            if (!key) continue;
+            const hold = [...taughtHolds([line], keys).values()].find(a => a.key === key);
+            return { action: hold ?? { type: 'key', key, holdMs: /\bhold\b/i.test(line) ? INPUT_LIMITS.holdMs : 500 },
+              purpose: 'Follow the current tutorial instruction: “' + line + '”', after: 'reading',
+              practice: hold?.withKey ? [line + key, line + hold.withKey] : [line + key] };
           }
         }
         const next = click(/^(?:next(?: page| step)?|continue tutorial)$/i, 'Read the next guide page.', 'reading');
@@ -89,7 +99,7 @@ export function discoveryGuide() {
     applied(step: Step) {
       if (phase === 'reading') steps++;
       phase = step.after;
-      if (step.practice) practiced.add(step.practice);
+      for (const key of step.practice ?? []) practiced.add(key);
     },
   };
 }
@@ -98,12 +108,15 @@ export function discoveryGuide() {
 export function readBindings(attempt: AttemptRecord, frame: CapturedObservation) {
   const rendered = frame.renderedText ?? [];
   const renderedKeys = new Set(visibleGameKeys(rendered));
-  const additional = (frame.visibleText ?? []).filter(line => visibleGameKeys([line]).some(key => !renderedKeys.has(key)));
+  const additional = (frame.visibleText ?? []).filter(line =>
+    // A stray glyph before dialogue punctuation is not a control legend.
+    !/^[A-Z]\s*[–—]\s*\p{L}[^.!?]*[.!?]\s+\p{L}/u.test(line.trim()) &&
+    visibleGameKeys([line]).some(key => !renderedKeys.has(key)));
   const lines = [...rendered, ...additional];
   const controls = attempt.taughtControls ??= [];
   const bindings = attempt.observedBindings ??= [];
   for (const line of lines) {
-    if (!visibleGameKeys([line]).length) continue;
+    if (timedKeyPrompt([line]) || !visibleGameKeys([line]).length) continue;
     if (!controls.includes(line) && controls.length < 12) controls.push(line);
     const legend = visibleKeyLegend(line);
     const clauses = legend.length ? legend : line.split(/(?<=[.!?])\s+|;\s*/).map(text => ({ text, keys: visibleGameKeys([text]) }));
@@ -119,7 +132,7 @@ export function readBindings(attempt: AttemptRecord, frame: CapturedObservation)
 }
 
 export function canProbeBinding(text: string) {
-  return !/\b(?:quit|pause|restart|reset|main menu|open (?:settings|menu))\b/i.test(text);
+  return !/\b(?:quit|exit|pause|restart|reset|main menu|ends? (?:the )?(?:game|run|round)|open (?:settings|menu))\b/i.test(text);
 }
 
 export function appliedGameplayKeys(attempts: AttemptRecord[]) {
@@ -140,7 +153,9 @@ export function appliedGameplayKeys(attempts: AttemptRecord[]) {
 
 export function gameplayFrame(frame: CapturedObservation, state: string) {
   if (state !== 'playing' || frame.startControl || frame.observation.result || frame.observation.visibleFailure) return false;
-  if (frame.visibleControls?.some(c => /^(?:skip (?:intro|tutorial)|resume(?: game)?|play again|run again|try again)$/i.test(c.label))) return false;
+  // Button text can include a separately rendered keyboard or gamepad hint.
+  // A clickable interstitial is outside gameplay, even when it animates.
+  if (frame.visibleControls?.some(c => /^(?:skip(?: (?:intro|tutorial|to start))?|resume(?: game)?|play again|run again|try again|next|continue)(?:\s+(?:enter|esc(?:ape)?|space|return)(?:\s*\/\s*\w+)*)?[ ›»→]*$/i.test(c.label))) return false;
   return !frame.visibleText?.some(line => /^(?:loading(?:\s.*)?|please wait|game over|paused|you (?:won|lost))[. …!]*$/i.test(line.trim()));
 }
 
@@ -175,7 +190,8 @@ function campaignCoverage(run: RunRecord, finished: AttemptRecord[]): Context['c
     uniqueMilestones: milestones.size,
     leastVisited: [...milestones.values()].sort((a, b) => a.sessions - b.sessions).slice(0, 8),
     appliedKeys: Array.from(keys, ([key, sessions]) => ({ key, sessions })).sort((a, b) => a.sessions - b.sessions).slice(0, 24),
-    untriedKeys: [...advertised].filter(key => !keys.has(key)).slice(0, 24),
+    untriedKeys: groundedKeys({ controls: run.knowledge?.controls ?? [], keys: [...advertised], effects: run.knowledge?.effects })
+      .filter(key => !keys.has(key)).slice(0, 24),
   };
 }
 
@@ -194,7 +210,7 @@ export function planContext(run: RunRecord, count: number) {
     observed: bounded(outcomeSignature(attempt) ?? attempt.outcome!.observedOutcome),
     milestone: attempt.checkpoint?.scene,
     inputs: [...new Set(attempt.events.filter(e => e.result === 'applied' && e.action.type !== 'wait')
-      .map(e => e.action.type === 'click' ? 'click a visible target' : formatGameAction(e.action)))].slice(-8),
+      .map(e => e.action.type === 'click' ? 'click a visible target' : actionHint(e.action)))].slice(-8),
   }));
   const byId = new Map(finished.map(a => [a.id, a]));
   const revisited = new Set(assigned.flatMap(s => {
@@ -294,6 +310,8 @@ export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof pla
   objectives.sort((a, b) => used(a.text) - used(b.text));
   bindings.sort((a, b) => Number(tried.has(a.key)) - Number(tried.has(b.key)) || used(a.text) - used(b.text));
   const finished = new Set(done.map(a => a.scenarioId));
+  const eligible = new Set(groundedKeys({ controls: run.knowledge?.controls ?? [], keys: bindings.map(b => b.key),
+    effects: run.knowledge?.effects }));
   const open = new Set(assigned.filter(s => !finished.has(s.id) && s.questionKey).map(s => s.questionKey!));
   const landmarks = branchMap(done).slice(0, 20);
   const alternativesBySlot: GroundedGoal[][] = [];
@@ -328,7 +346,7 @@ export function groundedGoalOptions(run: RunRecord, slots: ReturnType<typeof pla
       description: playerStep + ' Follow this on-screen objective when available: “' + goal.text + '”',
       observableOutcome: 'Record a visible change toward “' + goal.text + '” and the action that caused it.', goalEvidence: goal,
     }));
-    const fromBindings: GroundedGoal[] = bindings.filter(b => !reservedKeys.has(b.key)).map(({ key, text, observationId }) => ({
+    const fromBindings: GroundedGoal[] = bindings.filter(b => eligible.has(b.key) && !reservedKeys.has(b.key) && canProbeBinding(b.text)).map(({ key, text, observationId }) => ({
       questionKey: 'binding:' + key,
       description: playerStep + ' During active play try ' + key + ' as shown: “' + text + '” Then continue toward an ending.',
       observableOutcome: 'Record what happens after ' + key + ' during gameplay, then follow the next visible objective.',

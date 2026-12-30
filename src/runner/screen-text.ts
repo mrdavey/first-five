@@ -3,10 +3,16 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import Tesseract from 'tesseract.js';
 import { PNG } from 'pngjs';
-import { visibleKeyLegend } from '../game-controls.ts';
+import { motionInstruction, visibleGameKeys, visibleKeyLegend } from '../game-controls.ts';
 import type { VisibleControl } from '../contracts/index.ts';
 
 const require = createRequire(import.meta.url);
+
+const guideNavigation = /^(?:back|skip tutorial|exit tutorial|continue tutorial|next(?: page| step)?)$/i;
+function instruction(label: string) {
+  return motionInstruction(label) || visibleKeyLegend(label).length > 0 ||
+    (/\b(?:press|hold|tap|use|with|move|steer|keys?)\b/i.test(label) && visibleGameKeys([label]).length > 0);
+}
 
 /** Remove broad background fills so sparse lettering on a drawn button reads like printed text. */
 function textMask(source: PNG) {
@@ -52,7 +58,7 @@ export class ScreenTextReader {
   private priorityWaiting = false;
 
   async read(png: Buffer, width: number, height: number, pixels?: PNG, priority = false): Promise<VisibleControl[] | undefined> {
-    const key = createHash('sha256').update(png).digest('hex');
+    const key = createHash('sha256').update([width, height].join(',')).update(png).digest('hex');
     const cached = this.cache.get(key);
     if (cached) return cached;
     if (this.active?.key === key) return this.active.captions.catch(() => undefined);
@@ -96,12 +102,14 @@ export class ScreenTextReader {
       const result: VisibleControl[] = [];
       for (const block of data.blocks ?? []) for (const paragraph of block.paragraphs) for (const line of paragraph.lines) {
         const label = line.text.trim().replace(/\s+/g, ' ');
-        if (!label || label.length > 240 || line.confidence < 65 || (rectangle && !visibleKeyLegend(label).length)) continue;
+        if (!label || label.length > 240 || line.confidence < 65) continue;
+        if (rectangle && !instruction(label) && !guideNavigation.test(label)) continue;
         const { x0, x1, y0, y1 } = line.bbox;
         result.push({ label, x: (x0 + x1) / (2 * width), y: (y0 + y1) / (2 * height), source: 'image' });
-        if (result.length === 32) return result;
+        if (result.length === 32 && !rectangle) return result;
       }
-      return result;
+      // A secondary crop can expose stray words. Keep navigation only next to a binding.
+      return rectangle && !result.some(c => instruction(c.label)) ? [] : result;
     };
     const result = await captions(image);
     // A dark HUD over a bright scene can invert the foreground assumed by the full-frame mask.
@@ -112,15 +120,21 @@ export class ScreenTextReader {
       const key = decoded && decoded.width === width && decoded.height === height
         ? createHash('sha256').update([width, height, top].join(',')).update(decoded.data.subarray(
           4 * top * width, 4 * (top + band) * width)).digest('hex') : undefined;
-      let legends = key ? this.bands.get(key) : undefined;
-      if (!legends) {
-        legends = await captions(png, { left: 0, top, width, height: band });
+      let lines = key ? this.bands.get(key) : undefined;
+      if (!lines) {
+        lines = await captions(png, { left: 0, top, width, height: band });
+        // Exclude busy scenery beside a centered tutorial panel. Tesseract
+        // reports rectangle results in the original image's coordinates.
+        if (!top && !lines.length && width >= 480 && band >= 64) {
+          const left = Math.floor(width / 4);
+          lines = await captions(png, { left, top, width: width - 2 * left, height: band });
+        }
         if (key) {
           if (this.bands.size >= 32) this.bands.delete(this.bands.keys().next().value!);
-          this.bands.set(key, legends);
+          this.bands.set(key, lines);
         }
       }
-      for (const legend of legends) if (!result.some(c => c.label === legend.label)) result.unshift(legend);
+      for (const line of lines) if (!result.some(c => c.label === line.label)) result.unshift(line);
     }
     return result.slice(0, 32);
   }

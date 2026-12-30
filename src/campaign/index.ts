@@ -1,7 +1,8 @@
-import { formatGameAction, visibleGameKeys } from '../game-controls.ts';
+import { discoveryKnowledge, discoveryLimits } from './discovery-review.ts';
+import { formatGameAction, groundedKeys, visibleGameKeys } from '../game-controls.ts';
 import { playerInstructions, requirementFor } from '../contracts/index.ts';
 import {
-  createId, mergeKnowledge, DISCOVERY_ATTEMPT_COUNT, getReportNextStep, normalizeRunInput, parseModelOutput,
+  canonicalJson, createId, verifyAssignment, mergeKnowledge, DISCOVERY_ATTEMPT_COUNT, getReportNextStep, normalizeRunInput, parseModelOutput,
   RUN_SCHEMA_VERSION, validateScenarioBatch,
 } from '../contracts/index.ts';
 import type {
@@ -14,13 +15,12 @@ import { reviewProgress } from './review-progress.ts';
 import type { FrameLoader } from '../investigator/types.ts';
 import { groundedGoalOptions, planContext } from './playthrough.ts';
 import { planningFailureReason } from './planning-diagnostic.ts';
+import { independentSlots, playIndependent } from './independent.ts';
 import { playScoredQueue } from './queue.ts';
 import { playAttempt, summarizeAttempt } from './attempt.ts';
 import { checkInferenceTrace, errorMessage, isModelDecodeError, untilAborted } from './model.ts';
 import { ensureDiscoveryStartupLimitation } from './startup.ts';
 
-const DISCOVERY_DECISIONS = 10;
-const DISCOVERY_MS = 60_000;
 const PLAN_GROUP_SIZE = 10;
 const PLAN_CONTEXT_SIZE = 40;
 const PLAN_CONTEXT_TEXT_LENGTH = 200;
@@ -33,7 +33,7 @@ const discoveryDrafts: ScenarioDraft[] = [
     observableOutcome: 'Reach interactive gameplay or opening controls and observe a visible response to an input.',
   },
   {
-    description: 'Use the earlier discovery to enter gameplay and try another visible path or verify an uncertain control.',
+    description: 'Use the earlier discovery. If gameplay controls are still unknown, look for a visible guide or help icon and read the controls. Enter gameplay and verify an uncertain control or try another path.',
     observableOutcome: 'Observe a different response or confirm how a previously uncertain control works.',
   },
 ];
@@ -51,6 +51,8 @@ export interface Campaign {
   prepareDevice(options: RunOptions): Promise<DeviceStatus>;
   /** Run discovery and scoring, leaving a durable checkpoint for the investigator. */
   start(input: RunInput, options: RunOptions): Promise<RunRecord>;
+  /** Reopen only unspent independent slots, preserving interrupted attempts. */
+  resume(run: RunRecord, options: RunOptions): Promise<RunRecord>;
   /** Play the investigator's saved scenario in the reserved attempt. */
   playFollowUp(run: RunRecord, options: RunOptions): Promise<RunRecord>;
 }
@@ -123,7 +125,7 @@ export function createCampaign({
       observations: [], events: [], evidence: [], decisions: 0,
     };
     await journal.save(run => ({ attempts: [...run.attempts, started] }));
-    const canReview = scenario.kind === 'scored' && journal.run.input.allowCloudFrames && loadFrame;
+    const canReview = scenario.kind === 'scored' && journal.run.input.allowCloudFrames && journal.run.input.allowCloudText !== false && loadFrame;
     const result = await playAttempt(runner, inference, journal.run, scenario, started, limits, options,
       canReview ? async (snapshot, episode, signal) => {
         if (progressReviewsStarted >= 3 || signal.aborted) return;
@@ -139,6 +141,8 @@ export function createCampaign({
       // Its old coordinates are not a reusable control on another layout.
       const learned = new Set(result.actionLessons?.map(lesson => lesson.eventId));
       const observations = result.events.flatMap(event => event.result === 'applied' && event.afterObservationId &&
+        !(event.action.type === 'key' && journal.run.knowledge?.effects?.some(t =>
+          event.action.type === 'key' && t.key === event.action.key && t.effect === 'automatic')) &&
         !(journal.run.input.mode === 'progression' && event.action.type === 'click' && (event.recovery || learned.has(event.id))) &&
         event.observedChange && !event.observedChange.startsWith('The captured image ') && event.action.type !== 'wait'
         ? [{ input: formatGameAction(event.action), effect: event.observedChange }] : []).slice(-8);
@@ -161,7 +165,11 @@ export function createCampaign({
         }
       }
       if (Object.values(delta).some(items => items.length)) {
-        await journal.save(run => ({ knowledge: mergeKnowledge(run.knowledge, delta) }));
+        await journal.save(run => {
+          const knowledge = mergeKnowledge(run.knowledge, delta);
+          if (run.input.mode === 'progression') knowledge.keys = groundedKeys(knowledge);
+          return { knowledge };
+        });
       }
     }
     return result;
@@ -178,7 +186,7 @@ export function createCampaign({
     if (!candidates.length) return [];
     try {
       const output = await generate({
-        purpose: 'learn-moves', route: 'device-preferred', allowCloudFrames: false,
+        purpose: 'learn-moves', route: 'device-preferred', allowCloudFrames: false, allowCloudText: run.input.allowCloudText,
         input: { instructions: playerInstructions(run.input.instructions, run.knowledge), controls, candidates },
       }, options);
       return resolveMoveDefinitions(parseModelOutput('learn-moves', output), candidates);
@@ -204,7 +212,7 @@ export function createCampaign({
           const reply = await generate({
             purpose: 'plan',
             route: 'device-preferred',
-            allowCloudFrames: input.allowCloudFrames,
+            allowCloudFrames: input.allowCloudFrames, allowCloudText: input.allowCloudText,
             input: { instructions: playerInstructions(input.instructions, knowledge), knowledge, count, existing },
           }, options);
           const group = validateScenarioBatch(reply, count);
@@ -260,7 +268,7 @@ export function createCampaign({
       const requestStart = performance.now();
       try {
         const output = await generate({
-          purpose: 'plan', route: 'device-preferred', allowCloudFrames: run.input.allowCloudFrames,
+          purpose: 'plan', route: 'device-preferred', allowCloudFrames: run.input.allowCloudFrames, allowCloudText: run.input.allowCloudText,
           input: { instructions: playerInstructions(run.input.instructions, run.knowledge),
             knowledge: run.knowledge!, count, existing, playthrough: retry ? {
               ...context, focus: context.focus + '\nThe earlier draft was invalid or duplicated an assigned objective. Return exactly the requested distinct goals and observable outcomes.',
@@ -292,11 +300,83 @@ export function createCampaign({
     return admit(drafts, requests.length ? diagnostic : undefined);
   }
 
+  async function independent(initial: RunRecord, options: RunOptions, resume = false) {
+    if (active) throw Error('A campaign is already active.');
+    if (options.demonstration) throw Error('Independent and directed trials cannot use demonstrations.');
+    active = true;
+    try {
+      const portable = initial.input.portable;
+      if (portable) await verifyAssignment(portable);
+      const saved = (resume || portable) ? await store.loadRun(initial.id) : null;
+      if (saved && canonicalJson(saved.input.portable?.request ?? null) !== canonicalJson(portable?.request ?? null)) {
+        throw Error('Conflicting request ID. Use a new request ID for different settings.');
+      }
+      if (saved && (!resume || saved.phase === 'completed')) return saved;
+      if (resume && !saved) throw Error('Saved trial not found.');
+      const journal = createJournal(saved ?? initial, store, options);
+      if (!saved) {
+        try { await journal.initialize(); }
+        catch (error) {
+          const existing = portable && await store.loadRun(initial.id);
+          if (existing?.input.portable && canonicalJson(existing.input.portable.request) === canonicalJson(portable?.request)) return existing;
+          throw error;
+        }
+      }
+      const run = journal.run;
+      const spent = new Set(run.attempts.map(a => a.scenarioId));
+      const slots = run.scenarios.filter(s => !spent.has(s.id));
+      // Acquire the durable revision before any preparation or navigation.
+      await journal.save({ phase: 'scored', failure: undefined, attempts: run.attempts.map(a => a.outcome ? a : {
+        ...a, outcome: { stopReason: 'cancelled', observedOutcome: 'Interrupted before completion.', endedAt: run.updatedAt },
+      }) });
+      try {
+        options.signal.throwIfAborted();
+        const device = slots.length && await prepareDevice(options);
+        if (device && (!run.input.allowCloudFrames || !run.input.allowCloudText) && device.state !== 'ready') {
+          throw Error('Private play needs an available local player.');
+        }
+        const save = (row: AttemptRecord) => journal.save(current => ({
+          attempts: current.attempts.map(item => item.id === row.id ? row : item),
+        }));
+        await playScoredQueue(slots, run.limits.concurrency ?? 'auto', options.signal, async (scenario, signal, onInputTiming) => {
+          signal.throwIfAborted();
+          const started: AttemptRecord = { id: createId('attempt'), scenarioId: scenario.id, startedAt: new Date().toISOString(),
+            observations: [], events: [], evidence: [], decisions: 0 };
+          await journal.save(current => ({ attempts: [...current.attempts, started] }));
+          const attempt = await playIndependent(runner, inference, run, scenario, started, { ...options, signal, onInputTiming }, save);
+          await save(attempt);
+          return attempt;
+        }, hasComputeHeadroom);
+        await journal.save({ phase: 'completed' });
+      } catch (error) {
+        await journal.save(options.signal.aborted ? { phase: 'stopped' } : {
+          phase: 'failed', failure: { stage: 'campaign', message: errorMessage(error), retryable: true },
+        });
+      }
+      return journal.run;
+    } finally {
+      active = false;
+    }
+  }
+
   return {
     prepareDevice,
+    async resume(run, options) {
+      if (run.input.mode !== 'independent' && run.input.mode !== 'directed') throw Error('Only independent or directed runs can resume.');
+      return independent(run, options, true);
+    },
     async start(input, options) {
       if (active) throw new Error('A campaign is already active.');
       const normalized = normalizeRunInput(input);
+      if (normalized.input.mode === 'independent' || normalized.input.mode === 'directed') {
+        const request = normalized.input.portable?.request;
+        const time = new Date().toISOString();
+        return independent({
+          ...normalized, id: request ? `run_${request.requestId}` : createId('run'),
+          schemaVersion: RUN_SCHEMA_VERSION, revision: 0, phase: 'setup', createdAt: time, updatedAt: time,
+          scenarios: independentSlots(normalized), attempts: [], followUp: { status: 'skipped', reason: 'Independent trials.' },
+        }, options);
+      }
       progressReviewsStarted = 0;
       const taught = includeInstructedKeys(options.demonstration?.knowledge, playerInstructions(normalized.input.instructions, options.demonstration?.knowledge));
       const time = new Date().toISOString();
@@ -322,14 +402,9 @@ export function createCampaign({
         try {
           const device = await preparation;
           options.signal.throwIfAborted();
-          if (!journal.run.input.allowCloudFrames && device.state !== 'ready') {
+          if ((!journal.run.input.allowCloudFrames || journal.run.input.allowCloudText === false) && device.state !== 'ready') {
             throw new Error('Private play needs the on-device model. Check model availability in Chrome and start again. No game frames were sent.');
           }
-          const discoveryLimits = {
-            ...journal.run.limits,
-            maxDecisionsPerAttempt: Math.min(journal.run.limits.maxDecisionsPerAttempt, DISCOVERY_DECISIONS),
-            maxAttemptMs: Math.min(journal.run.limits.maxAttemptMs, DISCOVERY_MS),
-          };
           const discoveryScenarios: Scenario[] = discoveryDrafts.slice(journal.run.demonstration ? 1 : 0, DISCOVERY_ATTEMPT_COUNT).map(
             (draft) => ({ ...draft, id: createId('scenario'), kind: 'discovery' }),
           );
@@ -337,20 +412,12 @@ export function createCampaign({
           const summaries: AttemptSummary[] = [];
           const discoveryResults: AttemptRecord[] = [];
           for (const scenario of discoveryScenarios) {
-            const result = await playScenario(journal, scenario, discoveryLimits, options);
+            const result = await playScenario(journal, scenario, discoveryLimits(journal.run, options), options);
             discoveryResults.push(result);
             summaries.push(summarizeAttempt(scenario, result));
             if (journal.run.input.mode === 'progression') {
-              // The play decisions already describe their visible checkpoints. Avoid another model turn.
-              const knowledge = {
-                controls: [...new Set(discoveryResults.flatMap(a => a.taughtControls ?? []))],
-                keys: [...new Set(discoveryResults.flatMap(a => [...visibleGameKeys(a.taughtControls ?? []),
-                  ...a.events.flatMap(e => e.result === 'applied' && e.action.type === 'key' ? [e.action.key] : [])]))],
-                objectives: [...new Set(discoveryResults.flatMap(a => a.observedObjectives?.map(goal => goal.text) ?? []))],
-                triedPaths: discoveryResults.flatMap(a => a.checkpoint ? [a.checkpoint.scene] : []),
-                limitations: discoveryResults.filter(a => a.outcome?.stopReason === 'model-error').map(a => a.outcome!.observedOutcome),
-              };
-              await journal.save({ knowledge: ensureDiscoveryStartupLimitation(mergeKnowledge(taught, knowledge), discoveryResults) });
+              const knowledge = await discoveryKnowledge(journal.run, discoveryResults, taught, options);
+              await journal.save({ knowledge: ensureDiscoveryStartupLimitation(knowledge, discoveryResults) });
               continue;
             }
             let parsedKnowledge: DiscoveryKnowledge | undefined;
@@ -359,7 +426,7 @@ export function createCampaign({
                 const reply = await generate({
                   purpose: 'discovery',
                   route: 'device-preferred',
-                  allowCloudFrames: journal.run.input.allowCloudFrames,
+                  allowCloudFrames: journal.run.input.allowCloudFrames, allowCloudText: journal.run.input.allowCloudText,
                   input: { instructions: playerInstructions(journal.run.input.instructions, journal.run.knowledge), attempts: [...summaries] },
                 }, options);
                 parsedKnowledge = parseModelOutput('discovery', reply);
@@ -408,7 +475,9 @@ export function createCampaign({
             (scenario, signal, onInputTiming) => playScenario(journal, scenario, journal.run.limits, { ...options, signal, onInputTiming }),
             hasComputeHeadroom);
           options.signal.throwIfAborted();
-          await journal.save({ phase: 'investigating' });
+          await journal.save(journal.run.input.allowCloudText === false
+            ? { phase: 'completed', followUp: { status: 'skipped', reason: 'Evidence-only finish.' } }
+            : { phase: 'investigating' });
           options.signal.throwIfAborted();
         } catch (error) {
           if (options.signal.aborted) {
@@ -431,6 +500,7 @@ export function createCampaign({
     },
     async playFollowUp(run, options) {
       if (active) throw new Error('A campaign is already active.');
+      if (run.input.allowCloudText === false) throw new Error('Cloud text sharing is off.');
       if (run.followUp.status !== 'requested') throw new Error('A saved follow-up request is required.');
       const { scenario, attemptId } = run.followUp.request;
       const saved = run.attempts.find(({ id }) => id === attemptId);

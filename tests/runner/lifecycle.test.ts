@@ -40,13 +40,14 @@ async function fixture(t: TestContext, holdNavigation = false) {
       for (const listener of listeners.get(event) ?? []) listener(...args);
     },
     url: () => input.gameUrl,
+    viewportSize: () => null,
     isClosed: () => false,
     async goto() {
       navigated = true;
       navigating.resolve();
       if (holdNavigation) await navigation.promise;
     },
-    evaluate: (fn: { name: string }) => Promise.resolve(fn.name === 'readGameInterface' ? { controls: [], hasCanvas: false } : webglAvailable),
+    evaluate: (fn: { name: string }) => Promise.resolve(fn.name === 'readGameInterface' ? { controls: [], hasCanvas: false } : fn.name === 'watchFocus' ? undefined : webglAvailable),
     mouse: {
       move() { calls.push('point'); },
       down({ button }: { button: string }) { calls.push('down ' + button); mousePressed.resolve(); },
@@ -56,7 +57,7 @@ async function fixture(t: TestContext, holdNavigation = false) {
       down(key: string) { calls.push('down ' + key); keyPressed.resolve(); },
       up(key: string) { calls.push('up ' + key); },
     },
-    screenshot() {
+    async screenshot() {
       calls.push(navigated ? 'frame' : 'paint');
       if (!navigated) emitFrame();
       return Buffer.from('test frame');
@@ -108,6 +109,50 @@ test('a failed opening screenshot still flushes the recording that already start
   assert.ok(video);
   assert.deepEqual(calls, ['flush', 'close']);
   assert.deepEqual((await journal()).at(-1).video, video);
+});
+
+test('only the first game capture can wait for slow startup fonts', async t => {
+  const { runner, input, page } = await fixture(t);
+  await runner.openAttempt(input);
+  t.mock.method(page, 'screenshot', async ({ timeout }: { timeout: number }) => {
+    if (timeout < 4_000) throw Error('Timed out waiting for fonts.');
+    return Buffer.from('loaded game');
+  });
+  const frame = await runner.capture(input.attemptId);
+  assert.equal(Buffer.from(frame.image.base64, 'base64').toString(), 'loaded game');
+  await assert.rejects(runner.capture(input.attemptId), /waiting for fonts/);
+  await runner.closeAttempt(input.attemptId);
+});
+
+test('a delayed level font can recover one fresh observation without duplicating the preceding action', async t => {
+  const { runner, input, page, journal } = await fixture(t);
+  await runner.openAttempt(input);
+  const first = await runner.capture(input.attemptId);
+  await runner.execute({ attemptId: input.attemptId, actionId: createId('action'),
+    beforeObservationId: first.observation.id, action: { type: 'wait', durationMs: 1 } });
+  t.mock.method(page, 'screenshot', async ({ timeout }: { timeout: number }) => {
+    if (timeout < 4_000) throw Object.assign(Error('page.screenshot: Timeout 3000ms exceeded. waiting for fonts to load...'),
+      { name: 'TimeoutError' });
+    return Buffer.from('new level');
+  });
+  const second = await runner.capture(input.attemptId);
+  assert.equal(Buffer.from(second.image.base64, 'base64').toString(), 'new level');
+  await assert.rejects(runner.capture(input.attemptId), /waiting for fonts/);
+  await runner.closeAttempt(input.attemptId);
+  assert.deepEqual((await journal()).map(e => e.type), ['open', 'frame', 'action', 'frame', 'close']);
+});
+
+test('Stop closes a stalled first game capture and keeps the recording without a late frame', { timeout: 2_000 }, async t => {
+  const { runner, input, page, journal } = await fixture(t);
+  await runner.openAttempt(input);
+  const fonts = Promise.withResolvers<Buffer>();
+  t.mock.method(page, 'screenshot', () => fonts.promise);
+  const interrupted = assert.rejects(runner.capture(input.attemptId), /stopped/i);
+  const video = await runner.closeAttempt(input.attemptId);
+  await interrupted;
+  fonts.resolve(Buffer.from('too late'));
+  assert.ok(video);
+  assert.deepEqual((await journal()).map(entry => entry.type), ['open', 'close']);
 });
 
 test('a blank opening page can navigate before Chrome supplies the first recording frame', async t => {
@@ -229,6 +274,6 @@ test('a pointer hold releases on completion and cancellation, before final evide
     if (stop) await runner.closeAttempt(input.attemptId);
     assert.equal((await execute).result, stop ? 'cancelled' : 'applied');
     await runner.closeAttempt(input.attemptId);
-    assert.deepEqual(calls, ['paint', 'frame', 'point', 'down left', 'up left', 'frame', 'flush', 'close']);
+    assert.deepEqual(calls, ['paint', 'frame', 'frame', 'point', 'down left', 'up left', 'frame', 'flush', 'close']);
   }
 });

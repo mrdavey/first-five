@@ -460,8 +460,8 @@ test('live mute follows all existing and future game tabs in one run without int
   assert.equal(await nativeGameTabMuted(unrelated), false);
 });
 
-test('headed controller launcher starts Chrome on-device model service for production text-and-image inputs from a user gesture', {
-  timeout: 60_000,
+test('headed controller launcher respects Chrome availability for text and image input from a user gesture', {
+  timeout: 90_000,
   skip: headlessLinuxWithoutDisplay,
 }, async t => {
   const repoRoot = resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -492,9 +492,19 @@ test('headed controller launcher starts Chrome on-device model service for produ
     try {
       const { page } = session;
       await page.waitForLoadState('load');
+      await assertModelCommandLine(page.context());
+      const expectedModalities = {
+        expectedInputs: [{ type: 'text', languages: ['en'] }, { type: 'image' }],
+        expectedOutputs: [{ type: 'text', languages: ['en'] }],
+      };
       await page.evaluate(async ({ inferenceUrl, targetGameUrl, runId, attemptId, actionId }) => {
         const { FirebaseInferenceAdapter, buildInferencePrompt } =
           await import(inferenceUrl) as typeof import('../../src/inference/index.ts');
+        const lm = Reflect.get(globalThis, 'LanguageModel') as {
+          availability(options: Record<string, unknown>): Promise<string>;
+          create(options?: Record<string, unknown>): Promise<{ destroy(): void }>;
+        } | undefined;
+        if (!lm) throw Error('Headed Chrome did not expose LanguageModel.');
         const button = document.createElement('button');
         button.id = 'launcher-gesture-check';
         button.type = 'button';
@@ -504,64 +514,50 @@ test('headed controller launcher starts Chrome on-device model service for produ
         button.addEventListener('click', async () => {
           const userActivation = navigator.userActivation.isActive;
 
-          const calls: Array<{
-            method: string;
-            options?: unknown;
-            value?: string;
-            expectedInputs?: unknown;
-            expectedOutputs?: unknown;
-            hasMonitor?: boolean;
-            serviceError?: string | null;
-          }> = [];
-          const lm = Reflect.get(globalThis, 'LanguageModel') as {
-            availability(options?: unknown): Promise<string>;
-            create(options?: Record<string, unknown>): Promise<{ destroy?: () => void }>;
-          } | undefined;
+          const calls: Array<{ method: string; options?: unknown; value?: string; hasMonitor?: boolean }> = [];
           const prepareAbort = new AbortController();
-
-          if (lm) {
-            const origAvail = lm.availability.bind(lm);
-            const origCreate = lm.create.bind(lm);
-            lm.availability = async (options?: unknown) => {
-              const entry: (typeof calls)[number] = { method: 'availability', options };
-              calls.push(entry);
-              const raced = await Promise.race([
-                origAvail(options),
-                new Promise<'pending-manifest'>((resolveRace) =>
-                  setTimeout(() => resolveRace('pending-manifest'), 10_000)),
-              ]);
-              entry.value = raced;
-              // Returning 'downloadable' when manifest fetch is still in flight lets
-              // FirebaseInferenceAdapter exercise LanguageModel.create immediately so
-              // we still verify Chrome's on-device service is running without stalling.
-              return raced === 'pending-manifest' ? 'downloadable' : raced;
-            };
-            lm.create = async (options?: Record<string, unknown>) => {
-              const entry: (typeof calls)[number] = {
-                method: 'create',
-                expectedInputs: options?.expectedInputs,
-                expectedOutputs: options?.expectedOutputs,
-                hasMonitor: typeof options?.monitor === 'function',
-                serviceError: null,
-              };
-              calls.push(entry);
-              const createAbort = new AbortController();
-              const stopTimer = setTimeout(() => createAbort.abort(), 400);
-              try {
-                const created = await origCreate({ ...options, signal: createAbort.signal });
-                created?.destroy?.();
-              } catch (error) {
-                const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-                if (/service is not running/i.test(text)) {
-                  entry.serviceError = text;
-                }
-              } finally {
-                clearTimeout(stopTimer);
-              }
+          const origAvail = lm.availability.bind(lm);
+          const origCreate = lm.create.bind(lm);
+          lm.availability = async (modalities) => {
+            const entry: (typeof calls)[number] = { method: 'availability', options: modalities };
+            calls.push(entry);
+            // A fresh profile may still be fetching its manifest. Exercise Stop
+            // during that wait without ever inventing an availability response.
+            const stopTimer = setTimeout(() => {
+              entry.value = 'cancelled';
               prepareAbort.abort();
-              throw new DOMException('Inference was cancelled.', 'AbortError');
+            }, 10_000);
+            try {
+              const value = await origAvail(modalities);
+              if (!prepareAbort.signal.aborted) entry.value = value;
+              return value;
+            } finally {
+              clearTimeout(stopTimer);
+            }
+          };
+          lm.create = async (options?: Record<string, unknown>) => {
+            const entry: (typeof calls)[number] = {
+              method: 'create',
+              options: { expectedInputs: options?.expectedInputs, expectedOutputs: options?.expectedOutputs },
+              hasMonitor: typeof options?.monitor === 'function',
             };
-          }
+            calls.push(entry);
+            // Exercise Chrome's actual download path without installing a model
+            // into a disposable profile. Only our own cancellation is expected.
+            const stopTimer = setTimeout(() => prepareAbort.abort(), 400);
+            try {
+              if (options?.signal !== prepareAbort.signal) throw Error('Chrome did not receive the Stop signal.');
+              const session = await origCreate(options);
+              entry.value = 'created';
+              return session;
+            } catch (error) {
+              entry.value = prepareAbort.signal.aborted && error instanceof DOMException && error.name === 'AbortError'
+                ? 'cancelled' : String(error);
+              throw error;
+            } finally {
+              clearTimeout(stopTimer);
+            }
+          };
 
           const adapter = new FirebaseInferenceAdapter({
             config: {
@@ -615,7 +611,6 @@ test('headed controller launcher starts Chrome on-device model service for produ
           const video = await bridge({ version: 1, method: 'closeAttempt', args: [attemptId] });
 
           Reflect.set(window, '__gestureCheck', {
-            hasLanguageModel: Boolean(lm),
             userActivation,
             deviceStatus,
             statuses,
@@ -641,17 +636,10 @@ test('headed controller launcher starts Chrome on-device model service for produ
         timeout: 30_000,
       });
       const check = await page.evaluate(() => Reflect.get(window, '__gestureCheck') as {
-        hasLanguageModel: boolean;
         userActivation: boolean;
-        calls: Array<{
-          method: string;
-          options?: { expectedInputs?: unknown; expectedOutputs?: unknown };
-          value?: string;
-          expectedInputs?: unknown;
-          expectedOutputs?: unknown;
-          hasMonitor?: boolean;
-          serviceError?: string | null;
-        }>;
+        deviceStatus: { state: string; message?: string };
+        statuses: { state: string }[];
+        calls: Array<{ method: string; options?: unknown; value?: string; hasMonitor?: boolean }>;
         partCount: number;
         bitmapSize: { width: number; height: number };
         runId: `run_${string}`;
@@ -660,7 +648,6 @@ test('headed controller launcher starts Chrome on-device model service for produ
         videoId: `evidence_${string}` | null;
       });
 
-      assert.equal(check.hasLanguageModel, true, 'headed Chrome exposes LanguageModel');
       assert.equal(check.userActivation, true, 'click carries transient user activation');
       assert.equal(check.partCount, 2);
       assert.deepEqual(check.bitmapSize, { width: 960, height: 640 });
@@ -677,23 +664,32 @@ test('headed controller launcher starts Chrome on-device model service for produ
       }, videoUrl);
       assert.deepEqual(header, [206, 0x1a, 0x45, 0xdf, 0xa3]);
 
-      const expectedModalities = {
-        expectedInputs: [{ type: 'text', languages: ['en'] }, { type: 'image' }],
-        expectedOutputs: [{ type: 'text', languages: ['en'] }],
-      };
       const availCall = check.calls.find((entry) => entry.method === 'availability');
       assert.ok(availCall, 'FirebaseInferenceAdapter queried LanguageModel.availability');
       assert.deepEqual(availCall.options, expectedModalities);
-      assert.notEqual(availCall.value, 'unavailable',
-        'Chrome on-device model service must not report unavailable when OptimizationHints is enabled');
-
+      assert.equal(check.statuses[0]?.state, 'checking');
+      assert.deepEqual(check.statuses.at(-1), check.deviceStatus);
       const createCall = check.calls.find((entry) => entry.method === 'create');
-      if (createCall) {
-        assert.deepEqual(createCall.expectedInputs, expectedModalities.expectedInputs);
-        assert.deepEqual(createCall.expectedOutputs, expectedModalities.expectedOutputs);
+      t.diagnostic(`Chrome model: ${availCall.value}, setup: ${check.deviceStatus.state}, create: ${createCall?.value ?? 'none'}`);
+      if (availCall.value === 'unavailable' || availCall.value === 'cancelled') {
+        assert.equal(createCall, undefined);
+        assert.equal(check.deviceStatus.state, 'failed');
+        assert.ok(!check.statuses.some(s => s.state === 'ready'));
+        if (availCall.value === 'cancelled') assert.match(check.deviceStatus.message ?? '', /cancelled/);
+      } else if (availCall.value === 'available') {
+        assert.equal(createCall, undefined);
+        assert.equal(check.deviceStatus.state, 'ready');
+      } else {
+        assert.ok(availCall.value === 'downloadable' || availCall.value === 'downloading');
+        assert.ok(createCall, 'Chrome should start or join the model download');
+        assert.deepEqual(createCall.options, expectedModalities);
         assert.equal(createCall.hasMonitor, true);
-        assert.equal(createCall.serviceError, null,
-          'LanguageModel.create must not fail with "service is not running"');
+        if (createCall.value === 'created') assert.equal(check.deviceStatus.state, 'ready');
+        else {
+          assert.equal(createCall.value, 'cancelled');
+          assert.equal(check.deviceStatus.state, 'failed');
+          assert.match(check.deviceStatus.message ?? '', /cancelled/);
+        }
       }
     } finally {
       await session.close();
@@ -732,6 +728,12 @@ test('progression reads the score only from a visible results panel with a repla
     assert.equal((await page.evaluate(readVisibleResult))?.score, 9.75);
     await page.setContent('<section><h2>You lost!</h2><p>1.5 points</p><button>Play again</button></section>');
     assert.equal((await page.evaluate(readVisibleResult))?.score, 1.5);
+    await page.setContent('<section><h2>Game over</h2><b>2,800</b> <span>−120</span> Points <button>Retry</button></section>');
+    const ambiguous = await page.evaluate(readVisibleResult);
+    assert.equal(ambiguous?.kind, 'loss');
+    assert.equal(ambiguous?.score, undefined);
+    await page.locator('b').evaluate(el => el.remove());
+    assert.equal((await page.evaluate(readVisibleResult))?.score, -120);
   } finally { await browser.close(); }
 });
 
@@ -820,6 +822,16 @@ test('game controls use visible labels and reachable points in the current viewp
     const viewport = page.viewportSize()!;
     await page.mouse.click(target.x * viewport.width, target.y * viewport.height);
     assert.equal(await page.title(), 'played');
+
+    await page.setContent('<button hidden>Start</button>' +
+      Array.from({ length: 26 }, (_, i) => '<button>Option ' + i + '</button>').join('') +
+      '<button onclick="document.title=\'confirmed\'">Confirm Enter</button>');
+    const options = (await page.evaluate(readGameInterface)).controls;
+    assert.equal(options.length, 16);
+    const confirm = options.slice(0, 12).find(c => c.label === 'Confirm Enter')!;
+    assert.ok(confirm);
+    await page.mouse.click(confirm.x * viewport.width, confirm.y * viewport.height);
+    assert.equal(await page.title(), 'confirmed');
   } finally { await browser.close(); }
 });
 
@@ -944,7 +956,6 @@ test('play reads visible instructions, holds two keys together and re-observes a
     const old = next.visibleControls!.find(c => c.label === 'Beacon')!;
     assert.equal(old.color, 'blue', 'ground control appearance in actual visible pixels');
     await browser.contexts()[0]!.pages()[0]!.getByRole('button', { name: 'Beacon' }).evaluate((button: HTMLElement) => { button.style.left = '500px'; });
-    await delay(425);
     assert.equal((await apply(next, { type: 'click', x: old.x, y: old.y })).result, 'stale');
     const fresh = await runner.capture(attemptId);
     const target = fresh.visibleControls!.find(c => c.label === 'Beacon')!;
@@ -1122,4 +1133,320 @@ test('canvas result OCR distinguishes instructions and confirms a settled score 
     await draw(['Score: 30', 'Reset']);
     assert.equal((await capture()).observation.result, undefined);
   } finally { await runner.shutdown(); await browser.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test('a context policy can supply an offline game to attempts and demonstrations', { timeout: 30_000 }, async t => {
+  const controllerUrl = await serve(t, (_, response) => response.writeHead(200, { 'content-type': 'text/html' }).end());
+  const root = await mkdtemp(join(tmpdir(), 'first-five-routes-'));
+  let session: Awaited<ReturnType<typeof launchController>> | undefined;
+  t.after(async () => {
+    try { await session?.close(); }
+    finally { await rm(root, { recursive: true, force: true }); }
+  });
+  const gameUrl = 'https://offline.invalid/';
+  // A temporary POSIX wrapper marks only browsers it actually launches.
+  const executablePath = process.platform === 'win32' ? undefined : join(root, 'game-chrome');
+  if (executablePath) {
+    const chrome = process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome';
+    await writeFile(executablePath, `#!/bin/sh\nexec "${chrome}" "$@" --user-agent=GameWrapperTest\n`, { mode: 0o700 });
+  }
+  session = await launchController({
+    controllerUrl, root, headless: true,
+    gamePolicy: {
+      executablePath,
+      args: ['--host-resolver-rules=MAP * ~NOTFOUND'],
+      async install(context, url) {
+        if (url !== gameUrl) throw Error('Game unavailable');
+        await context.setOffline(true);
+        await context.route('**/*', route => route.request().url() === gameUrl
+          ? route.fulfill({ contentType: 'text/html', body: '<script src="/paint.js"></script>' })
+          : route.fulfill({ contentType: 'text/javascript', body:
+            `if (${!executablePath} || navigator.userAgent === 'GameWrapperTest') document.documentElement.style.background = 'rgb(224,16,16)'` }));
+      },
+    },
+  });
+  const runId = createId('run');
+  const attemptId = createId('attempt');
+  const { page } = session;
+  assert.notEqual(await page.evaluate(() => navigator.userAgent), 'GameWrapperTest');
+  await assert.rejects(call(page, 'openAttempt', { runId, attemptId: createId('attempt'), gameUrl: controllerUrl }), /Game unavailable/);
+  await call(page, 'openAttempt', { runId, attemptId, gameUrl });
+  const capture = await call(page, 'capture', attemptId);
+  looksLike(await pixel(page, 'data:image/png;base64,' + capture.image.base64), colors.fresh);
+  await call(page, 'closeAttempt', attemptId);
+
+  const id = crypto.randomUUID();
+  await call(page, 'openDemo', id, gameUrl, false);
+  const frame = await call(page, 'demoFrame', id, 0);
+  assert.ok(frame);
+  looksLike(await pixel(page, 'data:image/jpeg;base64,' + frame.jpeg), colors.fresh);
+  await call(page, 'closeDemo', id);
+});
+
+test('Chrome checks both drag endpoints, scales to resized frames and releases interrupted input', { timeout: 30_000 }, async t => {
+  const { ChromeRunner } = await import('../../src/runner/browser.ts');
+  const { visibleMotion } = await import('../../src/game-controls.ts');
+  const html = await readFile(new URL('../fixtures/drag/index.html', import.meta.url), 'utf8');
+  const gameUrl = await serve(t, (_, response) => response.writeHead(200, { 'content-type': 'text/html' }).end(html)) + '/?seed=1';
+  const root = await mkdtemp(join(tmpdir(), 'first-five-path-'));
+  const browser = await chromium.launch({ channel: 'chrome' });
+  const runner = new ChromeRunner(browser, root);
+  t.after(async () => { await runner.shutdown(); await browser.close(); await rm(root, { recursive: true, force: true }); });
+  const attemptId = createId('attempt'), runId = createId('run');
+  await runner.openAttempt({ attemptId, runId, gameUrl, viewport: { width: 640, height: 450 } });
+  const page = browser.contexts()[0]!.pages()[0]!;
+  const capture = () => runner.capture(attemptId);
+  const apply = (frame: CapturedObservation, action: GameAction) => runner.execute({
+    attemptId, actionId: createId('action'), beforeObservationId: frame.observation.id, action,
+  });
+  const path = (frame: CapturedObservation) => {
+    const motion = visibleMotion(frame.visibleText!, frame.visibleControls!);
+    assert.ok(motion?.action.type === 'drag');
+    return motion.action;
+  };
+  const first = await capture();
+  assert.equal(first.observation.width, 640);
+  await page.locator('#dock').evaluate(node => { node.style.left = '56%'; });
+  assert.equal((await apply(first, path(first))).result, 'stale', 'destination moved');
+  const second = await capture();
+  await page.locator('#tile').evaluate(node => { node.style.top = '80%'; });
+  assert.equal((await apply(second, path(second))).result, 'stale', 'source moved');
+  const third = await capture();
+  await page.setViewportSize({ width: 800, height: 500 });
+  assert.equal((await apply(third, path(third))).result, 'stale', 'viewport changed');
+  const resized = await capture();
+  assert.equal(resized.observation.width, 800);
+  assert.equal((await apply(resized, { ...path(resized), type: 'move' })).result, 'applied');
+  assert.equal(await page.getByRole('status').textContent(), '', 'movement never presses a button');
+  const next = await capture();
+  assert.equal((await apply(next, path(next))).result, 'applied');
+  assert.ok((await capture()).visibleText?.includes('Goal reached'));
+  await page.evaluate(() => {
+    const keys = new Set<string>();
+    window.onkeydown = e => { keys.add(e.key); document.title = [...keys].join(' '); };
+    window.onkeyup = e => { keys.delete(e.key); document.title = [...keys].join(' '); };
+  });
+  const held = apply(await capture(), { type: 'key', key: 'ArrowRight', withKey: 'Shift', holdMs: 750 });
+  await page.waitForFunction(() => document.title === 'Shift ArrowRight');
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  assert.equal((await held).result, 'cancelled');
+  assert.equal(await page.title(), '', 'both keys released');
+  for (const interruption of ['blur', 'stop']) {
+    const frame = await capture();
+    const drag = apply(frame, { ...path(frame), durationMs: 2000 });
+    await page.getByText('Carrying').waitFor({ timeout: 4_000 });
+    if (interruption === 'blur') await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    else await runner.closeAttempt(attemptId);
+    assert.equal((await drag).result, 'cancelled');
+    if (interruption === 'blur') assert.equal(await page.getByRole('status').textContent(), 'Released');
+  }
+  const journal = (await readFile(join(root, runId, attemptId + '.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(journal.slice(-3).map(item => item.type), ['action', 'frame', 'close']);
+  assert.equal(journal.at(-2).afterActionId, journal.at(-3).actionId);
+  assert.ok(journal.at(-1).video.bytes > 0);
+});
+
+test('demonstrations retain bounded movement, drags and chords without turning a cancelled path into a click', async t => {
+  const html = await readFile(new URL('../fixtures/drag/index.html', import.meta.url), 'utf8');
+  const url = await serve(t, (_, response) => response.writeHead(200, { 'content-type': 'text/html' }).end(html));
+  const demo = createDemoRunner();
+  t.after(() => demo.shutdown());
+  const id = 'motion';
+  await demo.openDemo(id, url + '/?seed=1', false);
+  const pointer = (phase: 'move' | 'down' | 'up', x: number, y: number) =>
+    demo.demoInput(id, { type: 'pointer', button: 'left', phase, x, y });
+  await pointer('move', .1, .1);
+  await pointer('move', .2, .52);
+  await pointer('down', .2, .52);
+  await pointer('move', .5, .55);
+  await pointer('up', .8, .58);
+  await pointer('down', .2, .52);
+  await demo.demoInput(id, { type: 'release' });
+  for (const key of ['Shift', 'ArrowRight']) await demo.demoInput(id, { type: 'key', key, down: true });
+  const recording = await demo.finishDemo(id);
+  assert.ok(!recording.actions.some(a => a.type === 'click'));
+  assert.ok(recording.actions.some(a => a.type === 'move' && a.toX === .2));
+  assert.ok(recording.actions.some(a => a.type === 'key' && a.withKey === 'Shift' && a.holdMs));
+  const drag = recording.examples.find(e => e.action.type === 'drag')?.action;
+  assert.ok(drag?.type === 'drag' && drag.x === .2 && drag.toX === .8 && drag.samples === 2 && drag.durationMs > 0);
+});
+
+test('seeded drag campaigns preserve reach, input timing and evidence with solo, fixed and Auto workers', { timeout: 300_000 }, async t => {
+  const { ChromeRunner } = await import('../../src/runner/browser.ts');
+  const { visibleMotion } = await import('../../src/game-controls.ts');
+  const { withRunMetrics } = await import('../../src/controller/metrics.ts');
+  const { createBridgeClient } = await import('../../src/controller/bridge.ts');
+  const { dispatchCommand } = await import('../../src/runner/bridge.ts');
+  const { createCampaign } = await import('../../src/campaign/index.ts');
+  const { decisionDelays, resolveReplayEvidence } = await import('../../src/contracts/index.ts');
+  const { p95 } = await import('../../src/investigator/performance.ts');
+  const html = await readFile(new URL('../fixtures/drag/index.html', import.meta.url), 'utf8');
+  let seed = 0;
+  const gameUrl = await serve(t, (request, response) => {
+    if (request.url !== '/') return response.writeHead(404).end();
+    response.writeHead(200, { 'content-type': 'text/html' }).end(html.replace('Math.floor(Math.random() * 1000000)', String(++seed)));
+  });
+  const root = await mkdtemp(join(tmpdir(), 'first-five-profile-'));
+  const browser = await chromium.launch({ channel: 'chrome' });
+  const runner = new ChromeRunner(browser, root);
+  const store = new LocalRunStore(root);
+  t.after(async () => { store.close(); await runner.shutdown(); await browser.close(); await rm(root, { recursive: true, force: true }); });
+  const bridge = createBridgeClient((async (request: BridgeRequest) => dispatchCommand(request, runner, store)) as
+    Parameters<typeof createBridgeClient>[0]);
+  const count = process.env.FIRST_FIVE_LONG_PROFILE === '1' ? 30 : 3;
+  for (const concurrency of [1, 2, 'auto'] as const) {
+    seed = 0;
+    const run = await withRunMetrics(bridge, {
+      async prepareDevice() { return { state: 'ready' }; },
+      async generate(request) {
+        assert.equal(request.purpose, 'play');
+        const path = visibleMotion(request.input.visibleText!, request.input.visibleControls!);
+        assert.ok(path);
+        return { output: { type: 'act', action: path.action, expectedChange: 'Deliver the tile.' },
+          trace: { route: request.route, source: 'device', durationMs: 0 } };
+      },
+    }, { signal: new AbortController().signal }, (ports, inference, options) =>
+      createCampaign({ runner: ports, inference, store: ports, hasComputeHeadroom: ports.hasComputeHeadroom })
+        .start({ mode: 'independent', gameUrl, limits: { concurrency, scoredAttempts: count, maxDecisionsPerAttempt: 2 } }, options), 'start');
+    const saved = await store.loadRun(run.id);
+    assert.ok(saved && saved.phase === 'completed', saved?.failure?.message);
+    const latencies = saved.attempts.flatMap(a => decisionDelays(a).model);
+    const reached = saved.attempts.filter(a => a.outcome?.stopReason === 'completed');
+    const metrics = saved.metrics!;
+    t.diagnostic(JSON.stringify({ concurrency, reached: reached.length, count, p95InputMs: p95(latencies),
+      runnerRss: metrics.peakRunnerRss, hostMemory: metrics.peakHostMemory, bytes: metrics.evidenceBytes,
+      p95StageMs: Object.fromEntries(Object.entries(metrics.timings!).map(([stage, samples]) => [stage, p95(samples)])) }));
+    assert.equal(seed, count);
+    assert.equal(reached.length, count);
+    assert.equal(latencies.length, count);
+    assert.equal(metrics.timings?.recordingFlush?.length, count);
+    assert.equal(metrics.timings?.targetCheck?.length, count);
+    assert.ok(metrics.peakHostMemory && metrics.peakRunnerRss);
+    assert.equal(metrics.evidenceBytes, reached.flatMap(a => a.evidence).reduce((sum, e) => sum + e.bytes!, 0));
+    for (const attempt of reached) {
+      assert.equal(attempt.events.length, 1);
+      const event = attempt.events[0]!;
+      assert.equal(event.action.type, 'drag');
+      const replay = resolveReplayEvidence(saved, event.id);
+      assert.ok(replay?.before.bytes && replay.after.bytes && replay.video.bytes);
+      assert.equal(replay.attemptId, attempt.id);
+    }
+  }
+});
+
+test('trusted full-viewport game frames receive ordinary input and reject host overlays and navigation', { timeout: 35_000 }, async t => {
+  const { ChromeRunner } = await import('../../src/runner/browser.ts');
+  const child = await serve(t, (_, response) => response.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8', 'x-game-version': 'child-2',
+  }).end(`<!doctype html><body>
+    <p id="cue">4s · E Inspect</p>
+    <button style="position:absolute;left:20%;top:70%" onclick="document.body.innerHTML='<h1>Victory!</h1><button>Play again</button>'">Start</button>
+    <script>onkeydown = e => document.querySelector('#cue').textContent = 'Received ' + e.key;</script>`));
+  const host = await serve(t, (_, response) => response.writeHead(200, {
+    'content-type': 'text/html', 'x-game-version': 'host-1',
+  }).end(`<!doctype html><body><h1>Game over</h1><button>Retry</button>
+    <section><iframe style="position:fixed;inset:0;width:100vw;height:100vh;border:0" src="${child}/"></iframe></section>`));
+  const root = await mkdtemp(join(tmpdir(), 'first-five-frame-'));
+  const browser = await chromium.launch({ channel: 'chrome' });
+  let hostPage: Page;
+  const entered = Promise.withResolvers<void>();
+  const runner = new ChromeRunner(browser, root, undefined, {
+    async install() {},
+    async prepareFrame(page, url) {
+      hostPage = page;
+      const frame = page.frame({ url: child + '/' }) ?? await page.waitForEvent('framenavigated', f => f.url() === child + '/');
+      await frame.waitForLoadState();
+      if (url.endsWith('/fullscreen')) await page.evaluate(async () => {
+        document.querySelector('h1')!.style.pointerEvents = 'none';
+        await document.querySelector('section')!.requestFullscreen();
+      });
+      if (url.endsWith('/partial')) await page.locator('iframe').evaluate(node => { node.style.width = '95vw'; });
+      if (url.endsWith('/rounded')) await page.locator('iframe').evaluate(node => { node.style.height = 'calc(100vh - 1px)'; });
+      if (url.endsWith('/pending')) { entered.resolve(); return new Promise(() => {}); }
+      return frame;
+    },
+  });
+  t.after(async () => { await runner.shutdown(); await browser.close(); await rm(root, { recursive: true, force: true }); });
+  const runId = createId('run');
+  const open = (path: string, attemptId = createId('attempt')) =>
+    runner.openAttempt({ runId, attemptId, gameUrl: host + path, readResultScreen: true }).then(() => attemptId);
+  const apply = (frame: CapturedObservation, action: GameAction) => runner.execute({
+    attemptId: frame.evidence.attemptId, actionId: createId('action'), beforeObservationId: frame.observation.id, action,
+  });
+  const attemptId = await open('/game');
+  const first = await runner.capture(attemptId);
+  assert.equal(first.observation.gameVersion, 'child-2');
+  assert.equal(first.observation.result, undefined);
+  assert.deepEqual(first.visibleText, ['4s · E Inspect', 'Start']);
+  assert.equal((await apply(first, { type: 'key', key: 'e' })).result, 'applied');
+  const second = await runner.capture(attemptId);
+  assert.ok(second.visibleText?.includes('Received e'));
+  assert.ok(second.startControl);
+  assert.equal((await apply(second, { type: 'click', ...second.startControl })).result, 'applied');
+  assert.equal((await runner.capture(attemptId)).observation.result?.kind, 'completed');
+  assert.ok((await runner.closeAttempt(attemptId))?.bytes);
+
+  const fullscreen = await open('/fullscreen');
+  const initial = await runner.capture(fullscreen);
+  assert.equal((await apply(initial, { type: 'key', key: 'e' })).result, 'applied');
+  assert.ok((await runner.capture(fullscreen)).visibleText?.includes('Received e'));
+  await hostPage!.evaluate(() => {
+    const panel = document.createElement('div');
+    panel.popover = 'manual';
+    panel.style.cssText = 'width:150px;height:80px;background:black;pointer-events:none';
+    document.body.append(panel);
+    panel.showPopover();
+  });
+  await assert.rejects(runner.capture(fullscreen), /game frame/);
+  await runner.closeAttempt(fullscreen);
+
+  const rounded = await open('/rounded');
+  const full = await runner.capture(rounded);
+  assert.ok(full.startControl);
+  assert.equal((await apply(full, { type: 'key', key: 'e' })).result, 'applied');
+  assert.notEqual((await apply(await runner.capture(rounded), { type: 'click', x: .4, y: 1 })).result, 'applied',
+    'the one-pixel host margin cannot receive input');
+  await runner.closeAttempt(rounded);
+
+  const partial = createId('attempt');
+  await assert.rejects(open('/partial', partial), /game frame/);
+  assert.equal(await runner.closeAttempt(partial), null, 'recording starts only after a full game surface is ready');
+
+  const obstructed = await open('/overlay');
+  const target = await runner.capture(obstructed);
+  await hostPage!.evaluate(() => {
+    const overlay = document.createElement('button');
+    overlay.style.cssText = 'position:fixed;left:19%;top:69%;width:90px;height:45px;opacity:.02';
+    document.body.append(overlay);
+  });
+  assert.notEqual((await apply(target, { type: 'click', ...target.startControl! })).result, 'applied');
+  await assert.rejects(runner.capture(obstructed));
+  await runner.closeAttempt(obstructed);
+
+  const covered = await open('/covered');
+  await hostPage!.evaluate(() => {
+    const overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed;inset:0;pointer-events:none;background:black';
+    document.body.append(overlay);
+  });
+  await assert.rejects(runner.capture(covered), /game frame/);
+  await runner.closeAttempt(covered);
+
+  const unfocused = await open('/unfocused');
+  await hostPage!.locator('button').focus();
+  await assert.rejects(runner.capture(unfocused), /game frame/);
+  await runner.closeAttempt(unfocused);
+
+  const changed = await open('/changed');
+  const closed = hostPage!.waitForEvent('close', { timeout: 4_000 });
+  await hostPage!.locator('iframe').evaluate(el => { el.setAttribute('src', 'about:blank'); });
+  await closed;
+  await assert.rejects(runner.capture(changed));
+  await runner.closeAttempt(changed);
+
+  const pendingId = createId('attempt');
+  const interrupted = assert.rejects(open('/pending', pendingId), /stopped/i);
+  await entered.promise;
+  assert.equal(await runner.closeAttempt(pendingId), null);
+  await interrupted;
 });

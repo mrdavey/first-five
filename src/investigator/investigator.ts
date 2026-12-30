@@ -323,6 +323,10 @@ export function createCloudInvestigator(config: CloudInvestigatorConfig): CloudI
     options: RunOptions,
     allowScoredTransition: boolean,
   ): Promise<RunRecord> => {
+    if (initialRun.input.allowCloudText === false) {
+      if (initialRun.phase === 'completed') return initialRun;
+      throw new Error('Cloud text sharing is off.');
+    }
     let current = structuredClone(initialRun);
     const cachedFrames = new Map<EvidenceId, ModelImage>();
 

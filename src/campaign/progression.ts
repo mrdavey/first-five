@@ -1,26 +1,34 @@
 import { z } from 'zod';
+import { groundedKeys } from '../game-controls.ts';
 import { relevantLessons, landmarkKey } from './exploration.ts';
 import { moveCandidates } from './moves.ts';
 import { untilAborted } from './model.ts';
 import { gameActionSchema, INPUT_LIMITS } from '../contracts/index.ts';
 import type { AttemptRecord, CapturedObservation, GameAction, ModelImage, ObservationId, RunRecord, Scenario } from '../contracts/index.ts';
 
-// A single required choice also works on small models that otherwise return an empty action list.
-export const progressionSchema = (controls: readonly string[], discovery = false) => ({
+export const targetId = (index: number) => 'target ' + (index + 1);
+const coordinate = { type: 'number', minimum: 0, maximum: 1 };
+
+// Keep one flat schema for both providers. Optional coordinates allowed a model
+// to choose a click without locating it. Only free pointer actions use the pair.
+export const progressionSchema = (controls: readonly string[], discovery = false, targetCount = 0) => ({
   type: 'object', additionalProperties: false,
   properties: {
     state: { type: 'string', enum: ['loading', 'menu', 'playing', 'won', 'lost', 'blocked'] },
-    move: { type: 'string', enum: [...controls, 'click', 'scroll', 'wait'] },
+    move: { type: 'string', enum: [...controls, ...Array.from({ length: targetCount }, (_, i) => targetId(i)),
+      'click', 'hold', 'scroll', 'move', 'drag', 'wait'] },
     then: { type: 'string', enum: discovery ? ['observe'] : [...controls, 'observe'] },
     ...(controls.length > 1 ? { withKey: { type: 'string', enum: ['none', ...controls] } } : {}),
     holdMs: { type: 'integer', minimum: 70, maximum: INPUT_LIMITS.holdMs },
     objectiveQuote: { type: 'string', maxLength: 160 }, expect: { type: 'string', maxLength: 120 }, seen: { type: 'string', maxLength: 160 }, advance: { type: 'boolean' },
-    x: { type: 'number' }, y: { type: 'number' },
+    x: coordinate, y: coordinate, toX: coordinate, toY: coordinate,
+    durationMs: { type: 'integer', minimum: 1, maximum: INPUT_LIMITS.motionMs },
+    samples: { type: 'integer', minimum: 1, maximum: INPUT_LIMITS.samples },
     deltaX: { type: 'integer', minimum: -INPUT_LIMITS.scrollPx, maximum: INPUT_LIMITS.scrollPx },
     deltaY: { type: 'integer', minimum: -INPUT_LIMITS.scrollPx, maximum: INPUT_LIMITS.scrollPx },
     button: { type: 'string', enum: ['left', 'right', 'middle'] },
   },
-  required: ['state', 'move', ...(controls.length > 1 ? ['withKey'] : []), 'then', 'seen', 'advance', 'expect'],
+  required: ['state', 'move', 'x', 'y', ...(controls.length > 1 ? ['withKey'] : []), 'then', 'seen', 'advance', 'expect'],
 });
 
 const replySchema = z.strictObject({
@@ -28,15 +36,16 @@ const replySchema = z.strictObject({
   objectiveQuote: z.string().trim().max(200).optional(), expect: z.string().trim().max(200).optional(), seen: z.string().trim().max(240), advance: z.boolean(), move: z.string(), then: z.string(),
   withKey: z.string().optional(), holdMs: z.number().int().min(70).max(INPUT_LIMITS.holdMs).optional(),
   x: z.number().optional(), y: z.number().optional(), deltaX: z.number().optional(), deltaY: z.number().optional(),
+  toX: z.number().optional(), toY: z.number().optional(), durationMs: z.number().optional(), samples: z.number().optional(),
   button: z.enum(['left', 'right', 'middle']).optional(),
 });
 
 export function controlList(run: RunRecord): string[] {
   const controls = [...(run.knowledge?.controls ?? [])];
   if (run.input.instructions) controls.unshift(run.input.instructions);
-  const candidates = moveCandidates({ controls, keys: run.knowledge?.keys }, []);
+  const candidates = moveCandidates({ controls, keys: run.knowledge?.keys, effects: run.knowledge?.effects }, []);
   const keys = candidates.flatMap(move => move.action.type === 'key' ? [move.action.key] : []);
-  return [...new Set(keys)];
+  return groundedKeys({ controls, keys: [...new Set(keys)], effects: run.knowledge?.effects });
 }
 
 export function parseProgression(value: unknown, controls: readonly string[]) {
@@ -48,9 +57,18 @@ export function parseProgression(value: unknown, controls: readonly string[]) {
   const keys = reply.state === 'playing' && controls.includes(reply.move) && reply.move !== 'Enter' && reply.then !== 'observe' && reply.then !== 'Enter'
     ? [reply.move, reply.then] : [reply.move];
   const actions = keys.map((name): GameAction => {
+    if (name === 'drag' || name === 'move') return gameActionSchema.parse({
+      type: name, x: reply.x, y: reply.y, toX: reply.toX, toY: reply.toY, durationMs: reply.durationMs, samples: reply.samples,
+      ...(reply.button ? { button: reply.button } : {}),
+    });
+    if (name === 'hold' && reply.state === 'playing') return gameActionSchema.parse({
+      type: 'click', x: reply.x, y: reply.y, holdMs: reply.holdMs ?? 500, ...(reply.button ? { button: reply.button } : {}),
+    });
     if (name === 'click') return gameActionSchema.parse({ type: 'click', x: reply.x, y: reply.y, ...(reply.button ? { button: reply.button } : {}) });
     if (name === 'scroll') return gameActionSchema.parse({ type: 'scroll', x: reply.x, y: reply.y, deltaX: reply.deltaX ?? 0, deltaY: reply.deltaY });
-    if (name === 'wait') return { type: 'wait', durationMs: 400 };
+    // A level may load long after the title menu. Keep quick observations
+    // for active play, and conserve decisions during an explicit load.
+    if (name === 'wait') return { type: 'wait', durationMs: reply.state === 'loading' ? INPUT_LIMITS.waitMs : 400 };
     if (!controls.includes(name)) throw new Error('Choose a listed key.');
     // Holding a key alongside itself produces a single physical key press.
     return gameActionSchema.parse({ type: 'key', key: name, ...(withKey && withKey !== name ? { withKey } : {}), holdMs: reply.holdMs ?? (name === 'Enter' ? 70 : 220) });
@@ -64,7 +82,7 @@ export function invalidProgressionReason(error: unknown) {
   if (error instanceof z.ZodError) {
     const issue = error.issues[0];
     const field = issue?.path[0];
-    const fields = ['state', 'move', 'then', 'seen', 'advance', 'withKey', 'holdMs', 'x', 'y', 'button', 'deltaX', 'deltaY', 'expect', 'objectiveQuote', 'key'];
+    const fields = ['state', 'move', 'then', 'seen', 'advance', 'withKey', 'holdMs', 'x', 'y', 'toX', 'toY', 'durationMs', 'samples', 'button', 'deltaX', 'deltaY', 'expect', 'objectiveQuote', 'key'];
     if (typeof field === 'string' && fields.includes(field)) return 'Invalid or missing field: ' + field + '.';
     if (issue?.code === 'custom') return 'Invalid key combination.';
     return 'Unexpected player reply structure.';
@@ -138,11 +156,21 @@ export function lessons(run: RunRecord, target?: Scenario) {
     completed.findLast(a => a.milestones?.length) ?? completed.findLast(a => a.checkpoint);
   const latestReview = completed.findLast(a => a.progressReview);
   const learned = relevantLessons(completed, target);
+  const video = run.knowledge?.videoLessons?.findLast(v => completed.some(a => a.id === v.attemptId));
+  const hints = video && [
+    video.perspective !== 'unclear' && video.perspective,
+    video.objective !== 'unclear' && video.objective.replaceAll('-', ' '),
+    ...video.instructions.filter(i => !run.knowledge?.effects?.some(e => e.key === i.key))
+      .map(i => i.key + ' may mean ' + i.effect),
+  ].filter(Boolean).join(', ');
   const selected = [...new Set([latestReview, best, ...completed.slice(-2), ...learned.map(item => item.attempt)])].filter((a): a is AttemptRecord => !!a);
   return {
     ids: selected.map(a => a.id),
     best: best?.checkpoint?.scene ?? '',
     memory: [
+      run.knowledge?.effects?.length && 'Compared with no input: ' + run.knowledge.effects.slice(0, 8)
+        .map(e => e.key + ' → ' + (e.effect === 'automatic' ? 'motion continued without this key' : e.effect)).join(', '),
+      hints && 'Possible game rules from the recording: ' + hints + '. Check against the current screen.',
       latestReview?.progressReview && 'Frame review (' + latestReview.progressReview.state + '): ' +
         latestReview.progressReview.observation.slice(0, 110) + ' Try: ' + latestReview.progressReview.nextExperiment.slice(0, 140),
       ...learned.map(({ lesson }) => 'If you find ' + lesson.landmark.slice(0, 70) + ' here: ' +
@@ -235,11 +263,15 @@ export class ProgressWatch {
   observe(change: number, identical: boolean, action: GameAction, now: number, stationaryKey?: string) {
     const repeated = stationaryKey && this.stationaryKey === stationaryKey;
     this.stationaryKey = repeated ? undefined : stationaryKey;
-    if (repeated) return 'redirect';
     if (!identical) { this.frozenInputs = 0; this.frozenSince = now; }
     if (change > 0.012) { this.inputs = 0; this.quietSince = now; }
-    if (action.type !== 'wait') { this.inputs++; this.frozenInputs++; }
+    if (action.type !== 'wait') {
+      this.inputs++;
+      if (identical) this.frozenInputs++;
+    }
     if (this.frozenInputs >= 16 && now - this.frozenSince >= 45_000) return 'frozen';
+    // The playfield can be stationary even as the clock or a prompt changes.
+    if (repeated) return 'redirect';
     if (this.inputs >= 8 && now - this.quietSince >= 12_000) {
       this.inputs = 0; this.quietSince = now;
       return 'escape';

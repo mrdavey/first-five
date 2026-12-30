@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Coastal track</title>
+<style>
+  body { background:#143041; color:#ffffee; font: 22px system-ui; margin:8vh 7vw }
+  h1 { font-size:36px }
+  main { background:repeating-linear-gradient(to right,#579883 0 1%,#24475a 1% 10%); height:80px; margin:4vh 0 }
+  #player { position:relative; top:25px; border-radius:100%; width:30px; height:30px; background:#ffca67 }
+  output { color:#ffca67; font-weight:bold }
+</style>
+<h1>Coastal track</h1>
+<p>Hold Right to run. Hold Shift while running to sprint.</p>
+<main><div id="player"></div></main>
+<output>Starting line</output>
+<script>
+  const keys = new Set();
+  const statusLine = document.querySelector('output');
+  const runner = document.querySelector('#player');
+  const functional = location.pathname === '/track-a';
+  let previous = performance.now(), position = 0, duration = 0, distance = 0;
+  function advance(now) {
+    const dt = now - previous;
+    previous = now;
+    const moving = keys.has('ArrowRight'), sprint = moving && keys.has('Shift');
+    const delta = moving ? dt * (sprint && functional ? .06 : .02) : 0;
+    position = (position + delta) % 95;
+    if (sprint) {
+      duration += dt;
+      distance += delta;
+      if (duration >= 250) statusLine.textContent = distance / duration > .04 ? 'Fast pace sustained' : 'Pace stayed slow';
+    } else {
+      duration = distance = 0;
+    }
+    runner.style.left = position + '%';
+  }
+  function tick() { advance(performance.now()); requestAnimationFrame(tick); }
+  addEventListener('keydown', e => { advance(performance.now()); keys.add(e.key); });
+  addEventListener('keyup', e => { advance(performance.now()); keys.delete(e.key); });
+  addEventListener('blur', () => keys.clear());
+  tick();
+</script></html>

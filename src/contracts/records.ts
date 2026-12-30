@@ -41,6 +41,8 @@ export const DEFAULT_MANUAL_CONCURRENCY = 5;
 export type PlayConcurrency = 'auto' | number;
 
 export interface RunLimits {
+  maxInputsPerAttempt?: number;
+  maxStartupMs?: number;
   /** Absent on older checkpoints. New runs default to Auto. */
   concurrency?: PlayConcurrency;
   scoredAttempts: number;
@@ -53,9 +55,13 @@ export interface RunLimits {
 export interface RunInput {
   gameUrl: string;
   sound?: boolean;
-  mode?: 'progression' | 'scenarios';
+  mode?: 'progression' | 'scenarios' | 'independent' | 'directed';
+  portable?: import('./portable.ts').PortableAssignment;
+  allowCloudText?: boolean;
   instructions?: string;
-  /** New runs allow cloud fallback and sharing selected frames for analysis unless set to false. */
+  /** Present only when the player requested Gemini Decision 2 for shared frames. */
+  decisionIntervalMs?: 500 | 1000;
+  /** New runs allow sharing game frames unless set to false. */
   allowCloudFrames?: boolean;
   limits?: Partial<RunLimits>;
 }
@@ -77,6 +83,7 @@ export type PlayIntent = 'advance' | 'explore' | 'vary' | 'recover' | 'reproduce
 export type StallTrialRole = 'reapproach' | 'open-route' | 'alternate-approach';
 export type StallTrialOutcome = 'stalled' | 'escaped' | 'advanced' | 'inconclusive';
 export interface Scenario extends ScenarioDraft {
+  conditionId?: string;
   stallTrial?: { basisAttemptId: AttemptId; role: StallTrialRole };
   /** Assigned as workers become available, using only completed attempts for evidence. */
   intent?: PlayIntent;
@@ -95,7 +102,30 @@ export interface Scenario extends ScenarioDraft {
   kind: AttemptKind;
 }
 
+export const controlEffects = ['left', 'right', 'forward', 'sprint', 'interact', 'jump', 'automatic', 'unclear'] as const;
+export interface ControlEffect {
+  key: string;
+  effect: typeof controlEffects[number];
+  eventId: EventId;
+  baselineId: EventId;
+  cue?: string;
+  source?: 'local' | 'video';
+}
+
+/** Tentative visual lessons refer to one finished discovery recording, never a future layout. */
+export interface DiscoveryVideoLesson {
+  attemptId: AttemptId;
+  objective: 'reach-target' | 'avoid-obstacles' | 'collect' | 'solve' | 'survive' | 'unclear';
+  experiments?: ('steering' | 'sprint')[];
+  perspective: 'auto-run' | 'direct' | 'pointer' | 'unclear';
+  atMs: number;
+  instructions: { key: string; effect: Exclude<ControlEffect['effect'], 'automatic' | 'unclear'>; atMs: number }[];
+  effects: ControlEffect[];
+}
+
 export interface DiscoveryKnowledge {
+  effects?: ControlEffect[];
+  videoLessons?: DiscoveryVideoLesson[];
   clarifications?: string[];
   controls: string[];
   /** Individual keyboard bindings identified in discovery. Older records can omit these. */
@@ -107,6 +137,8 @@ export interface DiscoveryKnowledge {
 
 export type GameAction =
   | { type: 'key'; key: string; withKey?: string; holdMs?: number }
+  | { type: 'move'; x: number; y: number; toX: number; toY: number; durationMs: number; samples: number }
+  | { type: 'drag'; x: number; y: number; toX: number; toY: number; durationMs: number; samples: number; button?: 'left' | 'middle' | 'right' }
   | { type: 'click'; x: number; y: number; button?: 'left' | 'middle' | 'right'; holdMs?: number }
   | { type: 'scroll'; x: number; y: number; deltaX: number; deltaY: number }
   | { type: 'wait'; durationMs: number };
@@ -120,9 +152,9 @@ export interface LearnedMove {
 export type PlayerDecision = (
   | { type: 'act'; action: GameAction; expectedChange: string }
   | { type: 'finish'; outcome: 'completed' | 'loss' | 'blocked'; detail: string }
-) & { previousObservedChange?: string };
+) & { previousObservedChange?: string; acknowledgedHint?: boolean };
 
-export type InferenceRoute = 'device-preferred' | 'cloud-only';
+export type InferenceRoute = 'device-preferred' | 'decision-preferred' | 'cloud-only';
 export type InferenceSource = 'device' | 'cloud';
 
 export interface InferenceTrace {
@@ -130,8 +162,8 @@ export interface InferenceTrace {
   source: InferenceSource;
   durationMs: number;
   model?: string;
-  /** A review includes time spent on the initial on-device choice. */
-  playMode?: 'fixed-move' | 'quick-move' | 'review';
+  /** A review includes time spent on the initial choice. */
+  playMode?: 'fixed-move' | 'quick-move' | 'decision' | 'review';
   /** Successful compact on-device retry after a context-limit error. */
   contextRecovery?: 'visual' | 'text';
 }
@@ -142,6 +174,9 @@ export type EvidenceFile = { bytes?: number } & (
   | { id: EvidenceId; attemptId: AttemptId; kind: 'video'; mimeType: 'video/webm' | 'video/mp4' });
 
 export interface Observation {
+  /** Monotonic time from the first usable frame. Startup and late captures are unscored. */
+  playMs?: number;
+  captions?: string[];
   /** Optional version declared by the game server on its entry document. */
   gameVersion?: string;
   /** Exact visible system error from rendered text or local OCR. */
@@ -169,7 +204,7 @@ export interface ActionExecution {
 export type ActionTrace = InferenceTrace | {
   route: 'local';
   source: 'rule';
-  rule: 'retry' | 'guide' | 'travel' | 'repeat';
+  rule: 'retry' | 'guide' | 'travel' | 'repeat' | 'probe' | 'cue';
   durationMs: 0;
   playMode?: never;
 };
@@ -190,6 +225,8 @@ export interface ActionEvent extends ActionExecution {
   playState?: 'gameplay' | 'other';
   /** A scheduled trial of a binding shown in this game. */
   controlProbe?: boolean;
+  /** Candidate tested in discovery only, never evidence of a binding by itself. */
+  experimentalKey?: true;
   learnedFromEvent?: EventId;
   recovery?: 'visible-start-control' | 'visible-retry-control';
   observedChange?: string;
@@ -197,7 +234,7 @@ export interface ActionEvent extends ActionExecution {
 }
 
 export type AttemptStopReason =
-  | 'completed' | 'loss' | 'blocked' | 'decision-limit' | 'time-limit'
+  | 'completed' | 'loss' | 'blocked' | 'decision-limit' | 'time-limit' | 'input-limit' | 'startup-limit'
   | 'game-ended' | 'no-progress' | 'cancelled' | 'model-error' | 'browser-error';
 
 export interface AttemptOutcome {
@@ -235,7 +272,33 @@ export interface ActionLesson {
   kind: 'observed' | 'setback' | 'unchanged';
 }
 
+export interface VerifiedMilestone {
+  id: string;
+  elapsedMs: number;
+  observationId: ObservationId;
+  eventId?: EventId;
+  quote: string;
+}
+
+export interface TrialRecord {
+  startupMs: number;
+  startObservationId?: ObservationId;
+  elapsedMs: number;
+  inputs: number;
+  hint?: {
+    eligibleMs?: number;
+    observationId?: ObservationId;
+    deliveredMs?: number;
+    decisionNumber?: number;
+    acknowledgedMs?: number;
+  };
+  milestones: VerifiedMilestone[];
+  failures?: VerifiedMilestone[];
+}
+
 export interface AttemptRecord {
+  controlEffects?: ControlEffect[];
+  trial?: TrialRecord;
   /** Automatically assigned to adaptive scored plays. */
   playerStyle?: PlayerStyle;
   actionLessons?: ActionLesson[];

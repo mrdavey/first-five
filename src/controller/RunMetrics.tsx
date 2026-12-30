@@ -1,11 +1,12 @@
 import { useMemo, type ReactNode } from 'react';
-import type { RunMetrics, RunRecord } from '../contracts/index.ts';
+import { timingSummary } from '../contracts/index.ts';
+import type { AttemptRecord, RunLimits, RunMetrics, RunRecord } from '../contracts/index.ts';
 import { formatRunTime, recordingEstimate, savedElapsedMs } from './metrics.ts';
 import { measurePlay, p95 } from '../investigator/performance.ts';
-import { formatDurationMs } from './view-model.ts';
+import { formatDurationMs, formatStopReason } from './view-model.ts';
 
 const stageNames = { capture: 'Screenshot', ocr: 'Text recognition', queue: 'Controller queue', generation: 'Play model',
-  targetCheck: 'Target check', dispatch: 'Input and hold', checkpoint: 'Save checkpoint' };
+  targetCheck: 'Target check', dispatch: 'Input and hold', checkpoint: 'Save checkpoint', recordingFlush: 'Finish recording' };
 const percent = (value?: number) => value === undefined ? '—' : Math.round(value) + '%';
 const memory = (value?: number) => value === undefined ? '—' :
   value < 1024 ** 3 ? Math.round(value / 1024 ** 2) + ' MiB' : (value / 1024 ** 3).toFixed(1) + ' GiB';
@@ -22,10 +23,11 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
   const cloud = records.reduce((sum, [, c]) => sum + c.cloud, 0);
   const duration = records.reduce((sum, [, c]) => sum + c.durationMs, 0);
   const success = device + cloud;
+  const decisions = metrics?.decisions;
   const compute = metrics?.recentCompute.at(-1);
   const play = useMemo(() => {
-    const actions = { key: 0, click: 0, scroll: 0, wait: 0 };
-    const delays: number[] = [];
+    const actions = { move: 0, drag: 0, key: 0, click: 0, scroll: 0, wait: 0 };
+    const { median } = timingSummary(performance.model);
     let stale = 0;
     let fastInputs = 0;
     let ended = 0;
@@ -38,14 +40,10 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
         if (event.result !== 'applied') continue;
         if (event.inference.source === 'device' && event.inference.playMode === 'quick-move') fastInputs++;
         actions[event.action.type]++;
-        delays.push(event.observationToInputMs);
       }
     }
-    delays.sort((a, b) => a - b);
-    const middle = Math.floor(delays.length / 2);
-    const median = delays.length ? (delays[middle]! + delays[Math.floor((delays.length - 1) / 2)]!) / 2 : undefined;
     return { actions, ended, median, recorded, stale, fastInputs };
-  }, [run.attempts]);
+  }, [run.attempts, performance]);
   return <div className="ff-metrics">
     <dl className="ff-stats"><Stat label="Total run time">{formatRunTime(metrics?.elapsedMs === undefined
       ? savedElapsedMs(run) : metrics.elapsedMs)}</Stat></dl>
@@ -58,6 +56,19 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
           <Stat label="Mean reply time">{success ? formatDurationMs(duration / success) : '—'}</Stat>
           {metrics.contextRecoveries && <Stat label="Context recoveries">{metrics.contextRecoveries.visual + metrics.contextRecoveries.text}</Stat>}
         </dl>
+        {decisions && <details>
+          <summary>Gemini Decision 2 <span>{decisions.selected} choices</span></summary>
+          <dl className="ff-stats">
+            <Stat label="Sent for review">{decisions.review}</Stat>
+            <Stat label="Unavailable">{decisions.unavailable}</Stat>
+            <Stat label="Reported input tokens">{decisions.metered ? decisions.inputTokens.toLocaleString() : '—'}</Stat>
+            <Stat label="Estimated Decision 2 cost">{decisions.metered
+              ? 'US$' + (decisions.inputTokens * 0.10 / 1_000_000).toFixed(4) : '—'}</Stat>
+          </dl>
+          {decisions.fallbackReasons && <p>{Object.entries(decisions.fallbackReasons).map(([reason, count]) =>
+            reason.replaceAll('-', ' ') + ' ' + count).join(' · ')}</p>}
+          <p>Paid rate for {decisions.metered} of {decisions.selected + decisions.review + decisions.unavailable} requests with token counts. Excludes other models.</p>
+        </details>}
         {metrics.timings && <details>
           <summary>Recent timings</summary>
           <dl className="ff-stats">{Object.entries(metrics.timings).map(([stage, values]) =>
@@ -93,6 +104,7 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
           <Stat label="Host CPU">{percent(compute.cpuPercent)}</Stat>
           <Stat label="Host memory used">{memory(compute.usedMemory)} <small>/ {memory(compute.totalMemory)}</small></Stat>
           {estimate && <Stat label="Estimated recording space remaining">{memory(estimate.remaining)} <small>/ {memory(estimate.available)} free</small></Stat>}
+          {metrics.peakHostMemory !== undefined && <Stat label="Peak host memory">{memory(metrics.peakHostMemory)}</Stat>}
           <Stat label="Runner memory">{memory(compute.runnerRss)}</Stat>
         </dl>
         {metrics.recentCompute.some(sample => sample.cpuPercent !== undefined) &&
@@ -108,12 +120,48 @@ export function RunMetricsScreen({ run, metrics, live }: { run: RunRecord; metri
         {!!performance.model.length && <Stat label="Scored model input p95">{formatDurationMs(p95(performance.model)!)}</Stat>}
         {!!performance.rule.length && <Stat label="Scored local input p95">{formatDurationMs(p95(performance.rule)!)}</Stat>}
         <Stat label="Finished attempts">{play.ended}</Stat>
+        {metrics?.evidenceBytes !== undefined && <Stat label="Saved evidence">{memory(metrics.evidenceBytes)}</Stat>}
         <Stat label="Recorded inputs">{play.recorded}</Stat>
         {!!play.fastInputs && <Stat label="Inputs from fast device choices">{play.fastInputs}</Stat>}
-        <Stat label="Median frame to input">{play.median === undefined ? '—' : formatDurationMs(play.median)}</Stat>
+        <Stat label="Median scored model input">{play.median === null ? '—' : formatDurationMs(play.median)}</Stat>
       </dl>
-      <p className="ff-muted">{play.actions.key} key inputs · {play.actions.click} clicks · {play.actions.scroll} scrolls · {play.actions.wait} waits · {play.stale} stale inputs skipped</p>
+      <p className="ff-muted">{play.actions.key} key inputs · {play.actions.click} clicks · {play.actions.move} pointer moves · {play.actions.drag} drags · {play.actions.scroll} scrolls · {play.actions.wait} waits · {play.stale} stale inputs skipped</p>
+      {performance.bySource.length > 0 && <details>
+        <summary>Input timing by source</summary>
+        <div className="ff-metric-table"><table>
+          <caption>Scored play, from screenshot to first input. Review includes the initial choice.</caption>
+          <thead><tr><th scope="col">Source</th><th scope="col">Samples</th>
+            <th scope="col">Median</th><th scope="col">p95</th></tr></thead>
+          <tbody>{performance.bySource.map(row => <tr key={row.label}>
+            <th scope="row">{row.label}</th><td>{row.samples}</td>
+            <td>{formatDurationMs(row.median!)}</td><td>{formatDurationMs(row.p95!)}</td>
+          </tr>)}</tbody>
+        </table></div>
+      </details>}
+      {run.input.portable && <details><summary>Play limits and stops</summary>
+        <ol>{run.attempts.map(attempt => <li key={attempt.id}>
+          <PlayStatus attempt={attempt} limits={run.limits} />
+        </li>)}</ol>
+      </details>}
       {live && <p className="ff-muted">{run.attempts.length - play.ended} active · Inputs update when an attempt is saved.</p>}
     </section>
   </div>;
+}
+
+export function PlayStatus({ attempt, limits }: { attempt: AttemptRecord; limits: RunLimits }) {
+  const { trial, outcome } = attempt;
+  const trace = attempt.lastInference ?? attempt.events.at(-1)?.inference;
+  const provider = trace?.source === 'rule' ? 'Local rule' : trace?.playMode === 'decision'
+    ? 'Gemini Decision 2 · cloud' : trace && [trace.model, trace.source].filter(Boolean).join(' · ');
+  const delivered = trial?.hint?.deliveredMs;
+  return <span className="ff-muted">
+    {trial && <>
+      {formatRunTime(trial.elapsedMs)} elapsed · {formatRunTime(Math.max(0, limits.maxAttemptMs - trial.elapsedMs))} left ·{' '}
+      {Math.max(0, limits.maxDecisionsPerAttempt - attempt.decisions)} decisions left ·{' '}
+      {Math.max(0, (limits.maxInputsPerAttempt ?? 1200) - trial.inputs)} inputs left ·{' '}
+      {delivered !== undefined && <>Hint delivered at {formatDurationMs(delivered)} · </>}
+    </>}
+    {provider ?? (outcome ? 'No model reply' : trial ? 'Waiting for model' : 'Starting')}
+    {outcome && <> · {formatStopReason(outcome.stopReason)}</>}
+  </span>;
 }

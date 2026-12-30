@@ -12,6 +12,12 @@ function awardedScore(summary: string) {
   return marker === undefined ? undefined : Number(marker.replaceAll(',', '').replace('−', '-'));
 }
 
+/** Earlier captures could read an adjacent points adjustment as the total. */
+export function hasAmbiguousPoints(summary: string) {
+  return /\d\s+[+−-]?[\d,]+(?:\.\d+)?\s+points\b/i.test(summary) &&
+    !/\b(?:final|your|total) score\s*[:=·]?\s*[−-]?\d/i.test(summary);
+}
+
 /** Completed scored rounds only. An attempt can end at a budget even when its final screen shows a game result. */
 export function scoredRoundResults(run: RunRecord) {
   const numbers = new Map(run.scenarios.filter(s => s.kind === 'scored').map((s, i) => [s.id, i + 1]));
@@ -20,7 +26,7 @@ export function scoredRoundResults(run: RunRecord) {
   for (const attempt of run.attempts) {
     if (!attempt.outcome || !numbers.has(attempt.scenarioId)) continue;
     const prior = finished.get(attempt.scenarioId);
-    if (!prior || prior.outcome!.endedAt <= attempt.outcome.endedAt) finished.set(attempt.scenarioId, attempt);
+    if (!prior || (!run.input.portable && prior.outcome!.endedAt <= attempt.outcome.endedAt)) finished.set(attempt.scenarioId, attempt);
   }
   for (const attempt of finished.values()) {
     const round = numbers.get(attempt.scenarioId);
@@ -41,8 +47,9 @@ export function scoredRoundResults(run: RunRecord) {
     const matchingFrames = frame === last && previous?.result && owned.has(previous.frameId) &&
       previous.result.kind === result?.kind && previous.result.score === result.score;
     const confirmedScore = checkpoint ? saved?.score !== undefined && saved.score === result?.score : matchingFrames;
-    const score = result && (confirmedScore || awardedScore(result.summary) === result.score) ? result.score : undefined;
-    const testerStop = ['model-error', 'browser-error'].includes(attempt.outcome!.stopReason);
+    const score = result && !hasAmbiguousPoints(result.summary) &&
+      (confirmedScore || awardedScore(result.summary) === result.score) ? result.score : undefined;
+    const testerStop = ['model-error', 'browser-error', 'startup-limit', 'cancelled'].includes(attempt.outcome!.stopReason);
     rows.push({ round, testerStop, style: attempt.playerStyle, version: attempt.observations[0]?.gameVersion, outcome, ...(frame ? { frameId: frame.frameId } : {}), ...(Number.isFinite(score) ? { score } : {}) });
   }
   rows.sort((a, b) => a.round - b.round);
@@ -112,6 +119,7 @@ export function priorRunResults(run: RunRecord, candidate: RunRecord): PreviousR
       (candidate.input.instructions ?? '').trim() !== (run.input.instructions ?? '').trim() ||
       demonstratedSetup(candidate.demonstration) !== demonstratedSetup(run.demonstration) ||
       candidate.limits.maxAttemptMs !== run.limits.maxAttemptMs || candidate.limits.maxDecisionsPerAttempt !== run.limits.maxDecisionsPerAttempt ||
+      candidate.input.decisionIntervalMs !== run.input.decisionIntervalMs ||
       candidate.limits.concurrency !== run.limits.concurrency || candidate.input.allowCloudFrames !== run.input.allowCloudFrames) return null;
   const results = scoredOutcomes(scoredRoundResults(candidate));
   return results.rounds ? { ...results, runId: candidate.id, completedAt: candidate.report.completedAt } : null;

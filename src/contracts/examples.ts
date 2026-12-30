@@ -37,6 +37,12 @@ const followUp: FollowUpRequest = {
   inference: cloud,
 };
 
+export const VIDEO_DISCOVERY_EXAMPLE = {
+  attemptId: 'attempt_controls', perspective: 'direct', objective: 'reach-target', atMs: 250, experiments: [],
+  instructions: [{ key: 'ArrowRight', effect: 'right', atMs: 250 }],
+  effects: [{ key: 'ArrowRight', effect: 'right', baselineId: 'event_idle', eventId: 'event_right', source: 'video' }],
+} satisfies import('./records.ts').DiscoveryVideoLesson;
+
 const knowledge: DiscoveryKnowledge = {
   controls: ['Arrow keys move the player tile.', 'Help opens with a click.'],
   keys: ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'],
@@ -248,6 +254,7 @@ export const REPEATED_CONTROL_EXAMPLE = {
 
 /** Two taught keys may be held together for one bounded gameplay action. */
 export const COMBINED_INPUT_EXAMPLE = { type: 'key', key: 'ArrowRight', withKey: 'Shift', holdMs: 320 } as const;
+export const DRAG_EXAMPLE = { type: 'drag', x: 0.2, y: 0.4, toX: 0.8, toY: 0.6, durationMs: 300, samples: 12 } as const;
 
 /** The local model selects concise, evidence-backed facts after the detailed report is validated. */
 export const REPORT_BRIEF_EXAMPLE: NonNullable<NonNullable<RunRecord['report']>['brief']> = {
@@ -255,4 +262,14 @@ export const REPORT_BRIEF_EXAMPLE: NonNullable<NonNullable<RunRecord['report']>[
   issues: 'Help remained open after Close in two sessions.',
   nextAction: 'Inspect the Close replay and repeat the interaction in a fresh session.',
   source: 'device', inference: { source: 'device', route: 'device-preferred', durationMs: 240 },
+};
+
+/** A shared run received one choice and escalated a second frame to the local player. */
+export const DECISIONS_EXAMPLE: RunRecord = {
+  ...setup, input: { ...setup.input, mode: 'progression', decisionIntervalMs: 500 },
+  metrics: {
+    partial: false, computeSamples: 0, recentCompute: [],
+    requests: { play: { cloud: 1, device: 1, failed: 0, cancelled: 0, durationMs: 580 } },
+    decisions: { selected: 1, review: 1, unavailable: 0, metered: 2, inputTokens: 1650 },
+  },
 };

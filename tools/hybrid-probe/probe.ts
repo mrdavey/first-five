@@ -393,6 +393,7 @@ startButton.addEventListener('click', async () => {
         },
       };
       const reply = await adapter.generate(request);
+      if (deviceOnly && reply.trace.source !== 'device') throw new Error('The screenshot decision did not run on device.');
       const decision = assertActReply(reply);
       dispatchInput(decision.key);
       const observationToInputMs = Math.max(0, performance.now() - observationStarted);

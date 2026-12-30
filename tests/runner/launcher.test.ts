@@ -1,4 +1,5 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -65,6 +66,7 @@ test('controller launcher and standalone hybrid probe share the model-startup fl
 
   const gameBrowser = gameBrowserLaunchOptions(false);
   assert.equal(gameBrowser.channel, 'chrome');
+  assert.equal(gameBrowser.executablePath, undefined);
   assert.equal(gameBrowser.headless, false);
   assert.equal(gameBrowser.chromiumSandbox, true);
   assert.equal(gameBrowser.ignoreDefaultArgs, undefined);
@@ -99,4 +101,36 @@ test('controller launcher and standalone hybrid probe share the model-startup fl
   const tempCheck = mkdtempSync(join(tmpdir(), 'first-five-launcher-unit-'));
   assert.equal(existsSync(tempCheck), true);
   rmSync(tempCheck, { recursive: true, force: true });
+});
+
+test('a device-only probe cannot certify the simulated model', () => {
+  const probe = spawnSync(process.execPath, ['tools/hybrid-probe/run.mjs', '--device-only'], {
+    env: { ...process.env, FIRST_FIVE_PROBE_FAKE: '1' }, timeout: 10_000,
+  });
+  assert.equal(probe.status, 2, probe.stderr.toString());
+});
+
+test('a game executable must be a trusted absolute local path and keeps sandboxing enabled', () => {
+  const executablePath = join(tmpdir(), 'game-chrome');
+  const install = async () => {};
+  const options = gameBrowserLaunchOptions(true, undefined, { executablePath, install });
+  assert.equal(options.executablePath, executablePath);
+  assert.equal(options.chromiumSandbox, true);
+  for (const path of ['', 'relative/game-chrome', 'https://example.com/']) {
+    assert.throws(() => gameBrowserLaunchOptions(true, undefined, { executablePath: path, install }), /absolute path/);
+  }
+});
+
+test('the launcher rejects unsafe Decision 2 deadlines before creating a profile', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'first-five-deadline-'));
+  const root = join(directory, 'session');
+  try {
+    for (const decisionTimeoutMs of [1_199, 1_200.5, 5_001, NaN, Infinity]) {
+      await assert.rejects(launchController({ controllerUrl: 'http://127.0.0.1/', root, decisionTimeoutMs }),
+        { name: 'RangeError', message: /decisionTimeoutMs/ });
+    }
+    assert.equal(existsSync(root), false);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

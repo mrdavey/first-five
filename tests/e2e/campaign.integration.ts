@@ -547,6 +547,7 @@ test('teach in the controller, replay a fresh game and hand cumulative lessons t
     res.writeHead(200, { 'content-type': 'text/html', 'x-frame-options': 'DENY' });
     res.end(`<!doctype html><body style="background:#000"><script>
       onkeydown = () => document.body.style.background = '#fff';
+      onkeyup = e => { if (e.key === 'j') document.body.style.background = '#0f0'; };
       onpointerdown = () => document.body.style.background = '#00f';
     </script></body>`);
   }, async url => {
@@ -619,13 +620,17 @@ test('teach in the controller, replay a fresh game and hand cumulative lessons t
       await page.setViewportSize({ width: 375, height: 812 });
       await more.click();
       await waitForColor([0, 0, 0]);
-      await game.press('j');
+      await game.focus();
+      await page.keyboard.down('j');
       await waitForColor([255, 255, 255]);
+      await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+      await waitForColor([0, 255, 0]);
+      await page.keyboard.up('j');
       await game.click({ position: { x: 15, y: 20 } });
       await waitForColor([0, 0, 255]);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       await done.click();
-      await page.getByText('Key j — The game changed color.', { exact: true }).waitFor();
+      await page.getByText(/^Key j(?: \(hold \d+ ms\))? — The game changed color\.$/).waitFor();
       assert.equal(await page.getByText('Key k — The game changed color.', { exact: true }).count(), 1);
       assert.equal(await notes.inputValue(), clarification);
       assert.equal(await page.evaluate(() => Reflect.get(window, '__reviewNotes')), clarification);
@@ -654,7 +659,7 @@ test('teach in the controller, replay a fresh game and hand cumulative lessons t
       await page.getByRole('button', { name: 'Demonstrate play' }).click();
       await waitForColor([0, 0, 0]);
       await game.press('j');
-      await waitForColor([255, 255, 255]);
+      await waitForColor([0, 255, 0]);
       await page.evaluate(() => {
         const inference = window.__firstFiveController!.inference!;
         const generate = inference.generate.bind(inference);

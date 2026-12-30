@@ -264,8 +264,33 @@ function reportOnlyBridge(run: RunRecord): ControllerBridge {
     openAttempt: unexpected, capture: unexpected, execute: unexpected,
     openDemo: unexpected, demoFrame: unexpected, demoInput: unexpected, finishDemo: unexpected, closeDemo: unexpected,
     loadGameLessons: unexpected, readHostCounters: unexpected, hasComputeHeadroom: unexpected, closeAttempt: unexpected, evidenceUrl: unexpected,
+    decideMove: unexpected, cancelDecision: unexpected,
   };
 }
+
+test('reopening a failed private start distinguishes low space from unknown or sufficient space', async () => {
+  const bridge = reportOnlyBridge(RUN_EXAMPLES.setup);
+  bridge.readHostCounters = async () => ({
+    idle: 0, total: 1, totalMemory: 1, freeMemory: 1, runnerRss: 1, availableBytes: 1_250_000_000,
+  });
+  const service = createPlaytestService(bridge, {
+    async prepareDevice() { return { state: 'unavailable' }; },
+    async generate() { throw Error('Unexpected model call'); },
+  });
+  const result = await service.start({ gameUrl: 'https://game.example/', allowCloudFrames: false },
+    { signal: new AbortController().signal });
+  const run = (await bridge.loadRun(result.id))!;
+  assert.equal(run.failure?.stage, 'setup');
+  assert.equal(run.attempts.length, 0);
+  const advice = () => deriveInferenceSummary(run, null, null).setupAdvice;
+  assert.match(advice() ?? '', /1.2 GB.*22 GB/);
+  run.metrics!.availableBytes = 22_000_000_000;
+  assert.doesNotMatch(advice() ?? '', /GB/);
+  delete run.metrics!.availableBytes;
+  assert.match(advice() ?? '', /on-device-internals/);
+  run.failure!.message = 'The browser could not launch.';
+  assert.equal(advice(), null);
+});
 
 test('review picks the newest recorded frame when a later session finishes first', () => {
   const run = structuredClone(RUN_EXAMPLES.completed);
@@ -566,4 +591,21 @@ test('rebuilds a legacy brief from the saved report without replaying or sending
   assert.deepEqual(result.report?.findings, original.report!.findings);
   assert.deepEqual(result.report?.playCoverage?.untriedKeys, ['e']);
   assert.deepEqual(await bridge.loadRun(original.id), result);
+});
+
+test('report retry respects saved text opt-out even when the displayed checkpoint is stale', async () => {
+  const stale = RUN_EXAMPLES.failed;
+  const saved = { ...stale, input: { ...stale.input, allowCloudText: false, allowCloudFrames: false } };
+  const bridge = reportOnlyBridge(saved);
+  let generations = 0;
+  const service = createPlaytestService(bridge, {
+    async prepareDevice() { return { state: 'unavailable' }; },
+    async generate() { generations++; throw Error('Unexpected generation'); },
+  });
+  const result = await service.retryReport(saved.id, { signal: new AbortController().signal }, stale);
+  assert.equal(generations, 0);
+  assert.equal(result.phase, 'completed');
+  assert.equal(result.report, undefined);
+  assert.deepEqual(result.attempts, saved.attempts);
+  assert.deepEqual(result, await bridge.loadRun(saved.id));
 });

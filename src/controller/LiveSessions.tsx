@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { PlayStatus } from './RunMetrics.tsx';
 import type { ReactNode } from 'react';
 import type { AttemptId, CapturedObservation, RunRecord } from '../contracts/index.ts';
 
@@ -18,7 +19,7 @@ export function LiveSessions({ run, frames, soundControl }: {
       .map((scenario, i) => [scenario.id, { scenario, number: i + 1 }]));
     return run.attempts.flatMap(attempt => {
       const item = scenarios.get(attempt.scenarioId);
-      return item && !attempt.outcome ? [{ ...item, id: attempt.id }] : [];
+      return item && !attempt.outcome ? [{ ...item, id: attempt.id, attempt }] : [];
     });
   }, [run]);
   const screen = (id: AttemptId, alt: string) => {
@@ -59,6 +60,7 @@ export function LiveSessions({ run, frames, soundControl }: {
           <span className="ff-session-caption">
             <span className="ff-accent">Scenario {session.number} <span aria-hidden="true">↗</span></span>
             <strong>{session.scenario.description}</strong>
+            <PlayStatus attempt={session.attempt} limits={run.limits} />
           </span>
         </button>)}
     </div>
@@ -72,6 +74,7 @@ export function LiveSessions({ run, frames, soundControl }: {
           </div>
         </div>
         <p>{focused.scenario.description}</p>
+        <PlayStatus attempt={focused.attempt} limits={run.limits} />
         <div className="ff-session-screen">
           {screen(focused.id, `Latest frame from scenario ${focused.number}`)}
         </div>

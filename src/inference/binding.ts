@@ -1,9 +1,10 @@
+import type { SdkCallObserver } from '../contracts/index.ts';
 import type { FirebaseApp } from 'firebase/app';
 import { getApps, initializeApp } from 'firebase/app';
 import { initializeAppCheck, ReCaptchaEnterpriseProvider, ReCaptchaV3Provider } from 'firebase/app-check';
 import {
   getAI, getGenerativeModel, GoogleAIBackend, InferenceMode,
-  type AI, type HybridParams,
+  type AI, type HybridParams, type LanguageModelCreateOptions,
 } from 'firebase/ai';
 
 /** Public web config only. Secrets never belong here; App Check protects the API. */
@@ -36,20 +37,38 @@ export interface ModelResponse {
   text(): string;
   /** SDK-reported value: 'on_device' or 'in_cloud'. */
   inferenceSource?: string;
+  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
 }
 
 export interface GenerativeModelLike {
-  initializeDeviceModel(onProgress?: (progress: number) => void): Promise<void>;
+  initializeDeviceModel(onProgress?: (progress: number) => void, signal?: AbortSignal): Promise<void>;
   generateContent(
     parts: ModelPart[],
     options?: { signal?: AbortSignal },
   ): Promise<{ response: ModelResponse }>;
 }
 
+export async function callModel(model: GenerativeModelLike, parts: ModelPart[], signal?: AbortSignal, observe?: SdkCallObserver) {
+  signal?.throwIfAborted();
+  observe?.({ status: 'started' });
+  try {
+    const reply = await model.generateContent(parts, { signal });
+    const { inferenceSource, usageMetadata } = reply.response;
+    const count = (n?: number) => n !== undefined && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+    observe?.({ status: 'returned', source: inferenceSource === 'on_device' ? 'device' : inferenceSource === 'in_cloud' ? 'cloud' : undefined,
+      inputTokens: count(usageMetadata?.promptTokenCount), outputTokens: count(usageMetadata?.candidatesTokenCount) });
+    return reply;
+  } catch (error) {
+    observe?.({ status: signal?.aborted ? 'cancelled' : 'failed' });
+    throw error;
+  }
+}
+
 export interface HybridParamsLike {
   mode: string;
   onDeviceParams?: { createOptions?: Record<string, unknown>; promptOptions?: Record<string, unknown> };
-  inCloudParams?: { model: string; systemInstruction?: string };
+  inCloudParams?: { model: string; systemInstruction?: string;
+    generationConfig?: { responseMimeType: 'application/json'; responseJsonSchema: Record<string, unknown> } };
 }
 
 /**
@@ -69,6 +88,22 @@ export interface FirebaseAIBinding {
 }
 
 export const FIREBASE_APP_NAME = 'firstFiveHybridProbe';
+
+const deviceInputs: LanguageModelCreateOptions = {
+  expectedInputs: [{ type: 'text', languages: ['en'] }, { type: 'image' }],
+  expectedOutputs: [{ type: 'text', languages: ['en'] }],
+};
+
+function requireChromeModel() {
+  const model = Reflect.get(globalThis, 'LanguageModel') as {
+    availability(options: LanguageModelCreateOptions): Promise<string>;
+    create(options: LanguageModelCreateOptions): Promise<{ destroy(): void }>;
+  } | undefined;
+  if (typeof model?.availability !== 'function' || typeof model?.create !== 'function') {
+    throw new Error('Chrome’s on-device model is unavailable.');
+  }
+  return model;
+}
 
 /** The real, pinned firebase@12.19.0 SDK. */
 export const firebaseAIBinding: FirebaseAIBinding = {
@@ -93,18 +128,37 @@ export const firebaseAIBinding: FirebaseAIBinding = {
   },
   createModel(ai, params) {
     const create = (options: HybridParamsLike) => getGenerativeModel(ai as AI, options as unknown as HybridParams) as unknown as GenerativeModelLike;
-    const primary = create(params);
-    if (params.mode === InferenceMode.ONLY_IN_CLOUD) return primary;
+    if (params.mode === InferenceMode.ONLY_IN_CLOUD) return create(params);
     return {
-      initializeDeviceModel: onProgress => primary.initializeDeviceModel(onProgress),
+      async initializeDeviceModel(onProgress, signal) {
+        // Firebase's preferred mode can resolve without a device. Check Chrome
+        // directly so Stop also works while its manifest or download is pending.
+        signal?.throwIfAborted();
+        const model = requireChromeModel();
+        const inputs = { ...deviceInputs, ...params.onDeviceParams?.createOptions };
+        const availability = await model.availability(inputs);
+        signal?.throwIfAborted();
+        if (availability === 'available') return;
+        if (availability !== 'downloadable' && availability !== 'downloading') {
+          throw new Error('Chrome’s on-device model is unavailable.');
+        }
+        const session = await model.create({
+          ...inputs, signal,
+          monitor: monitor => monitor.addEventListener('downloadprogress', event => onProgress?.(event.loaded)),
+        });
+        // Firebase creates a separate session for each prompt.
+        session.destroy();
+      },
       async generateContent(parts, options) {
         options?.signal?.throwIfAborted();
+        // Without a native provider Firebase constructs a cloud-only handle.
+        if (params.mode === InferenceMode.ONLY_ON_DEVICE) requireChromeModel();
         // The pinned SDK forwards per-request options to cloud only. Each local handle
         // needs its own native options so cancelling one prompt cannot destroy a sibling.
         const lease = new AbortController();
         const signal = options?.signal ? AbortSignal.any([lease.signal, options.signal]) : lease.signal;
         const model = create({ ...params, onDeviceParams: {
-          createOptions: { ...params.onDeviceParams?.createOptions, signal },
+          createOptions: { ...deviceInputs, ...params.onDeviceParams?.createOptions, signal },
           promptOptions: { ...params.onDeviceParams?.promptOptions, signal },
         } });
         try {

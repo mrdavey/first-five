@@ -80,6 +80,10 @@ export async function runProbeCli(argv = process.argv.slice(2)) {
   }
   if (!outFile) outFile = path.join(os.tmpdir(), `first-five-hybrid-probe-${Date.now()}.json`);
   const fake = fakeFlag || process.env.FIRST_FIVE_PROBE_FAKE === '1';
+  if (deviceOnly && fake) {
+    console.error('The device-only probe needs a real model. Remove --fake and unset FIRST_FIVE_PROBE_FAKE.');
+    return 2;
+  }
 
   // Only public web config is injected. Values are never printed.
   const injected = {};

@@ -69,6 +69,14 @@ export function createPlaytestService(
 function composePlaytestService(bridge: ControllerBridge, inference: InferenceAdapter): ControllerPlaytestService {
   const campaign = createCampaign({ runner: bridge, inference, store: bridge, hasComputeHeadroom: bridge.hasComputeHeadroom,
     loadFrame: createEvidenceFrameLoader(bridge) });
+  async function finishEvidence(run: RunRecord, options: RunOptions) {
+    if (run.phase === 'completed' || options.signal.aborted) return run;
+    const next: RunRecord = { ...run, phase: 'completed', failure: undefined, revision: run.revision + 1,
+      updatedAt: new Date().toISOString(), followUp: { status: 'skipped', reason: 'Evidence-only finish.' } };
+    await bridge.saveRun(next, run.revision);
+    options.onCheckpoint?.(next);
+    return next;
+  }
   function createInvestigator(prepareForRetry?: () => Promise<DeviceStatus>) {
     async function requireDevice(signal?: AbortSignal) {
       if (!prepareForRetry) return;
@@ -119,7 +127,7 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
         const frames = 'before' in example ? { before: example.before, after: example.after } : undefined;
         const measuredMotion = frames ? await measureDemoMotion(frames.before, frames.after) : undefined;
         const request: InferenceRequest = {
-          purpose: 'demonstration', route: 'device-preferred', allowCloudFrames: input.allowCloudFrames,
+          purpose: 'demonstration', route: 'device-preferred', allowCloudFrames: input.allowCloudFrames, allowCloudText: input.allowCloudText,
           input: { action: example.action, instructions: input.instructions?.trim(), frames, measuredMotion },
         };
         const reply = await inference.generate(request, options?.signal);
@@ -194,6 +202,11 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
       }
       const active = playOptions(options);
       const played = await campaign.start(input, active);
+      if (played.input.mode === 'independent' || played.input.mode === 'directed') return played;
+      if (played.input.allowCloudText === false) {
+        if (played.phase === 'failed' || played.phase === 'stopped' && !options.finishEarly?.aborted) return played;
+        return finishEvidence(played, options);
+      }
       if (options.finishEarly?.aborted) return finishReport(played, options);
       if (options.signal.aborted || played.phase === 'stopped' || played.phase === 'failed' ||
           played.phase === 'completed') {
@@ -211,6 +224,13 @@ function composePlaytestService(bridge: ControllerBridge, inference: InferenceAd
         if (step !== 'done' && step !== null) void prepare();
         if (checkpoint && (step === 'run-follow-up' || step === 'request-follow-up' || step === 'recover-follow-up')) {
           await bridge.setGameMuted(runId, checkpoint.input.sound === false);
+        }
+        const stored = await bridge.loadRun(runId);
+        if (!stored) throw new Error('Saved run was not found.');
+        if (stored.input.mode === 'independent' || stored.input.mode === 'directed') return stored;
+        if (stored.input.allowCloudText === false) {
+          if (!getReportNextStep(stored)) throw new Error('This checkpoint is not ready for an evidence-only finish.');
+          return await finishEvidence(stored, options);
         }
         const investigator = createInvestigator(prepare);
         const result = await investigator.retryReport(runId, playOptions(options));
@@ -262,9 +282,10 @@ export function createControllerService(
   } catch (error) {
     return { service: null, error: error instanceof Error ? error.message : String(error) };
   }
+  const decisionsEnabled = source.VITE_DECISIONS_ENABLED === 'true';
   const inference = new FirebaseInferenceAdapter({
-    config,
+    config, decisions: decisionsEnabled ? bridge : undefined,
     ...(appCheck ? { appCheck } : {}),
   });
-  return { service: createPlaytestService(bridge, inference), error: null };
+  return { service: { ...createPlaytestService(bridge, inference), decisionsEnabled }, error: null };
 }

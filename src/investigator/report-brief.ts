@@ -4,6 +4,7 @@ import type {
 } from '../contracts/index.ts';
 import { formatGameAction, visibleGameKeys } from '../game-controls.ts';
 import { formatScore, scoredRoundResults } from './round-results.ts';
+import { studyResults } from './study.ts';
 import { summarizeStallTrials } from './stall-trials.ts';
 import { ownedObservations, terminalAttempts, testedKeys } from './play-coverage.ts';
 import { untilAborted } from '../campaign/model.ts';
@@ -17,6 +18,16 @@ const sentence = (s: string) => /[.!?…]$/.test(s) ? s : s + '.';
 
 /** Rank only statements whose facts come from this run. Goals remain explicitly unverified. */
 export function briefChoices(run: RunRecord, draft: ReportDraft, coverage: PlayCoverage): Choices {
+  if (run.input.portable) {
+    const groups = studyResults(run);
+    return {
+      tested: [groups.map(g => `${g.conditionId} — ${g.verified}/${g.requested} verified, ${g.delivered} hints delivered.`).join(' ')],
+      issues: [groups.map(g => `${g.conditionId} — ${g.failed} visible contradictions, ${g.unresolved} unresolved, ${g.stopped} tester stops, ${g.notStarted} unstarted.`).join(' ')],
+      nextAction: [groups.some(g => g.failed) ? 'Inspect the before and after frames for each contradiction.'
+        : groups.some(g => !g.freshStart) ? 'Reset shared progress before comparing fresh starts.'
+        : 'Review the cited observations before drawing conclusions about player behavior.'],
+    };
+  }
   const replays = buildReplayIndex(run);
   const confirmed = draft.findings.filter(f => f.eventIds.length && f.eventIds.every(id => replays.get(id)));
   const leads = draft.leads.filter(f => f.eventIds.length && f.eventIds.every(id => replays.get(id)));

@@ -1,4 +1,4 @@
-import { decisionDelays, evaluateObjectives } from '../contracts/index.ts';
+import { decisionDelays, evaluateObjectives, inputTimings } from '../contracts/index.ts';
 import type { RunRecord } from '../contracts/index.ts';
 import { terminalAttempts } from './play-coverage.ts';
 
@@ -27,5 +27,5 @@ export function measurePlay(run: RunRecord, elapsedMs = run.metrics?.elapsedMs) 
   const inferenceMs = samples.flatMap(s => s.inferenceMs);
   const stale = scored.reduce((n, a) => n + a.events.filter(e => e.result === 'stale').length, 0);
   return { questions: questions.size, perMinute: elapsedMs && elapsedMs > 0 ? questions.size * 60000 / elapsedMs : null,
-    model, rule, inferenceMs, stale, timeouts: run.metrics?.decisionTimeouts ?? null };
+    model, rule, inferenceMs, stale, bySource: inputTimings(scored), timeouts: run.metrics?.decisionTimeouts ?? null };
 }

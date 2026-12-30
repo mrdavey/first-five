@@ -3,10 +3,8 @@ name: CI
 on:
   push:
     branches: [master]
-    paths-ignore: ['**/*.md', 'docs/**', 'LICENSE']
   pull_request:
     branches: [master]
-    paths-ignore: ['**/*.md', 'docs/**', 'LICENSE']
 
 permissions:
   contents: read
@@ -29,13 +27,30 @@ jobs:
           node-version: 24.7.0
           cache: npm
 
+      - name: Inspect and unpack the exact source revision
+        run: |
+          node scripts/source-release.mjs "$RUNNER_TEMP/release"
+          cd "$RUNNER_TEMP"/release/first-five-*
+          sha256sum -c SHA256SUMS
+          mkdir "$RUNNER_TEMP/source"
+          tar --strip-components=1 -xzf first-five-*.tar.gz -C "$RUNNER_TEMP/source"
+
       - name: Install dependencies
+        working-directory: ${{ runner.temp }}/source
         run: npm ci --no-audit --no-fund
 
       - name: Check types, lint, unit tests and production build
+        working-directory: ${{ runner.temp }}/source
         run: npm run verify:ci
 
+      - name: Smoke test the packaged CLI
+        working-directory: ${{ runner.temp }}/source
+        run: |
+          node bin/first-five.ts capabilities
+          node bin/first-five.ts validate examples/beacon.test.json examples/beacon.request.json
+
       - name: Verify fixtures and deterministic Chrome campaigns
+        working-directory: ${{ runner.temp }}/source
         run: |
           google-chrome --version
           npx playwright install ffmpeg

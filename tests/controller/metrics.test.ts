@@ -16,6 +16,7 @@ test('CPU uses host counter deltas and retains peaks across a bounded sample win
   assert.equal(metrics.recentCompute.length, 120);
   assert.equal(metrics.peakCpuPercent, 25);
   assert.equal(metrics.peakRunnerRss, 120);
+  assert.equal(metrics.peakHostMemory, 1048);
   assert.equal(metrics.recentCompute[0]?.usedMemory, 1048);
 });
 
@@ -210,7 +211,7 @@ test('verified throughput deduplicates questions and samples only the first scor
   scored.events.push({ ...first, id: 'event_batch', observationToInputMs: 9000 },
     { ...first, id: 'event_stale', result: 'stale', decisionNumber: 2 },
     { ...first, id: 'event_wait', action: { type: 'wait', durationMs: 100 }, decisionNumber: 3 },
-    { ...first, id: 'event_local', decisionNumber: 4, observationToInputMs: 41,
+    { ...first, id: 'event_local', decisionNumber: 3, observationToInputMs: 41,
       inference: { source: 'rule', route: 'local', rule: 'travel', durationMs: 0 } });
   const metrics = measurePlay(run, 120000);
   assert.equal(metrics.questions, 1);
