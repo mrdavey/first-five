@@ -21,6 +21,8 @@ To launch games through a local wrapper, set `gamePolicy.executablePath` to its 
 
 New runs have frame sharing on. Setup discloses the active screenshot policy before Start, including the requested Decision 2 rate when configured. Turning sharing off requires on-device inference for screenshot decisions and limits cloud investigation to text. If private play has no ready device, setup keeps the selected settings and stops before opening a game. Start again to retry device preparation. Discovery and planning prefer the local model. Recordings stay local. Report retries use the saved setting. Older checkpoints without a sharing setting keep frames local.
 
+The Firebase binding queries Chrome’s Prompt API for text and image support. Stop cancels a pending download. Setup releases its temporary session and each retry checks the browser again. Every private request requires the native API before Firebase constructs its model handle. Shared requests retain their configured fallback.
+
 ## Learning from recorded inputs
 
 During automatic progression, the runner compares a short hands-off interval with observed gameplay controls. Each effect refers to an applied baseline, an applied key and their captured observations. HTML distance meters use the browser time when the text was read. Image measurements use screenshot times. The player skips comparisons between those sources or across stale samples. The campaign keeps ambiguous effects out of fast decisions and removes passive movement from the keys available for later play.

@@ -248,6 +248,86 @@ after(async () => {
   if (tempDir) rmSync(tempDir, { recursive: true, force: true });
 });
 
+test('Firebase rejects unavailable private play, recovers on retry and never sends a private frame after losing Chrome AI', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const sent: string[] = [];
+  await page.route('**/*', route => {
+    const request = route.request();
+    if (request.url().startsWith(controllerBaseUrl)) return route.continue();
+    sent.push(request.postData() ?? request.url());
+    return route.fulfill({ json: { candidates: [{ content: { role: 'model', parts: [{ text: '{"ok":true}' }] } }] } });
+  });
+  await page.goto(controllerBaseUrl);
+  const result = await page.evaluate(async (url) => {
+    const { FirebaseInferenceAdapter } = await import(url) as typeof import('../../src/inference/index.ts');
+    const adapter = new FirebaseInferenceAdapter({
+      config: { apiKey: 'placeholder', projectId: 'demo', appId: 'demo', authDomain: 'demo.firebaseapp.com' },
+    });
+    const native = (value: unknown) => Object.defineProperty(window, 'LanguageModel', { configurable: true, value });
+    const prepare = async () => (await adapter.prepareDevice(() => {})).state;
+    const play = (allowCloudFrames: boolean) => adapter.generate({
+      purpose: 'play', route: 'device-preferred', allowCloudFrames,
+      input: {
+        scenario: { description: 'Move right', observableOutcome: 'Tile moves right.' },
+        image: { mimeType: 'image/png', base64: btoa(allowCloudFrames ? 'shared-frame' : 'private-frame') },
+        history: [],
+      },
+    }).then(reply => reply.trace.source, () => 'blocked');
+    native(undefined);
+    const missing = await prepare();
+    let available = false;
+    native({
+      availability: async () => available ? 'available' : 'unavailable',
+      create: async () => { throw Error('No download expected'); },
+    });
+    const unavailable = await prepare();
+    const privateStart = await play(false);
+    available = true;
+    const recovered = await prepare();
+    native(undefined);
+    const interrupted = await play(false);
+    const shared = await play(true);
+    return { missing, unavailable, privateStart, recovered, interrupted, shared };
+  }, '/src/inference/index.ts');
+  assert.deepEqual(result, {
+    missing: 'failed', unavailable: 'failed', privateStart: 'blocked', recovered: 'ready', interrupted: 'blocked', shared: 'cloud',
+  });
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0]!.includes(Buffer.from('shared-frame').toString('base64')));
+  assert.ok(!sent[0]!.includes(Buffer.from('private-frame').toString('base64')));
+});
+
+test('Stop cancels the native Chrome download and retry releases the setup session', { timeout: 20_000 }, async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.goto(controllerBaseUrl);
+  const result = await page.evaluate(async url => {
+    const { FirebaseInferenceAdapter } = await import(url) as typeof import('../../src/inference/index.ts');
+    const adapter = new FirebaseInferenceAdapter({
+      config: { apiKey: 'placeholder', projectId: 'demo', appId: 'demo', authDomain: 'demo.firebaseapp.com' },
+    });
+    const stop = new AbortController();
+    let nativeStopped = false;
+    let released = false;
+    Object.defineProperty(window, 'LanguageModel', { configurable: true, value: {
+      availability: async () => 'downloadable',
+      async create({ signal }: { signal: AbortSignal }) {
+        if (!stop.signal.aborted) {
+          stop.abort();
+          nativeStopped = signal?.aborted;
+        }
+        signal.throwIfAborted();
+        return { destroy() { released = true; } };
+      },
+    } });
+    const cancelled = await adapter.prepareDevice(() => {}, stop.signal);
+    const retry = await adapter.prepareDevice(() => {}, new AbortController().signal);
+    return { nativeStopped, stopped: cancelled.state, retry: retry.state, released };
+  }, '/src/inference/index.ts');
+  assert.deepEqual(result, { nativeStopped: true, stopped: 'failed', retry: 'ready', released: true });
+});
+
 test('overlapping Firebase prompts keep independent Chrome model sessions', { timeout: 20_000 }, async () => {
   const page = await browser.newPage();
   try {

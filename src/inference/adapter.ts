@@ -511,8 +511,8 @@ export class FirebaseInferenceAdapter implements InferenceAdapter {
     try {
       const model = this.getDeviceModel();
       await withAbort(model.initializeDeviceModel((progress) => {
-        this.emit(onStatus, { state: 'downloading', progress: clampProgress(progress) });
-      }), signal);
+        if (!signal?.aborted) this.emit(onStatus, { state: 'downloading', progress: clampProgress(progress) });
+      }, signal), signal);
       if (signal?.aborted) return this.fail(onStatus, 'Device preparation was cancelled.');
       this.status = { state: 'ready' };
     } catch (error) {

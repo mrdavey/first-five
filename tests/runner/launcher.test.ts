@@ -1,4 +1,5 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -100,6 +101,13 @@ test('controller launcher and standalone hybrid probe share the model-startup fl
   const tempCheck = mkdtempSync(join(tmpdir(), 'first-five-launcher-unit-'));
   assert.equal(existsSync(tempCheck), true);
   rmSync(tempCheck, { recursive: true, force: true });
+});
+
+test('a device-only probe cannot certify the simulated model', () => {
+  const probe = spawnSync(process.execPath, ['tools/hybrid-probe/run.mjs', '--device-only'], {
+    env: { ...process.env, FIRST_FIVE_PROBE_FAKE: '1' }, timeout: 10_000,
+  });
+  assert.equal(probe.status, 2, probe.stderr.toString());
 });
 
 test('a game executable must be a trusted absolute local path and keeps sandboxing enabled', () => {

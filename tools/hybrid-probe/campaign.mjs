@@ -9,6 +9,7 @@ import { seededGames } from '../../tests/fixtures/seeded.ts';
 import { createDecisionTransport } from '../../src/runner/decisions.ts';
 import { measurePlay, p95 } from '../../src/investigator/performance.ts';
 import { ChromeRunner } from '../../src/runner/browser.ts';
+import { chromeLaunchEnv } from '../../src/runner/chrome-args.ts';
 import { LocalRunStore } from '../../src/runner/storage.ts';
 import { installControllerBinding } from '../../src/runner/bridge.ts';
 import { auditReport, describePlayCoverage } from '../../src/investigator/play-coverage.ts';
@@ -47,7 +48,7 @@ try {
   await server.listen();
   const url = new URL('/tools/hybrid-probe/campaign.html', server.resolvedUrls.local[0]);
   controller = await chromium.launchPersistentContext(profile, probeLaunchOptions());
-  browser = await chromium.launch({ channel: 'chrome' });
+  browser = await chromium.launch({ channel: 'chrome', env: chromeLaunchEnv() });
   const metadata = { revision: git('rev-parse', 'HEAD'), changes: git('status', '--short'),
     fixtures, chrome: browser.version(),
     machine: [platform(), release(), arch(), cpus()[0].model], limits, endpoint: 'local audit after play' };

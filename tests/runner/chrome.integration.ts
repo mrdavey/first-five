@@ -460,8 +460,8 @@ test('live mute follows all existing and future game tabs in one run without int
   assert.equal(await nativeGameTabMuted(unrelated), false);
 });
 
-test('headed controller launcher starts Chrome on-device model service for production text-and-image inputs from a user gesture', {
-  timeout: 60_000,
+test('headed controller launcher respects Chrome availability for text and image input from a user gesture', {
+  timeout: 90_000,
   skip: headlessLinuxWithoutDisplay,
 }, async t => {
   const repoRoot = resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -492,9 +492,19 @@ test('headed controller launcher starts Chrome on-device model service for produ
     try {
       const { page } = session;
       await page.waitForLoadState('load');
+      await assertModelCommandLine(page.context());
+      const expectedModalities = {
+        expectedInputs: [{ type: 'text', languages: ['en'] }, { type: 'image' }],
+        expectedOutputs: [{ type: 'text', languages: ['en'] }],
+      };
       await page.evaluate(async ({ inferenceUrl, targetGameUrl, runId, attemptId, actionId }) => {
         const { FirebaseInferenceAdapter, buildInferencePrompt } =
           await import(inferenceUrl) as typeof import('../../src/inference/index.ts');
+        const lm = Reflect.get(globalThis, 'LanguageModel') as {
+          availability(options: Record<string, unknown>): Promise<string>;
+          create(options?: Record<string, unknown>): Promise<{ destroy(): void }>;
+        } | undefined;
+        if (!lm) throw Error('Headed Chrome did not expose LanguageModel.');
         const button = document.createElement('button');
         button.id = 'launcher-gesture-check';
         button.type = 'button';
@@ -504,64 +514,50 @@ test('headed controller launcher starts Chrome on-device model service for produ
         button.addEventListener('click', async () => {
           const userActivation = navigator.userActivation.isActive;
 
-          const calls: Array<{
-            method: string;
-            options?: unknown;
-            value?: string;
-            expectedInputs?: unknown;
-            expectedOutputs?: unknown;
-            hasMonitor?: boolean;
-            serviceError?: string | null;
-          }> = [];
-          const lm = Reflect.get(globalThis, 'LanguageModel') as {
-            availability(options?: unknown): Promise<string>;
-            create(options?: Record<string, unknown>): Promise<{ destroy?: () => void }>;
-          } | undefined;
+          const calls: Array<{ method: string; options?: unknown; value?: string; hasMonitor?: boolean }> = [];
           const prepareAbort = new AbortController();
-
-          if (lm) {
-            const origAvail = lm.availability.bind(lm);
-            const origCreate = lm.create.bind(lm);
-            lm.availability = async (options?: unknown) => {
-              const entry: (typeof calls)[number] = { method: 'availability', options };
-              calls.push(entry);
-              const raced = await Promise.race([
-                origAvail(options),
-                new Promise<'pending-manifest'>((resolveRace) =>
-                  setTimeout(() => resolveRace('pending-manifest'), 10_000)),
-              ]);
-              entry.value = raced;
-              // Returning 'downloadable' when manifest fetch is still in flight lets
-              // FirebaseInferenceAdapter exercise LanguageModel.create immediately so
-              // we still verify Chrome's on-device service is running without stalling.
-              return raced === 'pending-manifest' ? 'downloadable' : raced;
-            };
-            lm.create = async (options?: Record<string, unknown>) => {
-              const entry: (typeof calls)[number] = {
-                method: 'create',
-                expectedInputs: options?.expectedInputs,
-                expectedOutputs: options?.expectedOutputs,
-                hasMonitor: typeof options?.monitor === 'function',
-                serviceError: null,
-              };
-              calls.push(entry);
-              const createAbort = new AbortController();
-              const stopTimer = setTimeout(() => createAbort.abort(), 400);
-              try {
-                const created = await origCreate({ ...options, signal: createAbort.signal });
-                created?.destroy?.();
-              } catch (error) {
-                const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-                if (/service is not running/i.test(text)) {
-                  entry.serviceError = text;
-                }
-              } finally {
-                clearTimeout(stopTimer);
-              }
+          const origAvail = lm.availability.bind(lm);
+          const origCreate = lm.create.bind(lm);
+          lm.availability = async (modalities) => {
+            const entry: (typeof calls)[number] = { method: 'availability', options: modalities };
+            calls.push(entry);
+            // A fresh profile may still be fetching its manifest. Exercise Stop
+            // during that wait without ever inventing an availability response.
+            const stopTimer = setTimeout(() => {
+              entry.value = 'cancelled';
               prepareAbort.abort();
-              throw new DOMException('Inference was cancelled.', 'AbortError');
+            }, 10_000);
+            try {
+              const value = await origAvail(modalities);
+              if (!prepareAbort.signal.aborted) entry.value = value;
+              return value;
+            } finally {
+              clearTimeout(stopTimer);
+            }
+          };
+          lm.create = async (options?: Record<string, unknown>) => {
+            const entry: (typeof calls)[number] = {
+              method: 'create',
+              options: { expectedInputs: options?.expectedInputs, expectedOutputs: options?.expectedOutputs },
+              hasMonitor: typeof options?.monitor === 'function',
             };
-          }
+            calls.push(entry);
+            // Exercise Chrome's actual download path without installing a model
+            // into a disposable profile. Only our own cancellation is expected.
+            const stopTimer = setTimeout(() => prepareAbort.abort(), 400);
+            try {
+              if (options?.signal !== prepareAbort.signal) throw Error('Chrome did not receive the Stop signal.');
+              const session = await origCreate(options);
+              entry.value = 'created';
+              return session;
+            } catch (error) {
+              entry.value = prepareAbort.signal.aborted && error instanceof DOMException && error.name === 'AbortError'
+                ? 'cancelled' : String(error);
+              throw error;
+            } finally {
+              clearTimeout(stopTimer);
+            }
+          };
 
           const adapter = new FirebaseInferenceAdapter({
             config: {
@@ -615,7 +611,6 @@ test('headed controller launcher starts Chrome on-device model service for produ
           const video = await bridge({ version: 1, method: 'closeAttempt', args: [attemptId] });
 
           Reflect.set(window, '__gestureCheck', {
-            hasLanguageModel: Boolean(lm),
             userActivation,
             deviceStatus,
             statuses,
@@ -641,17 +636,10 @@ test('headed controller launcher starts Chrome on-device model service for produ
         timeout: 30_000,
       });
       const check = await page.evaluate(() => Reflect.get(window, '__gestureCheck') as {
-        hasLanguageModel: boolean;
         userActivation: boolean;
-        calls: Array<{
-          method: string;
-          options?: { expectedInputs?: unknown; expectedOutputs?: unknown };
-          value?: string;
-          expectedInputs?: unknown;
-          expectedOutputs?: unknown;
-          hasMonitor?: boolean;
-          serviceError?: string | null;
-        }>;
+        deviceStatus: { state: string; message?: string };
+        statuses: { state: string }[];
+        calls: Array<{ method: string; options?: unknown; value?: string; hasMonitor?: boolean }>;
         partCount: number;
         bitmapSize: { width: number; height: number };
         runId: `run_${string}`;
@@ -660,7 +648,6 @@ test('headed controller launcher starts Chrome on-device model service for produ
         videoId: `evidence_${string}` | null;
       });
 
-      assert.equal(check.hasLanguageModel, true, 'headed Chrome exposes LanguageModel');
       assert.equal(check.userActivation, true, 'click carries transient user activation');
       assert.equal(check.partCount, 2);
       assert.deepEqual(check.bitmapSize, { width: 960, height: 640 });
@@ -677,23 +664,32 @@ test('headed controller launcher starts Chrome on-device model service for produ
       }, videoUrl);
       assert.deepEqual(header, [206, 0x1a, 0x45, 0xdf, 0xa3]);
 
-      const expectedModalities = {
-        expectedInputs: [{ type: 'text', languages: ['en'] }, { type: 'image' }],
-        expectedOutputs: [{ type: 'text', languages: ['en'] }],
-      };
       const availCall = check.calls.find((entry) => entry.method === 'availability');
       assert.ok(availCall, 'FirebaseInferenceAdapter queried LanguageModel.availability');
       assert.deepEqual(availCall.options, expectedModalities);
-      assert.notEqual(availCall.value, 'unavailable',
-        'Chrome on-device model service must not report unavailable when OptimizationHints is enabled');
-
+      assert.equal(check.statuses[0]?.state, 'checking');
+      assert.deepEqual(check.statuses.at(-1), check.deviceStatus);
       const createCall = check.calls.find((entry) => entry.method === 'create');
-      if (createCall) {
-        assert.deepEqual(createCall.expectedInputs, expectedModalities.expectedInputs);
-        assert.deepEqual(createCall.expectedOutputs, expectedModalities.expectedOutputs);
+      t.diagnostic(`Chrome model: ${availCall.value}, setup: ${check.deviceStatus.state}, create: ${createCall?.value ?? 'none'}`);
+      if (availCall.value === 'unavailable' || availCall.value === 'cancelled') {
+        assert.equal(createCall, undefined);
+        assert.equal(check.deviceStatus.state, 'failed');
+        assert.ok(!check.statuses.some(s => s.state === 'ready'));
+        if (availCall.value === 'cancelled') assert.match(check.deviceStatus.message ?? '', /cancelled/);
+      } else if (availCall.value === 'available') {
+        assert.equal(createCall, undefined);
+        assert.equal(check.deviceStatus.state, 'ready');
+      } else {
+        assert.ok(availCall.value === 'downloadable' || availCall.value === 'downloading');
+        assert.ok(createCall, 'Chrome should start or join the model download');
+        assert.deepEqual(createCall.options, expectedModalities);
         assert.equal(createCall.hasMonitor, true);
-        assert.equal(createCall.serviceError, null,
-          'LanguageModel.create must not fail with "service is not running"');
+        if (createCall.value === 'created') assert.equal(check.deviceStatus.state, 'ready');
+        else {
+          assert.equal(createCall.value, 'cancelled');
+          assert.equal(check.deviceStatus.state, 'failed');
+          assert.match(check.deviceStatus.message ?? '', /cancelled/);
+        }
       }
     } finally {
       await session.close();

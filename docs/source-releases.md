@@ -19,7 +19,7 @@ node bin/first-five.ts capabilities
 node bin/first-five.ts validate examples/beacon.test.json examples/beacon.request.json
 ```
 
-Record the exact archive checksum, commit, Chrome version, npm version, test counts and observed limitations with the release. A generated archive receipt records packaging checks only. Review the deterministic export, retest and legacy storage checks in the verification output. Live promotion requires separate paired measurements. Create tags or publish artifacts only when authorized.
+Record the exact archive checksum, commit, Chrome version, npm version, test counts and observed limitations with the release. A generated archive receipt records packaging checks only. Review the deterministic export, retest and legacy storage checks in the verification output. The headed test checks how setup handles Chrome’s reported capabilities. Use the [device-only probe](setup.md#verify-your-setup) to verify live screenshot decisions on a compatible machine. Live promotion requires separate paired measurements. Create tags or publish artifacts only when authorized.
 
 ## Migration and rollback
 

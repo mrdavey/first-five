@@ -188,6 +188,8 @@ test('prepareDevice reports failure without throwing and cancellation stops prep
   controller.abort();
   const status = await pending;
   assert.deepEqual(status, { state: 'failed', message: 'Device preparation was cancelled.' });
+  onProgress(0.9);
+  assert.deepEqual(cancelling.deviceStatus, status, 'late Chrome progress must not undo Stop');
 });
 
 test('screenshots stay on device when cloud frame sharing is off', async () => {

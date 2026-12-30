@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { readDecisionsApiKey, readPublicFirebaseEnv, viteDefineFromEnv } from '../../scripts/firebase-env.ts';
 import { controllerLaunchOptions, gameBrowserLaunchOptions } from '../../src/runner/launcher.ts';
+import { probeLaunchOptions } from '../../tools/hybrid-probe/launch.ts';
 
 test('only supported public configuration and Decisions availability reach the Vite define map', async () => {
   const root = await mkdtemp(join(tmpdir(), 'first-five-config-'));
@@ -38,13 +39,15 @@ test('only supported public configuration and Decisions availability reach the V
   }
 });
 
-test('controller and game Chrome processes do not inherit the Decisions API key', () => {
+test('controller, game and probe Chrome processes do not inherit the Decisions API key', () => {
   const name = 'FIRST_FIVE_DECISIONS_API_KEY';
   const previous = process.env[name];
   process.env[name] = 'env-secret';
   try {
-    assert.equal(controllerLaunchOptions().env?.[name], undefined);
-    assert.equal(gameBrowserLaunchOptions().env?.[name], undefined);
+    for (const options of [controllerLaunchOptions(), gameBrowserLaunchOptions(), probeLaunchOptions()]) {
+      assert.ok(options.env, 'omitting env would inherit all of process.env');
+      assert.equal(options.env[name], undefined);
+    }
   } finally {
     if (previous === undefined) delete process.env[name];
     else process.env[name] = previous;

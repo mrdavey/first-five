@@ -80,8 +80,8 @@ Run `node tests/fixtures/server.mjs` in a separate terminal with the environment
 
 ## Verify your setup
 
-- **Check the installation** with `npm run verify`. This runs type checks, lint, the build, and real Chrome tests with deterministic model responses. It requires no Firebase account.
-- **Check live on-device inference** before a playtest. With First Five closed, run `node tools/hybrid-probe/run.mjs --device-only --profile=.first-five/profile --timeout=900000` from the repository root. This prepares the model in the controller profile and tests it without cloud calls. A successful probe reports ten screenshot decisions with source `device`.
+- **Check the installation** with `npm run verify`. The headed Chrome test checks the browser’s actual availability response in a fresh profile. It verifies that setup stops when the model is unavailable and cancels any test download. The playtests use deterministic replies and need no Firebase account.
+- **Check live on-device inference** with First Five closed. Run `node tools/hybrid-probe/run.mjs --device-only --profile=.first-five/profile --timeout=900000` from the repository root. Leave `FIRST_FIVE_PROBE_FAKE` unset. The probe uses the controller profile and requires ten screenshot decisions from the device. Allow extra time for a first download or model update by increasing the timeout in milliseconds.
 - **Check cloud access** by completing a live playtest. For an App Check error, check the web app registration, site key and debug token. For a quota error, restore Gemini quota, reopen the saved run and click **Retry report**.
 
 Retrying a report reuses finished plays. Cloud Gemini writes the report while Chrome prepares its local model for the section summaries. If the local model misses the summary deadline, the report uses the recorded evidence.
